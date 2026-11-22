@@ -58,7 +58,10 @@ class MQTTTransport:
 
     def publish(self, topic: str, data: dict, qos: int = 1, retain: bool = False):
         payload = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
-        return self.client.publish(topic, payload, qos=qos, retain=retain)
+        result = self.client.publish(topic, payload, qos=qos, retain=retain)
+        if result.rc != mqtt.MQTT_ERR_SUCCESS:
+            raise RuntimeError(f"MQTT publish failed: rc={result.rc} topic={topic}")
+        return result
 
     def stop(self):
         self.client.disconnect()

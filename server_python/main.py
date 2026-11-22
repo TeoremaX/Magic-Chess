@@ -105,10 +105,8 @@ def main():
         return session.accept_external(move, "engine")
 
     def remote_inbound(event):
-        try:
-            LOG.info("Remote move: %s", session.accept_remote_event(event))
-        except (SessionError, ValueError) as exc:
-            LOG.warning("Rejected remote move; resync needed: %s", exc)
+        # Raise on failure so the adapter does not advance its received sequence.
+        LOG.info("Remote move: %s", session.accept_remote_event(event))
 
     remote_transport = None
     if session.mode == "remote":
@@ -129,7 +127,9 @@ def main():
             # Only consume the very next ply, not historical moves from a resumed stream.
             with session.lock:
                 done = len(session.history)
-                if all_moves[:done] != session.history:
+                # An outbound move can be pending Lichess confirmation. A stream
+                # that has fewer plies than the local game is merely behind.
+                if all_moves[:min(done, len(all_moves))] != session.history[:min(done, len(all_moves))]:
                     session.error = "Lichess game history differs from local board; reconcile manually"
                     return
                 fresh = all_moves[done:]
@@ -138,6 +138,8 @@ def main():
                     session.accept_external(fresh[0], "lichess")
                 except SessionError as exc:
                     LOG.warning("Lichess move not physically executable yet: %s", exc)
+                    with session.lock:
+                        session.error = "Lichess has an unapplied move; manual board sync required"
             elif len(fresh) > 1:
                 with session.lock:
                     session.error = "Multiple unseen Lichess plies; manual board resync required"

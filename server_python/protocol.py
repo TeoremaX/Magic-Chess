@@ -71,7 +71,9 @@ def event_to_uci(board: chess.Board, event: dict) -> chess.Move:
     for move in board.legal_moves:
         expected = make_move_event(board, move, event.get("board_id", ""), timestamp=0)
         if expected["atomic_actions"] == event["atomic_actions"]:
-            promo = event.get("game_context", {}).get("promoted_to")
+            context = event.get("game_context", {})
+            # The PDF specifies queen as the default for basic promotion clients.
+            promo = context.get("promoted_to", "queen" if move.promotion else None)
             if expected["game_context"]["promoted_to"] == promo:
                 return move
     raise ValueError("No legal move matches the remote atomic actions and promotion")

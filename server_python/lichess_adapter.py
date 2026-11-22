@@ -19,27 +19,31 @@ class LichessAdapter:
             raise ValueError("A Lichess API token and game ID are required")
         self.game_id = game_id; self.incoming = incoming
         self.http = requests.Session()
+        self.writer = requests.Session()
         self.http.headers.update({"Authorization": f"Bearer {token}",
                                   "Accept": "application/x-ndjson"})
-        self.running = Event()
+        self.writer.headers.update({"Authorization": f"Bearer {token}",
+                                    "Accept": "application/json"})
+        self.stopping = Event()
         self.seen_plies = 0
 
     def start(self):
-        self.running.set()
+        self.stopping.clear()
         Thread(target=self._listen, name="lichess-stream", daemon=True).start()
 
     def stop(self):
-        self.running.clear()
+        self.stopping.set()
         self.http.close()
+        self.writer.close()
 
     def _listen(self):
-        while self.running.is_set():
+        while not self.stopping.is_set():
             try:
                 url = f"{BASE}/api/board/game/stream/{self.game_id}"
                 with self.http.get(url, stream=True, timeout=(10, 50)) as response:
                     response.raise_for_status()
                     for row in response.iter_lines(decode_unicode=True):
-                        if not self.running.is_set():
+                        if self.stopping.is_set():
                             return
                         if not row:
                             continue
@@ -56,10 +60,10 @@ class LichessAdapter:
                             self.seen_plies = len(moves)
             except (requests.RequestException, ValueError):
                 LOG.exception("Lichess stream interrupted; retry after connectivity returns")
-                self.running.wait(0.5)  # Does not delay shutdown; best-effort retry.
+                self.stopping.wait(2.0)  # Bounded retry, exits immediately on shutdown.
 
     def submit_move(self, uci: str) -> None:
-        res = self.http.post(f"{BASE}/api/board/game/{self.game_id}/move/{uci}",
+        res = self.writer.post(f"{BASE}/api/board/game/{self.game_id}/move/{uci}",
                              timeout=12, headers={"Accept": "application/json"})
         res.raise_for_status()
         data = res.json()

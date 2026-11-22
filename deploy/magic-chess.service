@@ -1,0 +1,21 @@
+[Unit]
+Description=Magic Chess authoritative Raspberry Pi service
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=magicchess
+Group=magicchess
+WorkingDirectory=/opt/magic-chess
+EnvironmentFile=/etc/magic-chess.env
+ExecStart=/opt/magic-chess/.venv/bin/python -m server_python.main
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/magic-chess
+
+[Install]
+WantedBy=multi-user.target

@@ -173,7 +173,13 @@ class GameSession:
                             "commands": commands, "index": 0,
                             "expected": occupied_squares(expected),
                             "state": "queued", "command_id": None}
-            self._queue_command()
+            try:
+                self._queue_command()
+            except Exception as exc:
+                self.error = f"Motor command publish failed: {exc}"
+                self.pending["state"] = "error"
+                self._save()
+                raise SessionError(self.error) from exc
             return {"status": "scheduled", "uci": uci, "transfers": len(commands)}
 
     def accept_remote_event(self, event: dict) -> dict:
@@ -197,7 +203,12 @@ class GameSession:
                 self._save()
             elif state == "completed":
                 self.pending["index"] += 1
-                self._queue_command()
+                try:
+                    self._queue_command()
+                except Exception as exc:
+                    self.error = f"Failed to publish next transfer: {exc}"
+                    self.pending["state"] = "error"
+                    self._save()
 
     def _try_finalize(self):
         if not self.pending or self.pending["state"] != "awaiting_sensors":

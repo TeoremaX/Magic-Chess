@@ -1,0 +1,19 @@
+# Replace board_01 and create named credentials using `mosquitto_passwd`.
+user magic_esp32
+topic write magic/board_01/sensors
+topic write magic/board_01/button
+topic write magic/board_01/motor/status
+topic write magic/board_01/connection
+topic read magic/board_01/motor/command
+
+user magic_server
+topic read magic/board_01/sensors
+topic read magic/board_01/button
+topic read magic/board_01/motor/status
+topic read magic/board_01/engine/response
+topic write magic/board_01/motor/command
+topic write magic/board_01/engine/request
+
+user magic_engine
+topic read magic/board_01/engine/request
+topic write magic/board_01/engine/response
