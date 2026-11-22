@@ -26,7 +26,13 @@ python -m scripts.run_server
 
 On a production Pi, use the systemd service in `deploy/` with protected environment credentials.
 
-Set a long random `MAGIC_ADMIN_TOKEN` (not the example placeholder). Open `http://127.0.0.1:8000/` and enter the token in the UI. The UI shows the official position and allows an explicit move confirmation or recovery after a board mismatch. To access it from a phone on the LAN, set `MAGIC_HTTP_HOST=0.0.0.0` with the required `MAGIC_ADMIN_TOKEN` (use HTTPS via a protected reverse proxy for wider access).
+Set a long random `MAGIC_ADMIN_TOKEN` (not the example placeholder). In Windows PowerShell, you can generate a token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Paste the resulting value into `.env` (without surrounding quotes) and **restart** `python -m scripts.run_server` whenever you edit `.env`.
+
+Open `http://127.0.0.1:8000/`, paste the **exact value after `MAGIC_ADMIN_TOKEN=`** into the password field, and click **Actualizar estado**. The first page load intentionally makes no authenticated request. The token is required, not optional, and is never printed by the server. If you see `Invalid admin token`, check that you entered the admin token (not the MQTT password), that the server was restarted after changing `.env`, and that you are accessing port 8000 of the correct server.
+
+On a Windows PC using a loopback-only Mosquitto test broker, `MAGIC_MQTT_HOST=127.0.0.1` and `MAGIC_MQTT_PORT=1883`. If the broker is configured for no authentication **on loopback only**, leave `MAGIC_MQTT_USERNAME` and `MAGIC_MQTT_PASSWORD` empty. Do not allow anonymous connections on a network-accessible broker. First check `Test-NetConnection 127.0.0.1 -Port 1883` and verify `TcpTestSucceeded: True`; this checks the TCP listener, not MQTT credentials. Note that an ESP32 on Wi-Fi cannot reach the PC using `127.0.0.1`: use the PC's reachable LAN IP with authentication when you integrate hardware.
+
+The UI shows the official position and allows an explicit move confirmation or recovery after a board mismatch. To access it from a phone on the LAN, set `MAGIC_HTTP_HOST=0.0.0.0` with the required `MAGIC_ADMIN_TOKEN` (use HTTPS via a protected reverse proxy for wider access).
 
 ## 3. ESP32 firmware
 
@@ -61,3 +67,29 @@ Give each board a unique ID and opposite `MAGIC_BOARD_COLOR`. Configure matching
 ## 7. Lichess (experimental)
 
 Set `MAGIC_MODE=lichess`, `MAGIC_LICHESS_GAME_ID`, and a **private** `MAGIC_LICHESS_TOKEN` with `board:play`. Uses the official Board API rather than browser automation. This initial adapter can stream an existing standard game and submit moves, but currently assumes the physical board starts synchronized to the official game; reconnect/replay/clock workflow needs end-to-end testing on an actual authorized account. No external engine suggestions may be used to assist human Lichess games.
+
+## 8. Software-only end-to-end test (no ESP32 connected)
+
+This is the recommended **next step** after the admin-token check. Keep `MAGIC_MODE=local` and the Mosquitto broker running. Do not run these commands while a real ESP32 is using the same topics: this simulator impersonates sensor measurements, not physical motion.
+
+In terminal A start the server from the repository root:
+
+```powershell
+python -m scripts.run_server
+```
+
+In terminal B publish the currently saved official position:
+
+```powershell
+python -m scripts.simulate_sensors --software-only
+```
+
+On `http://127.0.0.1:8000/`, provide the admin token from `.env` and click **Actualizar estado**. The JSON should show `sensor_connected: true` and `physical_sync: true` when the saved board position matches the simulated snapshot. To test the complete reconstruction of a human move, execute:
+
+```powershell
+python -m scripts.simulate_sensors --software-only --move e2e4
+```
+
+Then click **Confirmar jugada física** in the web UI. The response should be `status: accepted`, `uci: e2e4`; **Actualizar estado** should show a `moves` list containing `e2e4`. The simulator itself never publishes a motor command. These steps validate only the **software protocol**, not the real sensors or actuators.
+
+If an old persisted game already contains moves, use a legal move for the position in the UI instead of assuming `e2e4` is legal. Never delete a saved game or reset a physical board without first reconciling its actual pieces.
