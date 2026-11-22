@@ -9,6 +9,8 @@ User=magicchess
 Group=magicchess
 WorkingDirectory=/opt/magic-chess
 EnvironmentFile=/etc/magic-chess.env
+Environment=MAGIC_STORAGE_FILE=/var/lib/magic-chess/state.json
+Environment=MAGIC_REMOTE_STATE_FILE=/var/lib/magic-chess/remote_state.json
 ExecStart=/opt/magic-chess/.venv/bin/python -m server_python.main
 Restart=on-failure
 RestartSec=3

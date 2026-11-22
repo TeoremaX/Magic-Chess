@@ -23,7 +23,17 @@ class EngineClient:
             "fen": fen, "max_time_ms": max_time_ms, "strategy": strategy}, 1, False)
         return request_id
 
+    def expire(self, request_id: str) -> bool:
+        """Return true only if this request is still pending; late replies are ignored."""
+        with self._lock:
+            if request_id != self.pending_id:
+                return False
+            self.pending_id = None
+            return True
+
     def receive(self, message: dict):
+        if message.get("event_type") != "engine_response":
+            return
         with self._lock:
             if message.get("request_id") != self.pending_id:
                 return

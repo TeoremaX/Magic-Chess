@@ -12,20 +12,21 @@ python -m pip install -r server_python/requirements.txt pytest
 python -m pytest -q tests
 ```
 
-Install a local Mosquitto broker. For temporary loopback-only development, use a controlled local Mosquitto configuration. For network use, configure password/ACL as in `deploy/` and use `.env` credentials. Do not commit your `.env` or `secrets.h`.
+Install a local Mosquitto broker. For temporary loopback-only development, use a controlled local Mosquitto configuration. For network use, configure password/ACL as in `deploy/` and use `.env` credentials. For Raspberry Pi systemd deployment create `/var/lib/magic-chess` writable by the `magicchess` service account and store `/etc/magic-chess.env` mode 600. Start and test Mosquitto before the Python service. Do not commit your `.env` or `secrets.h`.
 
 ## 2. Configure and start the Raspberry/PC server
 
-Copy `.env.example` to `.env` and set the actual broker host, password, board ID and mode. Python does **not** auto-load `.env`: export variables in the shell or via systemd `EnvironmentFile`.
+Copy `.env.example` to `.env` and set the actual broker host, password, board ID and mode. For quick development in Windows/VS Code or Linux, use `python -m scripts.run_server` from the repository root; it loads `.env` without printing credentials. For systemd deployment, export variables with `EnvironmentFile`.
 
-Linux example:
+Cross-platform VS Code terminal:
 
 ```bash
-set -a; . ./.env; set +a
-python -m server_python.main
+python -m scripts.run_server
 ```
 
-Open `http://127.0.0.1:8000/`. The UI shows the official position and allows an explicit move confirmation or recovery after a board mismatch. To access it from a phone on the LAN, set `MAGIC_HTTP_HOST=0.0.0.0` and `MAGIC_ADMIN_TOKEN` (use HTTPS via a protected reverse proxy for wider access).
+On a production Pi, use the systemd service in `deploy/` with protected environment credentials.
+
+Set a long random `MAGIC_ADMIN_TOKEN` (not the example placeholder). Open `http://127.0.0.1:8000/` and enter the token in the UI. The UI shows the official position and allows an explicit move confirmation or recovery after a board mismatch. To access it from a phone on the LAN, set `MAGIC_HTTP_HOST=0.0.0.0` with the required `MAGIC_ADMIN_TOKEN` (use HTTPS via a protected reverse proxy for wider access).
 
 ## 3. ESP32 firmware
 
@@ -39,7 +40,7 @@ Open `http://127.0.0.1:8000/`. The UI shows the official position and allows an 
 
 ## 4. Local game workflow
 
-Start with physical pieces at the usual starting position. The ESP32 publishes the observed 64 occupancy states. Make a legal move, then press the optional confirm button or click **Confirmar jugada física** in the web UI. If the resulting occupancy matches multiple legal moves (common for promotions), enter the desired UCI move (e.g., `a7a8n`) and confirm. Python updates the official board and stores game history.
+Start with physical pieces at the usual starting position. The ESP32 publishes the observed 64 occupancy states. Use **Homing** from the UI only after validating the real endstop wiring; this is separate from playing chess. Make a legal move, then press the optional confirm button or click **Confirmar jugada física** in the web UI. If the resulting occupancy matches multiple legal moves (common for promotions), enter the desired UCI move (e.g., `a7a8n`) and confirm. Python updates the official board and stores game history. Remote/engine promotions pause until the user physically swaps the pawn and confirms the piece type; Hall presence alone is insufficient.
 
 Before accepting moves from engines or opponents, the system requires sensor synchronization and a homed, calibrated actuator system. Sensor-simulated defaults will **not** report successful hardware motion.
 
@@ -48,14 +49,14 @@ Before accepting moves from engines or opponents, the system requires sensor syn
 On Pi set `MAGIC_MODE=engine` and `MAGIC_USE_PC_ENGINE=1`. The PC needs its own MQTT read/write ACL for the engine topics; run:
 
 ```bash
-python -m engine_worker.main
+python -m scripts.run_engine
 ```
 
-A PC with the same `MAGIC_BOARD_ID`, broker connection and `MAGIC_ENGINE_STRATEGY=alphabeta` or `grasp` will respond to requests. The included engine is an educational baseline, **not a fully optimized metaheuristic chess engine**. Without the external PC, set `MAGIC_USE_PC_ENGINE=0` to use the local engine.
+A PC with the same `MAGIC_BOARD_ID`, broker connection and `MAGIC_ENGINE_STRATEGY=alphabeta` or `grasp` will respond to requests. The included engine is an educational baseline, **not a fully optimized metaheuristic chess engine**. If the PC is offline or its request times out, the Raspberry automatically falls back to the local engine; setting `MAGIC_USE_PC_ENGINE=0` selects that engine immediately.
 
 ## 6. Remote board game (experimental)
 
-Give each board a unique ID and opposite `MAGIC_BOARD_COLOR`. Configure matching `MAGIC_GAME_ID`, `MAGIC_MODE=remote` and a mutually accessible MQTT broker with TLS and restrictive account permissions. Each Pi keeps local motor/sensor topics private and only publishes v2.0 movements to the remote broker. Remote broker/game authorization, handshake and durable reconnect behavior require integration testing before production use.
+Give each board a unique ID and opposite `MAGIC_BOARD_COLOR`. Configure matching `MAGIC_GAME_ID`, `MAGIC_REMOTE_PEER_ID` (the other board), `MAGIC_MODE=remote` and a mutually accessible MQTT broker with TLS and restrictive account permissions. Each Pi keeps local motor/sensor topics private and only publishes v2.0 movements to the remote broker. Remote broker/game authorization, handshake and durable reconnect behavior require integration testing before production use.
 
 ## 7. Lichess (experimental)
 

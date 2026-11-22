@@ -11,9 +11,9 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 import chess
-from server_python.occupancy import occupied_squares, classify, candidate_moves
+from server_python.occupancy import occupied_squares, classify
+from server_python.chess_logic import resolve_occupancy, encode_move, decode_move
 from server_python.path_planner import plan_actions, PathUnavailable
-from server_python.protocol import make_move_event, event_to_uci
 
 
 class SessionError(RuntimeError):
@@ -32,6 +32,8 @@ class GameSession:
         self.pending: dict | None = None
         self.error = ""
         self.capture_slot = 0
+        self.homing_id: str | None = None
+        self.homing_state = "not_started"
         self.motor_publish = motor_publish or (lambda msg: None)
         self.on_human_move = on_human_move or (lambda uci, event: None)
         self.mode = settings.mode
@@ -42,12 +44,18 @@ class GameSession:
         if not path.exists():
             return
         data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("board_id", self.settings.board_id) != self.settings.board_id:
+            raise SessionError("Saved board ID does not match the configured board")
+        if data.get("game_id", self.settings.game_id) != self.settings.game_id:
+            raise SessionError("Saved game ID does not match the configured game")
         board = chess.Board()
         for move in data.get("moves", []):
             board.push_uci(move)  # Throws if tampered/invalid; never reset silently.
         self.board, self.history = board, list(data.get("moves", []))
         self.capture_slot = int(data.get("capture_slot", 0))
-        self.mode = data.get("mode", self.mode)
+        stored_mode = data.get("mode", self.mode)
+        if stored_mode != self.mode and self.history:
+            raise SessionError("Mode differs from a saved active game; restore the previous mode or archive/reset its state")
         if data.get("motion_in_flight"):
             self.error = "Previous process stopped during a physical command; manual inspection required"
 
@@ -55,7 +63,9 @@ class GameSession:
         path = Path(self.settings.storage_file)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps({"moves": self.history, "capture_slot": self.capture_slot,
+        tmp.write_text(json.dumps({"board_id": self.settings.board_id,
+                                   "game_id": self.settings.game_id,
+                                   "moves": self.history, "capture_slot": self.capture_slot,
                                    "mode": self.mode,
                                    "motion_in_flight": self.pending is not None}, indent=2), encoding="utf-8")
         os.replace(tmp, path)
@@ -65,6 +75,7 @@ class GameSession:
             observed = self.sensors
             return {
                 "mode": self.mode, "fen": self.board.fen(), "moves": list(self.history),
+                "homing": self.homing_state,
                 "turn": "white" if self.board.turn else "black",
                 "outcome": str(self.board.outcome(claim_draw=True)) if self.board.is_game_over(claim_draw=True) else None,
                 "sensor_connected": observed is not None,
@@ -73,6 +84,7 @@ class GameSession:
                 "occupancy": classify(self.board, observed) if observed is not None and self.pending is None else None,
                 "pending": None if self.pending is None else {
                     "command_id": self.pending.get("command_id"),
+                    "manual_promotion_required": bool(self.pending.get("needs_piece_swap")),
                     "state": self.pending["state"],
                     "uci": self.pending["move"].uci(),
                     "remaining": len(self.pending["commands"]) - self.pending["index"]},
@@ -109,19 +121,16 @@ class GameSession:
     def confirm_human(self, uci: str | None = None) -> dict:
         """The physical end-of-move signal can come from an optional button or HTTP."""
         with self.lock:
-            if self.pending or self.error:
+            if self.pending or self.homing_id or self.error:
                 raise SessionError("Board is busy or in an error state")
             if self.sensors is None:
                 raise SessionError("No physical sensor snapshot received")
             self._ensure_local_turn()
-            possible = candidate_moves(self.board, self.sensors)
-            if not possible:
-                return {"status": "unrecognized", "candidates": []}
-            matches = [m for m in possible if m.uci() == uci] if uci else possible
-            if len(matches) != 1:
-                return {"status": "ambiguous", "candidates": [m.uci() for m in possible]}
-            move = matches[0]
-            event = make_move_event(self.board, move, self.settings.board_id)
+            move, candidates = resolve_occupancy(self.board, self.sensors, uci)
+            if move is None:
+                return {"status": "ambiguous" if candidates else "unrecognized",
+                        "candidates": candidates}
+            event = encode_move(self.board, move, self.settings.board_id)
             self.board.push(move); self.history.append(move.uci())
             self._save()
         # External network actions outside lock to preserve MQTT callback responsiveness.
@@ -151,7 +160,7 @@ class GameSession:
         A real sensor snapshot matching the PRE-move board is mandatory.
         """
         with self.lock:
-            if self.pending or self.error:
+            if self.pending or self.homing_id or self.error:
                 raise SessionError("Board busy or must be inspected")
             if self.sensors is None or self.sensors != occupied_squares(self.board):
                 raise SessionError("Hardware not synchronized; no remote motion allowed")
@@ -161,7 +170,7 @@ class GameSession:
                 raise SessionError("Invalid UCI move") from exc
             if move not in self.board.legal_moves:
                 raise SessionError(f"Illegal external move: {uci}")
-            event = make_move_event(self.board, move, self.settings.board_id)
+            event = encode_move(self.board, move, self.settings.board_id)
             commands = plan_actions(event["atomic_actions"], self.sensors,
                                     allow_offboard=self.settings.allow_offboard,
                                     next_capture_slot=self.capture_slot)
@@ -170,6 +179,8 @@ class GameSession:
             expected = self.board.copy(stack=False)
             expected.push(move)
             self.pending = {"move": move, "source": source, "event": event,
+                            "needs_piece_swap": bool(move.promotion),
+                            "promotion_ack": False,
                             "commands": commands, "index": 0,
                             "expected": occupied_squares(expected),
                             "state": "queued", "command_id": None}
@@ -184,14 +195,38 @@ class GameSession:
 
     def accept_remote_event(self, event: dict) -> dict:
         with self.lock:
-            move = event_to_uci(self.board, event)
+            move = decode_move(self.board, event)
             color = chess.WHITE if self.settings.board_color == "white" else chess.BLACK
             if self.board.turn == color:
                 raise SessionError("A remote message cannot play the local player's turn")
         return self.accept_external(move.uci(), "remote")
 
+    def start_homing(self) -> dict:
+        """Explicit operator request; firmware handles physical endstop timeouts."""
+        with self.lock:
+            if self.pending or self.homing_id or self.error:
+                raise SessionError("Board is busy or in error state")
+            cid = uuid4().hex
+            self.homing_id = cid
+            self.homing_state = "executing"
+            try:
+                self.motor_publish({"event_type": "motor_command", "board_id": self.settings.board_id,
+                                    "command_id": cid, "type": "home"})
+            except Exception as exc:
+                self.homing_id = None
+                self.homing_state = "failed"
+                raise SessionError(f"Could not publish homing: {exc}") from exc
+            return {"status": "homing_requested", "command_id": cid}
+
     def receive_motor_status(self, value: dict):
         with self.lock:
+            if self.homing_id is not None and value.get("command_id") == self.homing_id:
+                if value.get("state") == "completed":
+                    self.homing_state = "completed"; self.homing_id = None
+                elif value.get("state") in {"error", "rejected"}:
+                    self.homing_state = "failed"; self.homing_id = None
+                    self.error = "Homing failed: " + str(value.get("detail", "unknown"))[:180]
+                return
             if not self.pending or value.get("command_id") != self.pending.get("command_id"):
                 return
             state = value.get("state")
@@ -211,16 +246,31 @@ class GameSession:
                     self._save()
 
     def _try_finalize(self):
-        if not self.pending or self.pending["state"] != "awaiting_sensors":
+        if not self.pending or self.pending["state"] not in {"awaiting_sensors", "awaiting_promotion_confirmation"}:
             return
         if self.sensors != self.pending["expected"]:
             return  # Wait for a new stable snapshot; never guess.
+        if self.pending.get("needs_piece_swap") and not self.pending.get("promotion_ack"):
+            # A3144 cannot identify physical piece type. Human must replace pawn.
+            self.pending["state"] = "awaiting_promotion_confirmation"
+            return
         pending = self.pending
         move = pending["move"]
         self.board.push(move); self.history.append(move.uci())
         self.capture_slot += len(pending["event"]["atomic_actions"]["removals"])
         self.pending = None
         self._save()
+
+    def confirm_promotion_swap(self):
+        """Explicit user attestation: promoted pawn was replaced with correct piece."""
+        with self.lock:
+            if not self.pending or not self.pending.get("needs_piece_swap"):
+                raise SessionError("No promotion requires a physical piece replacement")
+            if self.pending["state"] != "awaiting_promotion_confirmation":
+                raise SessionError("Finish motor movement and verify occupied squares first")
+            self.pending["promotion_ack"] = True
+            self._try_finalize()
+            return self.status()
 
     def clear_error_after_inspection(self):
         """Manual recovery only if physical board already matches official board."""
@@ -231,7 +281,7 @@ class GameSession:
 
     def reset_new_game(self):
         with self.lock:
-            if self.pending:
+            if self.pending or self.homing_id:
                 raise SessionError("Cannot reset while motors are active")
             if self.sensors != occupied_squares(chess.Board()):
                 raise SessionError("Set up all 32 pieces and re-scan before resetting")

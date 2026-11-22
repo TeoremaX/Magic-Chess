@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import time
-from threading import Lock
+from threading import Timer
 import uvicorn
 from server_python.config import Settings
 from server_python.session_manager import GameSession, SessionError
@@ -25,8 +25,8 @@ LOG = logging.getLogger(__name__)
 
 def main():
     settings = Settings()
-    if settings.http_host not in ("127.0.0.1", "localhost", "::1") and not os.getenv("MAGIC_ADMIN_TOKEN"):
-        raise RuntimeError("Binding HTTP beyond loopback requires MAGIC_ADMIN_TOKEN")
+    if not os.getenv("MAGIC_ADMIN_TOKEN") or os.getenv("MAGIC_ADMIN_TOKEN") == "GENERATE_A_LONG_RANDOM_SECRET":
+        raise RuntimeError("Set a strong random MAGIC_ADMIN_TOKEN before starting the HTTP control service")
     base = f"magic/{settings.board_id}"
     pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="magic-outbound")
     outbound = {"remote": None, "lichess": None, "engine": None}
@@ -37,7 +37,14 @@ def main():
 
     def on_human_move(uci: str, event: dict):
         if session.mode == "remote" and outbound["remote"]:
-            pool.submit(outbound["remote"].send, event)
+            def send_remote():
+                try:
+                    outbound["remote"].send(event)
+                except Exception:
+                    LOG.exception("Remote publication failed")
+                    with session.lock:
+                        session.error = "Remote move publish failed; reconcile both boards"
+            pool.submit(send_remote)
         elif session.mode == "lichess" and outbound["lichess"]:
             pool.submit(submit_lichess, uci)
         # Engine mode: can request an engine reply manually or automatically.
@@ -95,8 +102,26 @@ def main():
         if session.pending:
             raise SessionError("Physical move already active")
         if os.getenv("MAGIC_USE_PC_ENGINE", "0") == "1":
-            request_id = outbound["engine"].request(session.board.fen(), 1200,
+            request_fen = session.board.fen()
+            request_id = outbound["engine"].request(request_fen, 1200,
                                                       os.getenv("MAGIC_ENGINE_STRATEGY", "alphabeta"))
+            def fallback_after_timeout():
+                if not outbound["engine"].expire(request_id):
+                    return
+                LOG.warning("PC engine offline/timed out: falling back to Raspberry engine")
+                try:
+                    with session.lock:
+                        if session.board.fen() != request_fen or session.pending or session.error:
+                            return
+                    local_move, _ = choose_move(request_fen, max_time_ms=500,
+                                                strategy=os.getenv("MAGIC_ENGINE_STRATEGY", "alphabeta"))
+                    if local_move:
+                        session.accept_external(local_move, "engine-local-fallback")
+                except (SessionError, ValueError) as exc:
+                    LOG.warning("Engine fallback could not move safely: %s", exc)
+            timer = Timer(3.0, fallback_after_timeout)
+            timer.daemon = True
+            timer.start()
             return {"status": "requested_pc_engine", "request_id": request_id}
         move, stats = choose_move(session.board.fen(), max_time_ms=500,
                                   strategy=os.getenv("MAGIC_ENGINE_STRATEGY", "alphabeta"))
@@ -114,7 +139,8 @@ def main():
             raise RuntimeError("Remote mode requires MAGIC_REMOTE_HOST (shared broker)")
         def remote_send(topic, data, qos, retain):
             remote_transport.publish(topic, data, qos=qos, retain=retain)
-        remote = RemoteBoardAdapter(settings.board_id, settings.game_id, remote_send, remote_inbound)
+        remote = RemoteBoardAdapter(settings.board_id, settings.game_id, remote_send, remote_inbound,
+                                    peer_id=settings.remote_peer_id, state_file=settings.remote_state_file)
         remote_transport = MQTTTransport(host=settings.remote_host, port=settings.remote_port,
                                          client_id=f"magic-remote-{settings.board_id}",
                                          username=settings.remote_username, password=settings.remote_password,

@@ -13,6 +13,7 @@
 7. Calibrate `STEPS_PER_FILE`, `STEPS_PER_RANK`, origin, min/max travel, XY directions and magnet servo positions. Verify that `x=0..7`,`y=0..7` are mechanically reachable.
 8. Test a single transfer with very slow motor settings on an empty board. Check magnetic pickup/release and path clearance around adjacent pieces.
 9. Offboard capture slot `x=8` is optional and requires a verified mechanical corridor and physical storage. Without it, the system rejects automatic captures; this is intentional.
-10. For castling/knight routes, the center-to-center path planner may reject an otherwise legal chess move if pieces block all safe paths. Do not disable the collision check to get motion.
+10. When a remote/engine pawn promotes, the hardware currently cannot replace it with a new piece. Swap the pawn manually for the selected queen/rook/bishop/knight and press **Confirmar cambio de pieza coronada**. Hall sensors alone cannot validate that piece type.
+11. For castling/knight routes, the center-to-center path planner may reject an otherwise legal chess move if pieces block all safe paths. Do not disable the collision check to get motion.
 
 **Remaining commissioning gaps:** no motor calibration data or hardware-specific pinout were supplied. A true full board motion test is therefore impossible until those values and the geometry of the magnet mechanism are established.

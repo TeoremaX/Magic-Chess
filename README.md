@@ -10,6 +10,7 @@ deploy/               Mosquitto authentication / systemd integration
 server_python/        python-chess session, motor orchestration, HTTP, MQTT, Lichess/remote
 engine_core/          Portable local/PC chess search (alpha-beta + research GRASP RCL)
 engine_worker/        Optional MQTT worker that can run on a separate PC
+scripts/              VS Code entry points loading .env for server/PC engine
 tests/                Pure path planner and chess-protocol/session tests
 docs/                 MQTT v2.0 PDF, architecture, hardware and bring-up guides
 deploy/               Raspberry Pi systemd and Mosquitto configuration templates
@@ -26,7 +27,7 @@ deploy/               Raspberry Pi systemd and Mosquitto configuration templates
 
 ## Safety and current limits
 
-This is **a codebase ready for bench integration, not a proven automatic mechanism**. ESP32 hardware features are off until correct GPIO, shift-register bit mapping, motor calibration, magnetic geometry, power/limits and emergency stop are verified. A conservative planner may decline legal chess moves whose physical path cannot be shown collision-free. The remote-board and Lichess adapters require real peer/token end-to-end integration and recovery tests. The PDF provides examples, **not** a complete executable JSON Schema.
+This is **a codebase ready for bench integration, not a proven automatic mechanism**. ESP32 hardware features are off until correct GPIO, shift-register bit mapping, motor calibration, magnetic geometry, power/limits and emergency stop are verified. A conservative planner may decline legal chess moves whose physical path cannot be shown collision-free. Promotion requires manual piece replacement and explicit confirmation; the A3144 sensors cannot distinguish piece types. The remote-board and Lichess adapters require real peer/token end-to-end integration and recovery tests. The PDF provides examples, **not** a complete executable JSON Schema.
 
 The engine is a working educational alpha-beta implementation with an experimental GRASP-inspired root restricted candidate list, **not** a finished research-grade GRASP+VND motor. Tournament-grade fairness, robust distributed reconciliation and unattended game operation are outside this initial hardware-safe release.
 

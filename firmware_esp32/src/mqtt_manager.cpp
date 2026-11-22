@@ -65,7 +65,7 @@ void publishSnapshot() {
   JsonArray arr = doc["occupied"].to<JsonArray>();
   for (int i=0;i<64;i++) if (cells[i]) {
     char pos[3] = {char('a' + (i % 8)), char('1' + (i / 8)), 0};
-    arr.add(pos);
+    arr.add(String(pos));
   }
   char payload[1250]; size_t n = serializeJson(doc, payload, sizeof(payload));
   if (n && n < sizeof(payload)) mqtt.publish((baseTopic + "/sensors").c_str(), payload, false);
@@ -86,6 +86,8 @@ void poll(uint32_t now) {
     MotorControl::poll(now, false);
     return;
   }
+  // A blocking TCP reconnect must NEVER starve an active AccelStepper transfer.
+  if (!mqtt.connected() && MotorControl::busy()) MotorControl::abort("MQTT disconnected");
   if (!mqtt.connected() && now - lastMqttAttempt >= 3000) {
     lastMqttAttempt = now;
     String name = String("magic-") + BOARD_ID;

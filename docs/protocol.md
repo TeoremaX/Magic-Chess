@@ -30,4 +30,4 @@ The ESP32 interprets `x`,`y` as physical cell coordinates only (0=a-file/1st ran
 
 ## Required extensions before robust interop
 
-The PDF does not prescribe move sequencing, games, peers, acknowledgements, reconnects or source-of-truth election. This implementation places game/board/sequence in the topic while leaving the v2 payload untouched. It provides **basic** monotonic sequence handling, but sequence counters are not durable across restart and peer authentication is at broker level only. Agree on handshake, sequence persistence, replays and authority with the other project before using remote matches that matter.
+The PDF does not prescribe move sequencing, games, peers, acknowledgements, reconnects or source-of-truth election. This implementation places game/board/sequence in the topic while leaving the v2 payload untouched. It provides **basic** monotonic sequence handling, but sequence counters are persisted across restarts, but peer authentication is at broker level only. Agree on handshake, sequence persistence, replays and authority with the other project before using remote matches that matter.
