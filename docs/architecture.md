@@ -21,7 +21,7 @@
 - A command is **not** replayed blindly following a Pi or ESP32 reboot. Persisted `motion_in_flight` blocks further control until manual inspection.
 - Hardware must match the chess position before external movement. Ambiguous capture, incomplete dragging, promotion require confirmation.
 - Only standard chess; Chess960 requires a separate castling mapping and tests.
-- Remote/Lichess orchestration is a first integration scaffold, not a certified fully recovered tournament session. Before unattended online games implement handshake, bidirectional move acknowledgements, durable remote sequences and resynchronization against the external authority.
+- Remote/Lichess orchestration is a first integration scaffold, not a certified fully recovered tournament session. Before unattended online games implement handshake, bidirectional move acknowledgements and resynchronization against the external authority (remote topic sequences are already persisted).
 
 ## Non-goals and constraints
 

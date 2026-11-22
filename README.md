@@ -6,7 +6,6 @@ A modular chess-board prototype: **ESP32 controls real-time hardware; Raspberry 
 
 ```text
 firmware_esp32/       PlatformIO C++: Hall shift-register scan, motors, servo, MQTT
-deploy/               Mosquitto authentication / systemd integration
 server_python/        python-chess session, motor orchestration, HTTP, MQTT, Lichess/remote
 engine_core/          Portable local/PC chess search (alpha-beta + research GRASP RCL)
 engine_worker/        Optional MQTT worker that can run on a separate PC

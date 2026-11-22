@@ -58,6 +58,8 @@ class LichessAdapter:
                         if len(moves) > self.seen_plies:
                             self.incoming(moves)
                             self.seen_plies = len(moves)
+                # Avoid a tight reconnect loop after a clean stream EOF.
+                self.stopping.wait(1.0)
             except (requests.RequestException, ValueError):
                 LOG.exception("Lichess stream interrupted; retry after connectivity returns")
                 self.stopping.wait(2.0)  # Bounded retry, exits immediately on shutdown.
