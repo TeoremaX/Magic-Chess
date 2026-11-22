@@ -1,0 +1,5 @@
+python-chess>=1.999,<2
+paho-mqtt>=2.1,<3
+fastapi>=0.110,<1
+uvicorn>=0.27,<1
+requests>=2.31,<3
