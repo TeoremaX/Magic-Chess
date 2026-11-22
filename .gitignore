@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+*.db
+*.sqlite3
+*.log
+.pio/
+.vscode/
+firmware_esp32/include/secrets.h
+coverage/
+magic_chess_state.json
+magic_chess_remote_state.json
+*.json.tmp

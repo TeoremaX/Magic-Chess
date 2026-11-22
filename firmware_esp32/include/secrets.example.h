@@ -1,0 +1,8 @@
+#pragma once
+// Copy to include/secrets.h; NEVER commit secrets.h.
+#define MAGIC_WIFI_SSID "REPLACE_WITH_WIFI_SSID"
+#define MAGIC_WIFI_PASSWORD "REPLACE_WITH_WIFI_PASSWORD"
+#define MAGIC_BROKER_HOST "192.168.1.100"
+#define MAGIC_BROKER_PORT 1883
+#define MAGIC_MQTT_USER "magic_esp32"
+#define MAGIC_MQTT_PASSWORD "REPLACE_WITH_BROKER_PASSWORD"
