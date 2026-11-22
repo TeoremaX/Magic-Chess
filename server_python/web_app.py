@@ -1,0 +1,91 @@
+"""Minimal opt-in local control interface for status/confirmation and recovery.
+
+For access outside loopback, MAGIC_ADMIN_TOKEN is required; put HTTPS behind
+an authenticated local reverse proxy rather than exposing HTTP to the Internet.
+"""
+from __future__ import annotations
+import os
+from fastapi import FastAPI, HTTPException, Header
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+from server_python.session_manager import SessionError
+
+HTML = '''<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Magic Chess</title><style>body{font:16px system-ui;max-width:760px;margin:36px auto;padding:16px;background:#111827;color:#e5e7eb}
+button,input{font:inherit;padding:9px;margin:5px;background:#26334b;color:white;border:1px solid #57657a;border-radius:6px}
+pre{white-space:pre-wrap;background:#1f2937;padding:18px;border-radius:10px}button:hover{background:#374151}</style></head>
+<body><h1>Magic Chess</h1><p>El ESP32 realiza el movimiento; Python confirma la partida. Ninguna orden de motor se inicia aquí sin sensores sincronizados.</p>
+<label>Token (solo si se configura): <input type="password" id="token" autocomplete="off"></label><div>
+<button onclick="reload()">Actualizar estado</button><button onclick="confirmMove()">Confirmar jugada física</button>
+<input id="uci" placeholder="UCI para ambigüedad: a7a8q"><button onclick="recover()">Confirmar recuperación manual</button></div>
+<pre id="out">Cargando...</pre><script>
+async function api(url, method='GET', payload=null){let token=document.getElementById('token').value;let headers={'Content-Type':'application/json'};if(token)headers['X-Magic-Token']=token;
+let response=await fetch(url,{method,headers,body:payload?JSON.stringify(payload):null});let data=await response.json();if(!response.ok)throw Error(JSON.stringify(data));return data;}
+async function show(f){try{document.getElementById('out').textContent=JSON.stringify(await f(),null,2)}catch(e){document.getElementById('out').textContent=e.message}}
+function reload(){show(()=>api('/api/state'))}function confirmMove(){show(()=>api('/api/confirm','POST',{uci:document.getElementById('uci').value||null}))}
+function recover(){show(()=>api('/api/recover','POST',{}))}reload();</script></body></html>'''
+
+
+class ConfirmRequest(BaseModel):
+    uci: str | None = None
+
+
+class ExternalMoveRequest(BaseModel):
+    uci: str
+
+
+def create_app(session, engine_action=None):
+    app = FastAPI(title="Magic Chess", version="0.1.0")
+    token = os.getenv("MAGIC_ADMIN_TOKEN", "")
+
+    def check(x_magic_token: str | None):
+        if token and x_magic_token != token:
+            raise HTTPException(status_code=401, detail="Invalid admin token")
+
+    @app.get("/", response_class=HTMLResponse)
+    def home():
+        return HTML
+
+    @app.get("/api/state")
+    def state(x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        return session.status()
+
+    @app.post("/api/confirm")
+    def confirm(req: ConfirmRequest, x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        try:
+            return session.confirm_human(req.uci)
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/recover")
+    def recover(x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        try:
+            session.clear_error_after_inspection()
+            return session.status()
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/reset")
+    def reset(x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        try:
+            session.reset_new_game()
+            return session.status()
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/engine/play")
+    def play_engine(x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        if engine_action is None:
+            raise HTTPException(status_code=503, detail="Engine unavailable")
+        try:
+            return engine_action()
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return app
