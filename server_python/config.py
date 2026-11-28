@@ -20,7 +20,7 @@ class Settings:
     mqtt_tls: bool = env_bool("MAGIC_MQTT_TLS", False)
     http_host: str = os.getenv("MAGIC_HTTP_HOST", "127.0.0.1")
     http_port: int = int(os.getenv("MAGIC_HTTP_PORT", "8000"))
-    allow_offboard: bool = env_bool("MAGIC_ALLOW_OFFBOARD", False)
+    allow_offboard: bool = env_bool("MAGIC_ALLOW_OFFBOARD", True)
     lichess_token: str = os.getenv("MAGIC_LICHESS_TOKEN", "")
     lichess_game_id: str = os.getenv("MAGIC_LICHESS_GAME_ID", "")
     remote_host: str = os.getenv("MAGIC_REMOTE_HOST", "")
@@ -32,6 +32,19 @@ class Settings:
     remote_tls: bool = env_bool("MAGIC_REMOTE_TLS", True)
     storage_file: str = os.getenv("MAGIC_STORAGE_FILE", "magic_chess_state.json")
 
+    # --- Hardware: Artillery Sidewinder X2 (300x300 mm, cuadrícula 10x10) ---
+    printer_enabled: bool = env_bool("MAGIC_PRINTER_ENABLED", True)
+    printer_port: str = os.getenv("MAGIC_PRINTER_PORT", "/dev/ttyUSB0")
+    printer_baud: int = int(os.getenv("MAGIC_PRINTER_BAUD", "115200"))
+    cell_size_mm: float = float(os.getenv("MAGIC_CELL_SIZE_MM", "30.0"))
+    tool_offset_x: float = float(os.getenv("MAGIC_TOOL_OFFSET_X", "0.0"))
+    tool_offset_y: float = float(os.getenv("MAGIC_TOOL_OFFSET_Y", "38.0"))
+    z_travel_safe: float = float(os.getenv("MAGIC_Z_TRAVEL_SAFE", "75.0"))
+    z_grab_height: float = float(os.getenv("MAGIC_Z_GRAB_HEIGHT", "28.0"))
+    xy_feedrate: int = int(os.getenv("MAGIC_XY_FEEDRATE", "3600"))
+    z_feedrate: int = int(os.getenv("MAGIC_Z_FEEDRATE", "1200"))
+    actuator_type: str = os.getenv("MAGIC_ACTUATOR_TYPE", "gripper")  # "gripper" | "magnet"
+
     def __post_init__(self):
         if not self.board_id.replace("_", "").replace("-", "").isalnum():
             raise ValueError("MAGIC_BOARD_ID must be alphanumeric with '_' or '-'")
@@ -39,6 +52,8 @@ class Settings:
             raise ValueError("MAGIC_MODE must be local|engine|remote|lichess")
         if self.board_color not in {"white", "black"}:
             raise ValueError("MAGIC_BOARD_COLOR must be white|black")
+        if self.actuator_type not in {"gripper", "magnet"}:
+            raise ValueError("MAGIC_ACTUATOR_TYPE must be gripper|magnet")
         if self.mode == "remote" and (not self.remote_peer_id or self.remote_peer_id == self.board_id):
             raise ValueError("Remote games require a distinct MAGIC_REMOTE_PEER_ID")
         if self.mode == "lichess" and not (self.lichess_token and self.lichess_game_id):
