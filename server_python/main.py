@@ -32,8 +32,12 @@ def main():
     outbound = {"remote": None, "lichess": None, "engine": None}
     local_transport = None
 
+    printer_worker = None
+
     def send_motor(message: dict):
         local_transport.publish(f"{base}/motor/command", message, qos=1)
+        if printer_worker is not None:
+            printer_worker.handle_command(message)
 
     def on_human_move(uci: str, event: dict):
         if session.mode == "remote" and outbound["remote"]:
@@ -60,6 +64,13 @@ def main():
                 session.error = "Lichess move submission failed; check official game before continuing"
 
     session = GameSession(settings, motor_publish=send_motor, on_human_move=on_human_move)
+
+    #Inicializamos el driver de Marlin
+    def publish_motor_status(status_msg: dict):
+        local_transport.publish(f"{base}/motor/status", status_msg, qos=1)
+
+    if settings.printer_enabled:
+        printer_worker = PrinterMotorWorker(settings, publish_motor_status)
 
     def local_handler(topic: str, msg: dict):
         try:
@@ -185,8 +196,11 @@ def main():
             outbound["lichess"].stop()
         if remote_transport:
             remote_transport.stop()
+        if printer_worker is not None:
+            printer_worker.stop()
         local_transport.stop()
         pool.shutdown(wait=False, cancel_futures=True)
+        
 
 
 if __name__ == "__main__":
