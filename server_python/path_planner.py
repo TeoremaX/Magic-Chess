@@ -85,7 +85,13 @@ def route(source: tuple[int, int], target: tuple[int, int], blocked: set[tuple[i
     raise PathUnavailable(f"No collision-free square-center path from {source} to {target}")
 
 
-def _build_transfer(via: list[tuple[int, int]], cell_size_mm: float, action: str = "move") -> dict:
+def _build_transfer(via: list[tuple[int, int]], cell_size_mm: float,
+                    action: str = "move", overhead: bool = False) -> dict:
+    if not overhead:
+        return {
+            "type": "transfer",
+            "waypoints": [{"x": gx, "y": gy} for gx, gy in via],
+        }
     waypoints = []
     for gx, gy in via:
         x_mm, y_mm = logical_to_bed_mm(gx, gy, cell_size_mm)
@@ -97,8 +103,8 @@ def _build_transfer(via: list[tuple[int, int]], cell_size_mm: float, action: str
     }
 
 
-def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = True,
-                 next_capture_slot: int = 0, overhead: bool = True,
+def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = False,
+                 next_capture_slot: int = 0, overhead: bool = False,
                  cell_size_mm: float = 30.0) -> list[dict]:
     """Genera los comandos físicos de pick & place para la Sidewinder X2 (300x300 mm).
 
@@ -118,7 +124,7 @@ def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = Tr
             raise PathUnavailable(f"Expected a captured piece at {removal['at']}")
         blocked.remove(frm)
         via = [frm, to] if overhead else route(frm, to, blocked, allow_offboard=True)
-        commands.append(_build_transfer(via, cell_size_mm, action="capture"))
+        commands.append(_build_transfer(via, cell_size_mm, action="capture", overhead=overhead))
         blocked.add(to)
         slot += 1
 
@@ -129,7 +135,7 @@ def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = Tr
             raise PathUnavailable(f"Physical occupancy conflict {move['from']} -> {move['to']}")
         blocked.remove(frm)
         via = [frm, to] if overhead else route(frm, to, blocked, allow_offboard=allow_offboard)
-        commands.append(_build_transfer(via, cell_size_mm, action="move"))
+        commands.append(_build_transfer(via, cell_size_mm, action="move", overhead=overhead))
         blocked.add(to)
 
     return commands

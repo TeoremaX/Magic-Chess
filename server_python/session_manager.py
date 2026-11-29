@@ -173,7 +173,9 @@ class GameSession:
             event = encode_move(self.board, move, self.settings.board_id)
             commands = plan_actions(event["atomic_actions"], self.sensors,
                                     allow_offboard=self.settings.allow_offboard,
-                                    next_capture_slot=self.capture_slot)
+                                    next_capture_slot=self.capture_slot,
+                                    overhead=True,
+                                    cell_size_mm=getattr(self.settings, "cell_size_mm", 30.0))
             if not commands:
                 raise SessionError("Empty motion plan")
             expected = self.board.copy(stack=False)

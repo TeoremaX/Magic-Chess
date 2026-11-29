@@ -3,6 +3,7 @@
 Runtime dependencies: local Mosquitto, python-chess, paho-mqtt, FastAPI.
 Remote integration enabled only by corresponding environment configuration.
 """
+from server_python.printer_driver import PrinterMotorWorker
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import logging
