@@ -152,7 +152,9 @@ def main():
         def remote_send(topic, data, qos, retain):
             remote_transport.publish(topic, data, qos=qos, retain=retain)
         remote = RemoteBoardAdapter(settings.board_id, settings.game_id, remote_send, remote_inbound,
-                                    peer_id=settings.remote_peer_id, state_file=settings.remote_state_file)
+                                    peer_id=settings.remote_peer_id, state_file=settings.remote_state_file,
+                                    board_color=settings.board_color, protocol_version="2.1",
+                                    on_game_start=lambda ev: LOG.info("Remote game_start received: %s", ev))
         remote_transport = MQTTTransport(host=settings.remote_host, port=settings.remote_port,
                                          client_id=f"magic-remote-{settings.board_id}",
                                          username=settings.remote_username, password=settings.remote_password,
@@ -187,6 +189,8 @@ def main():
         local_transport.start()
         if remote_transport:
             remote_transport.start()
+        if outbound["remote"]:
+            outbound["remote"].publish_game_start(session.board.fen())
         if outbound["lichess"]:
             outbound["lichess"].start()
         LOG.info("Magic Chess started; mode=%s board=%s", session.mode, settings.board_id)
