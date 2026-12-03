@@ -171,11 +171,14 @@ class GameSession:
             if move not in self.board.legal_moves:
                 raise SessionError(f"Illegal external move: {uci}")
             event = encode_move(self.board, move, self.settings.board_id)
+            
             commands = plan_actions(event["atomic_actions"], self.sensors,
                                     allow_offboard=self.settings.allow_offboard,
                                     next_capture_slot=self.capture_slot,
                                     overhead=True,
-                                    cell_size_mm=getattr(self.settings, "cell_size_mm", 30.0))
+                                    cell_size_mm=getattr(self.settings, "cell_size_mm", 25.0),
+                                    origin_x_mm=getattr(self.settings, "board_origin_x_mm", 45.0),
+                                    origin_y_mm=getattr(self.settings, "board_origin_y_mm", 70.0))    
             if not commands:
                 raise SessionError("Empty motion plan")
             expected = self.board.copy(stack=False)

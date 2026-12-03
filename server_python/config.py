@@ -32,19 +32,24 @@ class Settings:
     remote_tls: bool = env_bool("MAGIC_REMOTE_TLS", True)
     storage_file: str = os.getenv("MAGIC_STORAGE_FILE", "magic_chess_state.json")
 
-    # --- Hardware: Artillery Sidewinder X2 (300x300 mm, cuadrícula 10x10) ---
+    # --- Hardware: Artillery Sidewinder X2 (tablero 290x290 mm, casillas 25 mm) ---
     printer_enabled: bool = env_bool("MAGIC_PRINTER_ENABLED", True)
-    printer_port: str = os.getenv("MAGIC_PRINTER_PORT", "/dev/ttyUSB0")
+    printer_port: str = os.getenv("MAGIC_PRINTER_PORT", "/tmp/printer")
     printer_baud: int = int(os.getenv("MAGIC_PRINTER_BAUD", "115200"))
-    cell_size_mm: float = float(os.getenv("MAGIC_CELL_SIZE_MM", "30.0"))
+    cell_size_mm: float = float(os.getenv("MAGIC_CELL_SIZE_MM", "25.0"))
+    board_origin_x_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_X_MM", "45.0"))
+    board_origin_y_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_Y_MM", "70.0"))
     tool_offset_x: float = float(os.getenv("MAGIC_TOOL_OFFSET_X", "0.0"))
-    tool_offset_y: float = float(os.getenv("MAGIC_TOOL_OFFSET_Y", "38.0"))
-    z_travel_safe: float = float(os.getenv("MAGIC_Z_TRAVEL_SAFE", "75.0"))
+    tool_offset_y: float = float(os.getenv("MAGIC_TOOL_OFFSET_Y", "-28.0"))
+    fork_slide_x_mm: float = float(os.getenv("MAGIC_FORK_SLIDE_X_MM", "0.0"))
+    fork_slide_y_mm: float = float(os.getenv("MAGIC_FORK_SLIDE_Y_MM", "9.0"))
+    z_engage_height: float = float(os.getenv("MAGIC_Z_ENGAGE_HEIGHT", "34.0"))
+    z_travel_safe: float = float(os.getenv("MAGIC_Z_TRAVEL_SAFE", "55.0"))
     z_grab_height: float = float(os.getenv("MAGIC_Z_GRAB_HEIGHT", "28.0"))
     xy_feedrate: int = int(os.getenv("MAGIC_XY_FEEDRATE", "3600"))
     z_feedrate: int = int(os.getenv("MAGIC_Z_FEEDRATE", "1200"))
-    actuator_type: str = os.getenv("MAGIC_ACTUATOR_TYPE", "gripper")  # "gripper" | "magnet"
-
+    actuator_type: str = os.getenv("MAGIC_ACTUATOR_TYPE", "static_fork")
+      # "static_fork" | "gripper" | "magnet"
     def __post_init__(self):
         if not self.board_id.replace("_", "").replace("-", "").isalnum():
             raise ValueError("MAGIC_BOARD_ID must be alphanumeric with '_' or '-'")
@@ -58,3 +63,5 @@ class Settings:
             raise ValueError("Remote games require a distinct MAGIC_REMOTE_PEER_ID")
         if self.mode == "lichess" and not (self.lichess_token and self.lichess_game_id):
             raise ValueError("Lichess requires an access token and game ID")
+        if self.actuator_type not in {"static_fork", "gripper", "magnet"}:
+            raise ValueError("MAGIC_ACTUATOR_TYPE must be 'static_fork', 'gripper', or 'magnet'")
