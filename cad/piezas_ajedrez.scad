@@ -1,5 +1,5 @@
 // ============================================================
-// MAGIC CHESS - SET COMPLETO + PINZA DEFINITIVA M3 (14 mm / H=118 mm)
+// MAGIC CHESS - SET COMPLETO + PINZA DEFINITIVA M3 (14 mm / H=115 mm / V=152 mm)
 // Tablero: 290x290 mm | Casillas: 25 mm | Imanes: 5x2 mm
 // Cuello común: 8x8 mm en Z = 30.0..35.5 mm | Recorrido Y: 7.0 mm
 // ============================================================
@@ -183,7 +183,7 @@ module rey() {
     translate([-4.4, -1.5, 59.2]) cube([8.8, 3.0, 2.6]);
 }
 
-// --- Pinza definitiva M3 (14 mm entre centros, H=118 mm, columna en cruce de 4 casillas) ---
+// --- Pinza definitiva M3 (14 mm entre centros, alcance H=115 mm, caída V=152 mm) ---
 module horquilla_estatica() {
     ranura_ancho = 9.2;   // 8.0 mm de cuello + 0.6 mm holgura por lado
     ranura_fondo = 10.0;  // Recorrido 7.0 mm + 3.0 mm margen frontal
@@ -194,9 +194,9 @@ module horquilla_estatica() {
     // Centro de la pieza agarrada: (0, 6.0) -> cruce de 4 casillas de 25 mm en (12.5, 18.5)
     col_x        = 12.5;
     col_y        = 18.5;
-    col_lado     = 10.5;  // Columna de 10.5x10.5 mm: >1.75 mm libres frente a 4 Reyes vecinos
-    altura_torre = 126.5; // Tornillos a 118 mm sobre horquilla -> boquilla a ~70.3 mm (libra el Rey)
-    brazo_largo  = 67.0;  // Libra PCB verde, conectores JST y bucle del cable plano
+    col_lado     = 11.0;  // Columna de 11.0x11.0 mm en cruce de 4 casillas
+    altura_torre = 152.0; // Tornillos a 144.5 mm sobre horquilla -> boquilla a ~81 mm (libra el Rey)
+    brazo_largo  = 115.0; // 101 mm libres delante de la chapa azul: libra PCB, cable y ventilador 5015
 
     difference() {
         union() {
@@ -204,10 +204,10 @@ module horquilla_estatica() {
             translate([-ancho_total/2, 0, 0])
                 cube([ancho_total, 13.5, grosor_z]);
 
-            // Tope antideslizamiento de 0.45 mm justo delante del cuello (Y = 1.6 mm)
+            // Tope antideslizamiento reforzado (0.65 mm) justo delante del cuello (Y = 1.6 mm)
             for (sx = [-ranura_ancho/2 - pua_ancho/2, ranura_ancho/2 + pua_ancho/2]) {
                 translate([sx, 1.6, grosor_z])
-                    scale([1, 1, 0.38])
+                    scale([1, 1, 0.55])
                     rotate([0, 90, 0])
                     cylinder(h = pua_ancho, d = 2.4, center = true, $fn = 24);
             }
@@ -224,21 +224,25 @@ module horquilla_estatica() {
             translate([col_x - col_lado/2, col_y - col_lado/2, 0])
                 cube([col_lado, col_lado, altura_torre]);
 
-            // 4. Brazo superior hacia los dos tornillos plateados M3
-            translate([col_x - 6.0, col_y - col_lado/2, altura_torre - 6.5])
-                cube([12.0, brazo_largo, 6.5]);
+            // 4. Brazo superior horizontal largo y grueso (9 mm)
+            translate([col_x - 6.5, col_y - col_lado/2, altura_torre - 9.0])
+                cube([13.0, brazo_largo, 9.0]);
 
-            // Cartelas triangulares superiores de 22 mm en el codo
-            for (sx = [col_x - 6.0, col_x + 6.0 - 2.8]) {
-                translate([sx, col_y + col_lado/2, altura_torre - 6.5])
+            // Nervio dorsal de 4 mm encima del brazo (rigidez total sin estorbar por debajo)
+            translate([col_x - 3.0, col_y - col_lado/2, altura_torre])
+                cube([6.0, brazo_largo - 3.0, 4.0]);
+
+            // Cartelas triangulares de 26 mm en el codo delantero (quedan 75 mm delante de la chapa azul)
+            for (sx = [col_x - 6.5, col_x + 6.5 - 3.0]) {
+                translate([sx, col_y + col_lado/2, altura_torre - 9.0])
                     rotate([90, 0, 90])
-                    linear_extrude(height = 2.8)
-                    polygon([[0, 0], [22.0, 0], [0, -22.0]]);
+                    linear_extrude(height = 3.0)
+                    polygon([[0, 0], [26.0, 0], [0, -26.0]]);
             }
 
-            // 5. Pletina trasera M3 (20.5 x 13 x 3.0 mm, separación 14.0 mm entre centros)
-            translate([col_x - 10.25, col_y - col_lado/2 + brazo_largo - 3.0, altura_torre - 13.0])
-                cube([20.5, 3.0, 13.0]);
+            // 5. Pletina trasera M3 (20.5 x 15 x 3.0 mm, separación 14.0 mm entre centros)
+            translate([col_x - 10.25, col_y - col_lado/2 + brazo_largo - 3.0, altura_torre - 15.0])
+                cube([20.5, 3.0, 15.0]);
         }
 
         // Vaciado central de la horquilla
@@ -258,18 +262,18 @@ module horquilla_estatica() {
         // Dos correderas horizontales M3 (X = col_x ± 7.0 mm -> 14.0 mm entre centros)
         for (sx = [col_x - 7.0, col_x + 7.0]) {
             hull() {
-                translate([sx - 1.2, col_y - col_lado/2 + brazo_largo - 3.6, altura_torre - 6.7])
+                translate([sx - 1.2, col_y - col_lado/2 + brazo_largo - 3.6, altura_torre - 7.5])
                     rotate([-90, 0, 0]) cylinder(h = 4.5, d = 3.4);
-                translate([sx + 1.2, col_y - col_lado/2 + brazo_largo - 3.6, altura_torre - 6.7])
+                translate([sx + 1.2, col_y - col_lado/2 + brazo_largo - 3.6, altura_torre - 7.5])
                     rotate([-90, 0, 0]) cylinder(h = 4.5, d = 3.4);
             }
         }
     }
 }
 
-// Pinza tumbada 90° sobre su costado (apoya plana en Z = 0)
+// Pinza tumbada 90° sobre su costado (apoya plana en Z = 0, centrada en cama 300x300)
 module horquilla_test() {
-    translate([-63.25, -45.0, 22.75]) rotate([0, 90, 0]) horquilla_estatica();
+    translate([-78.0, -64.0, 22.75]) rotate([0, 90, 0]) horquilla_estatica();
 }
 
 // ============================================================
