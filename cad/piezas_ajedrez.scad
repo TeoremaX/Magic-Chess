@@ -1,11 +1,12 @@
 // ============================================================
-// MAGIC CHESS - SET COMPLETO + EXPORTACIÓN POR TANDAS
+// MAGIC CHESS - SET COMPLETO + PINZA DEFINITIVA M3 (14 mm / H=118 mm)
 // Tablero: 290x290 mm | Casillas: 25 mm | Imanes: 5x2 mm
 // Cuello común: 8x8 mm en Z = 30.0..35.5 mm | Recorrido Y: 7.0 mm
 // ============================================================
 
-pieza = "tanda_1_peones"; // Opciones: "tanda_1_peones", "tanda_2_mayores", "tanda_3_caballos_horquilla",
-                          //           "set_completo", "horquilla", "peon", "torre", "caballo", "alfil", "dama", "rey"
+pieza = "horquilla_test"; // Opciones: "horquilla_test", "tanda_blancas_1", "tanda_blancas_2",
+                          //           "tanda_negras_1", "tanda_negras_2", "set_completo",
+                          //           "horquilla", "peon", "torre", "caballo", "alfil", "dama", "rey"
 $fn = 64;
 
 // Cotas mecánicas comunes (INTACTAS en las 6 piezas)
@@ -182,48 +183,62 @@ module rey() {
     translate([-4.4, -1.5, 59.2]) cube([8.8, 3.0, 2.6]);
 }
 
-// --- Pinza estática en cuello de cisne (cero colisiones en 360°) ---
+// --- Pinza definitiva M3 (14 mm entre centros, H=118 mm, columna en cruce de 4 casillas) ---
 module horquilla_estatica() {
-    ranura_ancho = 9.2;  // 8.0 mm de cuello + 0.6 mm holgura por lado
-    ranura_fondo = 10.0; // Recorrido 7.0 mm + 3.0 mm margen frontal
-    pua_ancho    = 3.2;  // Ancho total = 15.6 mm (cabe dentro de casilla 25 mm)
-    grosor_z     = 2.6;
+    ranura_ancho = 9.2;   // 8.0 mm de cuello + 0.6 mm holgura por lado
+    ranura_fondo = 10.0;  // Recorrido 7.0 mm + 3.0 mm margen frontal
+    pua_ancho    = 3.2;   // Ancho total = 15.6 mm (cabe dentro de casilla 25 mm)
+    grosor_z     = 3.6;   // Base rígida de 3.6 mm (entra limpia en el cuello de 5.5 mm)
     ancho_total  = ranura_ancho + 2 * pua_ancho;
-    altura_torre = 38.0; // Eleva el brazo a Z ≈ 71 mm (7 mm sobre el Rey de 64 mm)
+
+    // Centro de la pieza agarrada: (0, 6.0) -> cruce de 4 casillas de 25 mm en (12.5, 18.5)
+    col_x        = 12.5;
+    col_y        = 18.5;
+    col_lado     = 10.5;  // Columna de 10.5x10.5 mm: >1.75 mm libres frente a 4 Reyes vecinos
+    altura_torre = 126.5; // Tornillos a 118 mm sobre horquilla -> boquilla a ~70.3 mm (libra el Rey)
+    brazo_largo  = 67.0;  // Libra PCB verde, conectores JST y bucle del cable plano
 
     difference() {
         union() {
-            // 1. Base de la horquilla en U
+            // 1. Horquilla en U (centrada en X = 0)
             translate([-ancho_total/2, 0, 0])
-                cube([ancho_total, ranura_fondo + 7.0, grosor_z]);
+                cube([ancho_total, 13.5, grosor_z]);
 
-            // Tope antideslizamiento de 0.45 mm en las puntas
+            // Tope antideslizamiento de 0.45 mm justo delante del cuello (Y = 1.6 mm)
             for (sx = [-ranura_ancho/2 - pua_ancho/2, ranura_ancho/2 + pua_ancho/2]) {
-                translate([sx, 2.3, grosor_z])
+                translate([sx, 1.6, grosor_z])
                     scale([1, 1, 0.38])
                     rotate([0, 90, 0])
                     cylinder(h = pua_ancho, d = 2.4, center = true, $fn = 24);
             }
 
-            // 2. Torre vertical dentro de la propia casilla
-            translate([-ancho_total/2, ranura_fondo + 0.5, 0])
-                cube([ancho_total, 6.5, altura_torre]);
-
-            // Cartelas triangulares laterales para dar rigidez
-            for (sx = [-ancho_total/2, ancho_total/2 - 2.6]) {
-                translate([sx, ranura_fondo + 0.5, grosor_z])
-                    rotate([90, 0, 90])
-                    linear_extrude(height = 2.6)
-                    polygon([[0, 0], [-4.5, 0], [0, 12.0]]);
+            // 2. Puente inferior plano hasta la columna en el cruce de 4 casillas
+            hull() {
+                translate([-ancho_total/2, 11.0, 0])
+                    cube([ancho_total, 2.5, grosor_z]);
+                translate([col_x - col_lado/2, col_y - col_lado/2, 0])
+                    cube([col_lado, col_lado, grosor_z]);
             }
 
-            // 3. Brazo superior hacia el carro del extrusor
-            translate([-7.5, ranura_fondo + 0.5, altura_torre - 4.0])
-                cube([15.0, 44.0, 4.0]);
+            // 3. Columna vertical en el cruce de 4 casillas
+            translate([col_x - col_lado/2, col_y - col_lado/2, 0])
+                cube([col_lado, col_lado, altura_torre]);
 
-            // 4. Pletina trasera con correderas M3 (32 mm entre centros)
-            translate([-20.0, ranura_fondo + 42.5, altura_torre - 5.0])
-                cube([40.0, 14.0, 5.0]);
+            // 4. Brazo superior hacia los dos tornillos plateados M3
+            translate([col_x - 6.0, col_y - col_lado/2, altura_torre - 6.5])
+                cube([12.0, brazo_largo, 6.5]);
+
+            // Cartelas triangulares superiores de 22 mm en el codo
+            for (sx = [col_x - 6.0, col_x + 6.0 - 2.8]) {
+                translate([sx, col_y + col_lado/2, altura_torre - 6.5])
+                    rotate([90, 0, 90])
+                    linear_extrude(height = 2.8)
+                    polygon([[0, 0], [22.0, 0], [0, -22.0]]);
+            }
+
+            // 5. Pletina trasera M3 (20.5 x 13 x 3.0 mm, separación 14.0 mm entre centros)
+            translate([col_x - 10.25, col_y - col_lado/2 + brazo_largo - 3.0, altura_torre - 13.0])
+                cube([20.5, 3.0, 13.0]);
         }
 
         // Vaciado central de la horquilla
@@ -240,56 +255,80 @@ module horquilla_estatica() {
                 [-ranura_ancho/2,        2.0]
             ]);
 
-        // Correderas M3 para ajustar nivel y distancia en el carro
-        for (sx = [-16, 16]) {
+        // Dos correderas horizontales M3 (X = col_x ± 7.0 mm -> 14.0 mm entre centros)
+        for (sx = [col_x - 7.0, col_x + 7.0]) {
             hull() {
-                translate([sx, ranura_fondo + 47.5, altura_torre - 6.0]) cylinder(h = 7, d = 3.4);
-                translate([sx, ranura_fondo + 51.5, altura_torre - 6.0]) cylinder(h = 7, d = 3.4);
+                translate([sx - 1.2, col_y - col_lado/2 + brazo_largo - 3.6, altura_torre - 6.7])
+                    rotate([-90, 0, 0]) cylinder(h = 4.5, d = 3.4);
+                translate([sx + 1.2, col_y - col_lado/2 + brazo_largo - 3.6, altura_torre - 6.7])
+                    rotate([-90, 0, 0]) cylinder(h = 4.5, d = 3.4);
             }
         }
     }
 }
 
-// ============================================================
-// TANDAS LISTAS PARA IMPRIMIR EN PLATO (separación >= 38 mm)
-// ============================================================
-
-// Tanda 1: 8 peones (para completar un color entero en 1 tanda)
-module tanda_1_peones() {
-    for (ix = [-1.5, -0.5, 0.5, 1.5])
-        for (iy = [-0.5, 0.5])
-            translate([ix * 38, iy * 38, 0]) peon();
+// Pinza tumbada 90° sobre su costado (apoya plana en Z = 0)
+module horquilla_test() {
+    translate([-63.25, -45.0, 22.75]) rotate([0, 90, 0]) horquilla_estatica();
 }
 
-// Tanda 2: 2 torres + 2 alfiles + 1 dama + 1 rey (6 piezas, SIN soportes)
-module tanda_2_mayores() {
-    translate([-40, -20, 0]) torre();
-    translate([  0, -20, 0]) alfil();
-    translate([ 40, -20, 0]) dama();
-    translate([-40,  20, 0]) torre();
-    translate([  0,  20, 0]) alfil();
-    translate([ 40,  20, 0]) rey();
+// ============================================================
+// TANDAS POR COLOR (16 reglamentarias + 2 reinas + 1 torre + 1 caballo)
+// ============================================================
+
+// Blancas 1 (13 piezas SIN soportes: 7 peones + 3 torres + 2 alfiles + 1 rey)
+module tanda_blancas_1() {
+    for (ix = [-1.5, -0.5, 0.5, 1.5]) translate([ix * 38, -57, 0]) peon();
+    for (ix = [-1.5, -0.5, 0.5])      translate([ix * 38, -19, 0]) peon();
+    translate([ 1.5 * 38, -19, 0]) torre();
+
+    translate([-1.5 * 38,  19, 0]) torre();
+    translate([-0.5 * 38,  19, 0]) torre();
+    translate([ 0.5 * 38,  19, 0]) alfil();
+    translate([ 1.5 * 38,  19, 0]) alfil();
+
+    translate([-0.5 * 38,  57, 0]) rey();
 }
 
-// Tanda 3: 2 caballos + 1 horquilla tumbada de costado (CON soportes árbol)
-module tanda_3_caballos_horquilla() {
-    translate([-22, -24, 0]) caballo();
-    translate([ 22, -24, 0]) caballo();
-    // Horquilla rotada 90° sobre su costado para máxima resistencia de capa
-    translate([-19,  12, 20.0]) rotate([0, 90, 0]) horquilla_estatica();
+// Blancas 2 (6 piezas CON soportes árbol: 3 reinas + 3 caballos)
+module tanda_blancas_2() {
+    for (ix = [-1, 0, 1]) translate([ix * 40, -22, 0]) dama();
+    for (ix = [-1, 0, 1]) translate([ix * 40,  22, 0]) caballo();
+}
+
+// Negras 1 (14 piezas SIN soportes: 8 peones + 3 torres + 2 alfiles + 1 rey)
+module tanda_negras_1() {
+    for (ix = [-1.5, -0.5, 0.5, 1.5]) {
+        translate([ix * 38, -57, 0]) peon();
+        translate([ix * 38, -19, 0]) peon();
+    }
+    translate([-1.5 * 38,  19, 0]) torre();
+    translate([-0.5 * 38,  19, 0]) torre();
+    translate([ 0.5 * 38,  19, 0]) torre();
+    translate([ 1.5 * 38,  19, 0]) alfil();
+
+    translate([-0.5 * 38,  57, 0]) alfil();
+    translate([ 0.5 * 38,  57, 0]) rey();
+}
+
+// Negras 2 (6 piezas CON soportes árbol: 3 reinas + 3 caballos)
+module tanda_negras_2() {
+    tanda_blancas_2();
 }
 
 // --- Selector de vista ---
-if      (pieza == "tanda_1_peones")             tanda_1_peones();
-else if (pieza == "tanda_2_mayores")            tanda_2_mayores();
-else if (pieza == "tanda_3_caballos_horquilla") tanda_3_caballos_horquilla();
-else if (pieza == "peon")                       peon();
-else if (pieza == "torre")                      torre();
-else if (pieza == "caballo")                    caballo();
-else if (pieza == "alfil")                      alfil();
-else if (pieza == "dama")                       dama();
-else if (pieza == "rey")                        rey();
-else if (pieza == "horquilla")                  horquilla_estatica();
+if      (pieza == "horquilla_test")  horquilla_test();
+else if (pieza == "tanda_blancas_1") tanda_blancas_1();
+else if (pieza == "tanda_blancas_2") tanda_blancas_2();
+else if (pieza == "tanda_negras_1")  tanda_negras_1();
+else if (pieza == "tanda_negras_2")  tanda_negras_2();
+else if (pieza == "peon")            peon();
+else if (pieza == "torre")           torre();
+else if (pieza == "caballo")         caballo();
+else if (pieza == "alfil")           alfil();
+else if (pieza == "dama")            dama();
+else if (pieza == "rey")             rey();
+else if (pieza == "horquilla")       horquilla_estatica();
 else {
     translate([-62.5, 0, 0]) peon();
     translate([-37.5, 0, 0]) torre();
