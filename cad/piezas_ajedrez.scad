@@ -4,8 +4,7 @@
 // Cuello común: Cilindro Ø 7.8 mm en Z = 22.0..27.0 mm (conos 45° sin escalones)
 // ============================================================
 
-pieza = "set_completo"; // Opciones: "tanda_blancas_1", "tanda_blancas_2",
-                        //           "tanda_negras_1", "tanda_negras_2", "set_completo",
+pieza = "set_completo"; // Opciones: "tanda_piezas_1", "tanda_piezas_2", "set_completo",
                         //           "horquilla_test", "horquilla",
                         //           "peon", "torre", "caballo", "alfil", "dama", "rey"
 $fn = 64;
@@ -250,31 +249,11 @@ module horquilla_test() {
 }
 
 // ============================================================
-// TANDAS POR COLOR (16 reglamentarias + 2 reinas + 1 torre + 1 caballo)
+// TANDAS PARA IMPRIMIR POR COLOR (20 piezas por ejército)
 // ============================================================
 
-// Blancas 1 (13 piezas SIN soportes: 7 peones + 3 torres + 2 alfiles + 1 rey)
-module tanda_blancas_1() {
-    for (ix = [-1.5, -0.5, 0.5, 1.5]) translate([ix * 39, -58.5, 0]) peon();
-    for (ix = [-1.5, -0.5, 0.5])      translate([ix * 39, -19.5, 0]) peon();
-    translate([ 1.5 * 39, -19.5, 0]) torre();
-
-    translate([-1.5 * 39,  19.5, 0]) torre();
-    translate([-0.5 * 39,  19.5, 0]) torre();
-    translate([ 0.5 * 39,  19.5, 0]) alfil();
-    translate([ 1.5 * 39,  19.5, 0]) alfil();
-
-    translate([-0.5 * 39,  58.5, 0]) rey();
-}
-
-// Blancas 2 (6 piezas CON soportes árbol: 3 reinas + 3 caballos)
-module tanda_blancas_2() {
-    for (ix = [-1, 0, 1]) translate([ix * 42, -23, 0]) dama();
-    for (ix = [-1, 0, 1]) translate([ix * 42,  23, 0]) caballo();
-}
-
-// Negras 1 (14 piezas SIN soportes: 8 peones + 3 torres + 2 alfiles + 1 rey)
-module tanda_negras_1() {
+// Tanda 1 (14 piezas SIN soportes: 8 peones + 3 torres + 2 alfiles + 1 rey)
+module tanda_piezas_1() {
     for (ix = [-1.5, -0.5, 0.5, 1.5]) {
         translate([ix * 39, -58.5, 0]) peon();
         translate([ix * 39, -19.5, 0]) peon();
@@ -288,24 +267,23 @@ module tanda_negras_1() {
     translate([ 0.5 * 39,  58.5, 0]) rey();
 }
 
-// Negras 2 (6 piezas CON soportes árbol: 3 reinas + 3 caballos)
-module tanda_negras_2() {
-    tanda_blancas_2();
+// Tanda 2 (6 piezas CON soportes árbol: 3 reinas + 3 caballos)
+module tanda_piezas_2() {
+    for (ix = [-1, 0, 1]) translate([ix * 42, -23, 0]) dama();
+    for (ix = [-1, 0, 1]) translate([ix * 42,  23, 0]) caballo();
 }
 
 // --- Selector de vista ---
-if      (pieza == "horquilla_test")  horquilla_test();
-else if (pieza == "tanda_blancas_1") tanda_blancas_1();
-else if (pieza == "tanda_blancas_2") tanda_blancas_2();
-else if (pieza == "tanda_negras_1")  tanda_negras_1();
-else if (pieza == "tanda_negras_2")  tanda_negras_2();
-else if (pieza == "peon")            peon();
-else if (pieza == "torre")           torre();
-else if (pieza == "caballo")         caballo();
-else if (pieza == "alfil")           alfil();
-else if (pieza == "dama")            dama();
-else if (pieza == "rey")             rey();
-else if (pieza == "horquilla")       horquilla_estatica();
+if      (pieza == "tanda_piezas_1") tanda_piezas_1();
+else if (pieza == "tanda_piezas_2") tanda_piezas_2();
+else if (pieza == "horquilla_test") horquilla_test();
+else if (pieza == "horquilla")      horquilla_estatica();
+else if (pieza == "peon")           peon();
+else if (pieza == "torre")          torre();
+else if (pieza == "caballo")        caballo();
+else if (pieza == "alfil")          alfil();
+else if (pieza == "dama")           dama();
+else if (pieza == "rey")            rey();
 else {
     translate([-62.5, 0, 0]) peon();
     translate([-37.5, 0, 0]) torre();
