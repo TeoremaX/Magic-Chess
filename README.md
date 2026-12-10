@@ -1,41 +1,42 @@
-# Magic Chess ♟️ — standalone modular smart chess board
+# Magic Chess ♟️ — Tablero de Ajedrez Inteligente, Modular y Robotizado
 
-A modular chess-board prototype: **ESP32 controls real-time hardware; Raspberry Pi owns chess rules, MQTT and games; a PC can optionally run heavy AI/metaheuristics.** Interoperability uses the supplied MQTT JSON v2.0 movement format independently of hardware.
+**Magic Chess** es un prototipo de tablero de ajedrez físico inteligente y autónomo diseñado bajo una arquitectura modular distribuida. El sistema combina sensórica magnética de efecto Hall, actuación cartesiana con efector final impreso en 3D, interfaz circular embarcada y un núcleo de reglas en Python capaz de conectar partidas locales, motores de inteligencia artificial y tableros remotos o plataformas online (como Lichess) mediante un contrato estandarizado **MQTT JSON v2.0**.
 
-## Project structure
+---
+
+## 1. Objetivos y Visión del Proyecto
+
+El objetivo principal de **Magic Chess** es cerrar la brecha entre el ajedrez físico tradicional y el juego conectado o asistido por IA sin alterar la experiencia táctil de mover piezas reales:
+
+* **Juego híbrido natural:** El usuario mueve sus propias piezas manualmente sobre el tablero físico; el sistema detecta cada jugada en tiempo real y responde moviendo físicamente las piezas del oponente (incluyendo capturas al cementerio).
+* **Interoperabilidad independiente del hardware:** Gracias al protocolo **MQTT JSON v2.0**, un tablero Magic Chess puede conectarse tanto a rivales humanos en plataformas online como a otros tableros inteligentes físicos heterogéneos.
+* **Modularidad y tolerancia a fallos:** La separación estricta entre control en tiempo real (ESP32), lógica de partida (Raspberry Pi) y cómputo pesado (PC opcional) permite jugar en local sin conexión a Internet ni ordenadores externos.
+
+---
+
+## 2. Arquitectura del Sistema
+
+El sistema se divide en cuatro capas desacopladas que se comunican mediante mensajes estructurados:
 
 ```text
-firmware_esp32/       PlatformIO C++: Hall shift-register scan, motors, servo, MQTT
-server_python/        python-chess session, motor orchestration, HTTP, MQTT, Lichess/remote
-engine_core/          Portable local/PC chess search (alpha-beta + research GRASP RCL)
-engine_worker/        Optional MQTT worker that can run on a separate PC
-scripts/              VS Code entry points loading .env for server/PC engine
-tests/                Pure path planner and chess-protocol/session tests
-docs/                 MQTT v2.0 PDF, architecture, hardware and bring-up guides
-deploy/               Raspberry Pi systemd and Mosquitto configuration templates
-```
-
-**Start here:** [docs/quickstart.md](docs/quickstart.md), then [docs/hardware.md](docs/hardware.md).
-
-## Fixed architectural rules
-
-1. The ESP32 has **no** chess, Lichess or other-board rules.
-2. The Pi keeps the official state using `python-chess`, and continues local games without the PC or internet.
-3. A PC is a replaceable MQTT computational worker, never a motor controller.
-4. The **move** contract is the supplied [JSON MQTT v2.0 PDF](docs/esquema_mqtt_v2.pdf). Internal physical messages are deliberately separate. External game framing is specified in [docs/protocol.md](docs/protocol.md).
-
-## Safety and current limits
-
-This is **a codebase ready for bench integration, not a proven automatic mechanism**. ESP32 hardware features are off until correct GPIO, shift-register bit mapping, motor calibration, magnetic geometry, power/limits and emergency stop are verified. A conservative planner may decline legal chess moves whose physical path cannot be shown collision-free. Promotion requires manual piece replacement and explicit confirmation; the A3144 sensors cannot distinguish piece types. The remote-board and Lichess adapters require real peer/token end-to-end integration and recovery tests. The PDF provides examples, **not** a complete executable JSON Schema.
-
-The engine is a working educational alpha-beta implementation with an experimental GRASP-inspired root restricted candidate list, **not** a finished research-grade GRASP+VND motor. Tournament-grade fairness, robust distributed reconciliation and unattended game operation are outside this initial hardware-safe release.
-
-## Tests
-
-```bash
-python -m pip install -r server_python/requirements.txt pytest
-python -m pytest -q tests
-python -m compileall -q server_python engine_core engine_worker
-```
-
-A GitHub Actions workflow tests Python and compiles the default (hardware-disabled) firmware after the repository is made available.
++-----------------------------------------------------------------------+
+|                       CAPA DE CÓMPUTO EXTERNO (Opcional)              |
+|  [ PC Worker (engine_worker / engine_core) ]                          |
+|   Búsqueda Alfa-Beta + heurística experimental GRASP (RCL)            |
++-----------------------------------+-----------------------------------+
+                                    | MQTT (JSON v2.0)
++-----------------------------------v-----------------------------------+
+|                   NÚCLEO DE ORQUESTACIÓN (Raspberry Pi)               |
+|  [ server_python ]                                                    |
+|   • Estado oficial de la partida (python-chess)                       |
+|   • Planificador conservador de trayectorias libres de colisión       |
+|   • Adaptadores de red: Lichess API / Tablero remoto / HTTP           |
++-----------------------------------+-----------------------------------+
+                                    | MQTT (Comandos físicos internos)
++-----------------------------------v-----------------------------------+
+|                CONTROL EN TIEMPO REAL E INTERFAZ (ESP32)              |
+|  [ firmware_esp32 ]                                                   |
+|   • Escaneo de matriz 8x8 de sensores Hall A3144 (Shift Registers)    |
+|   • Control de motores paso a paso (XY) y actuador/servo              |
+|   • HMI local: Pantalla circular TFT 240x240 + Encoder rotatorio      |
++-----------------------------------------------------------------------+
