@@ -42,6 +42,8 @@ class AzureRemoteAdapter:
 
     def find_match(self) -> None:
         """Envía solicitud de emparejamiento al árbitro de Azure."""
+        self.match_id = None
+        self.my_color = None
         payload = {
             "version": "2.0",
             "event": "find_match",
@@ -73,6 +75,8 @@ class AzureRemoteAdapter:
         event = data.get("event")
 
         if event == "match_assigned":
+            if self.match_id is not None:
+                return
             self.match_id = data["match_id"]
             self.my_color = data["your_color"]
             time_sec = int(data.get("time_control_sec", 300))
