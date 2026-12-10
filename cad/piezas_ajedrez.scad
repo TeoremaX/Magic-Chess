@@ -76,28 +76,58 @@ module torre() {
     }
 }
 
-// --- 3. CABALLO REFORZADO (44.5 mm) ---
+// --- 3. CABALLO REFORZADO (48.0 mm, cuello y base intactos) ---
 module caballo() {
-    base_comun(19.5);
-    translate([0, 0, 4.4]) cylinder(h = 16.2, d1 = 17.0, d2 = 11.8);
+    base_comun(19.0);
+
+    // Cuerpo inferior robusto desde la base (Z = 4.5 mm) hasta el inicio del cuello (Z = 20.4 mm)
+    translate([0, 0, 4.5])
+        cylinder(h = 15.9, d1 = 16.2, d2 = 11.8);
+
+    // Cuello cilíndrico común (Z = 20.2..28.8 mm) compatible con la horquilla estática
     cuello_natural();
 
-    hull() {
-        translate([0, 0, 28.6])   cylinder(h = 0.4, d = 11.8);
-        translate([0, 0.3, 31.5]) scale([0.92, 1.08, 1.0]) cylinder(h = 0.6, d = 14.8);
-    }
-    hull() {
-        translate([0, 0.3, 31.8]) scale([0.88, 1.12, 1.0]) cylinder(h = 0.6, d = 14.2);
-        translate([0, 2.4, 39.8]) scale([0.78, 1.0, 1.0])  sphere(d = 9.8);
-    }
-    hull() {
-        translate([0, 2.0, 39.4])  scale([0.78, 1.0, 1.0])  sphere(d = 9.6);
-        translate([0, -5.4, 35.8]) scale([0.76, 0.94, 0.9]) sphere(d = 6.6);
-    }
-    for (sx = [-2.0, 2.0]) {
+    // Cabeza esculpida, crin y orejas grandes sobre el cono superior (Z = 28.5 a 48.0 mm, sin soportes)
+    translate([0, 0, 28.5]) {
+        // 1. Nuca y arranque del cuello esculpido
         hull() {
-            translate([sx, 2.6, 41.0]) sphere(d = 2.8);
-            translate([sx, 3.0, 44.5]) sphere(d = 1.4);
+            cylinder(d = 10.6, h = 1.2);
+            translate([0, -1.6, 6.8]) scale([0.85, 1.15, 1.0]) sphere(d = 10.0);
+            translate([0, -0.4, 12.2]) scale([0.80, 1.05, 1.0]) sphere(d = 8.4);
+        }
+
+        // 2. Cráneo y hocico inclinado hacia delante (+Y)
+        hull() {
+            translate([0, -0.4, 12.2]) scale([0.80, 1.05, 1.0]) sphere(d = 8.4);
+            translate([0,  4.0, 10.0]) scale([0.72, 0.90, 0.85]) sphere(d = 6.4);
+            translate([0,  7.2,  7.5]) scale([0.62, 0.78, 0.75]) sphere(d = 4.8);
+        }
+
+        // 3. Mandíbula y pecho delantero
+        hull() {
+            translate([0,  1.0,  1.0]) sphere(d = 8.6);
+            translate([0,  3.4,  7.8]) scale([0.68, 0.85, 0.85]) sphere(d = 5.4);
+            translate([0,  6.5,  6.8]) scale([0.55, 0.70, 0.65]) sphere(d = 4.0);
+        }
+
+        // 4. Crin dorsal con crestas marcadas (-Y)
+        for (i = [0 : 4]) {
+            z_crin = 2.0 + i * 2.3;
+            y_crin = -4.0 - sin(i * 35) * 1.1;
+            hull() {
+                translate([0, y_crin + 1.8, z_crin]) sphere(d = 3.2);
+                translate([0, y_crin,       z_crin + 0.8]) scale([0.45, 1.0, 1.1]) sphere(d = 2.8);
+            }
+        }
+
+        // 5. Orejas grandes, afiladas y abiertas en V (suben hasta Z ~ 48 mm, bien por debajo de z_travel_safe = 62 mm)
+        for (lado = [-1, 1]) {
+            translate([lado * 2.1, -1.3, 14.0])
+                rotate([12, lado * -14, lado * 10])
+                    hull() {
+                        scale([0.65, 1.15, 1.0]) sphere(d = 2.7);
+                        translate([0, 0.3, 5.0]) scale([0.45, 0.85, 1.0]) sphere(d = 1.1);
+                    }
         }
     }
 }
