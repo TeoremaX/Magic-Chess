@@ -1,6 +1,6 @@
-from server_python.printer_driver import PrinterMotorWorker
 """Threaded MQTT transport for local telemetry and commands (Paho v2)."""
 from __future__ import annotations
+from server_python.printer_driver import PrinterMotorWorker
 import json
 import logging
 from queue import Queue, Full

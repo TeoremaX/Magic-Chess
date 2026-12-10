@@ -3,6 +3,7 @@ chess = pytest.importorskip("chess")
 from types import SimpleNamespace
 from server_python.session_manager import GameSession, SessionError
 from server_python.occupancy import occupied_squares
+import server_python.session_manager as session_manager
 
 
 def config(tmp_path):
@@ -27,6 +28,36 @@ def test_local_confirmation_and_recovery(tmp_path):
     assert received == ["e2e4"]
     restored = GameSession(cfg)
     assert restored.history == ["e2e4"]
+
+
+def test_board_color_is_validated_and_persisted(tmp_path):
+    cfg = config(tmp_path)
+    session = GameSession(cfg)
+
+    session.set_board_color("black")
+    assert session.board_color == "black"
+    assert GameSession(cfg).board_color == "black"
+
+    with pytest.raises(ValueError):
+        session.set_board_color("blue")
+    assert session.board_color == "black"
+
+
+def test_accept_external_passes_session_board_color(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    session = GameSession(cfg, motor_publish=lambda command: None)
+    session.set_board_color("black")
+    session.receive_sensors(sensor_message(occupied_squares(session.board), 1))
+    received = {}
+
+    def fake_plan_actions(actions, occupied, **kwargs):
+        received.update(kwargs)
+        return [{"type": "transfer"}]
+
+    monkeypatch.setattr(session_manager, "plan_actions", fake_plan_actions)
+    session.accept_external("e2e4", "engine")
+
+    assert received["board_color"] == "black"
 
 
 def test_external_physical_completion(tmp_path):

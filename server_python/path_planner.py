@@ -17,33 +17,6 @@ def grid(square: str) -> tuple[int, int]:
         raise ValueError(f"Invalid square {square}")
     return ord(square[0]) - ord("a"), int(square[1]) - 1
 
-
-def logical_to_bed_mm(gx: int, gy: int, cell_size_mm: float = 25.0,
-                      origin_x_mm: float = 45.0, origin_y_mm: float = 70.0) -> tuple[float, float]:
-    """Traduce coordenadas lógicas (gx in -1..8, gy in 0..7) al plano 290x290 mm.
-
-    - gx = -1     -> cementerio izquierdo (X = 22.5 mm)
-    - gx = 0..7   -> tablero jugable a..h (X = 57.5..232.5 mm)
-    - gx = 8      -> cementerio derecho (X = 267.5 mm)
-    - gy = 0..7   -> filas 1..8 (Y = 82.5..257.5 mm, encima de la franja de 70 mm)
-    """
-    if not (0 <= gy <= 7):
-        raise PathUnavailable(f"Grid Y {gy} outside playable rows 0..7")
-    if gx == -1:
-        x_mm = origin_x_mm / 2.0
-    elif 0 <= gx <= 7:
-        x_mm = origin_x_mm + (gx + 0.5) * cell_size_mm
-    elif gx == 8:
-        x_mm = origin_x_mm + (8.0 * cell_size_mm) + 22.5
-    else:
-        raise PathUnavailable(f"Grid X {gx} outside board and cemeteries (-1..8)")
-
-    y_mm = origin_y_mm + (gy + 0.5) * cell_size_mm
-    if not (0.0 <= x_mm <= 300.0 and 0.0 <= y_mm <= 300.0):
-        raise PathUnavailable(f"Coordinate ({x_mm:.1f}, {y_mm:.1f}) mm outside 300x300 mm bed")
-    return round(x_mm, 2), round(y_mm, 2)
-
-
 def capture_slot_coord(slot_index: int) -> tuple[int, int]:
     """Devuelve hasta 16 huecos de cementerio: 0..7 derecha (gx=8), 8..15 izquierda (gx=-1)."""
     if 0 <= slot_index < 8:
@@ -77,10 +50,36 @@ def route(source: tuple[int, int], target: tuple[int, int], blocked: set[tuple[i
             queue.append(nxt)
     raise PathUnavailable(f"No collision-free square-center path from {source} to {target}")
 
+def logical_to_bed_mm(gx: int, gy: int, cell_size_mm: float = 25.0,
+                      origin_x_mm: float = 45.0, origin_y_mm: float = 70.0,
+                      board_color: str = "white") -> tuple[float, float]:
+    """Traduce (gx in -1..8, gy in 0..7) al plano 290x290 mm rotando 180° si board_color == 'black'."""
+    if not (0 <= gy <= 7):
+        raise PathUnavailable(f"Grid Y {gy} outside playable rows 0..7")
+
+    # Rotar 180° solo las casillas jugables (0..7); los cementerios (-1 y 8) quedan en los bordes físicos
+    phys_gx = (7 - gx) if (board_color == "black" and 0 <= gx <= 7) else gx
+    phys_gy = (7 - gy) if (board_color == "black") else gy
+
+    if phys_gx == -1:
+        x_mm = origin_x_mm / 2.0
+    elif 0 <= phys_gx <= 7:
+        x_mm = origin_x_mm + (phys_gx + 0.5) * cell_size_mm
+    elif phys_gx == 8:
+        x_mm = origin_x_mm + (8.0 * cell_size_mm) + 22.5
+    else:
+        raise PathUnavailable(f"Grid X {gx} outside board and cemeteries (-1..8)")
+
+    y_mm = origin_y_mm + (phys_gy + 0.5) * cell_size_mm
+    if not (0.0 <= x_mm <= 300.0 and 0.0 <= y_mm <= 300.0):
+        raise PathUnavailable(f"Coordinate ({x_mm:.1f}, {y_mm:.1f}) mm outside 300x300 mm bed")
+    return round(x_mm, 2), round(y_mm, 2)
+
 
 def _build_transfer(via: list[tuple[int, int]], cell_size_mm: float,
                     origin_x_mm: float, origin_y_mm: float,
-                    action: str = "move", overhead: bool = False) -> dict:
+                    action: str = "move", overhead: bool = False,
+                    board_color: str = "white") -> dict:
     if not overhead:
         return {
             "type": "transfer",
@@ -93,6 +92,7 @@ def _build_transfer(via: list[tuple[int, int]], cell_size_mm: float,
             cell_size_mm=cell_size_mm,
             origin_x_mm=origin_x_mm,
             origin_y_mm=origin_y_mm,
+            board_color=board_color,
         )
         waypoints.append({"x": gx, "y": gy, "x_mm": x_mm, "y_mm": y_mm})
     return {
@@ -105,13 +105,12 @@ def _build_transfer(via: list[tuple[int, int]], cell_size_mm: float,
 def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = False,
                  next_capture_slot: int = 0, overhead: bool = False,
                  cell_size_mm: float = 25.0, origin_x_mm: float = 45.0,
-                 origin_y_mm: float = 70.0) -> list[dict]:
+                 origin_y_mm: float = 70.0, board_color: str = "white") -> list[dict]:
     """Genera los comandos físicos de pick & place para la Sidewinder X2."""
     blocked = {grid(square) for square in occupied}
     commands: list[dict] = []
     slot = next_capture_slot
 
-    # 1. Retirar piezas capturadas al cementerio lateral
     for removal in actions.get("removals", []):
         if not allow_offboard:
             raise PathUnavailable("Captures require an explicitly calibrated offboard capture bay")
@@ -122,11 +121,10 @@ def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = Fa
         blocked.remove(frm)
         via = [frm, to] if overhead else route(frm, to, blocked, allow_offboard=True)
         commands.append(_build_transfer(via, cell_size_mm, origin_x_mm, origin_y_mm,
-                                        action="capture", overhead=overhead))
+                                        action="capture", overhead=overhead, board_color=board_color))
         blocked.add(to)
         slot += 1
 
-    # 2. Mover pieza(s) principal(es) (incluye los 2 pasos del enroque)
     for move in actions.get("moves", []):
         frm, to = grid(move["from"]), grid(move["to"])
         if frm not in blocked or to in blocked:
@@ -134,7 +132,7 @@ def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = Fa
         blocked.remove(frm)
         via = [frm, to] if overhead else route(frm, to, blocked, allow_offboard=allow_offboard)
         commands.append(_build_transfer(via, cell_size_mm, origin_x_mm, origin_y_mm,
-                                        action="move", overhead=overhead))
+                                        action="move", overhead=overhead, board_color=board_color))
         blocked.add(to)
 
     return commands

@@ -37,6 +37,7 @@ class GameSession:
         self.motor_publish = motor_publish or (lambda msg: None)
         self.on_human_move = on_human_move or (lambda uci, event: None)
         self.mode = settings.mode
+        self.board_color = settings.board_color
         self._load()
 
     def _load(self):
@@ -48,6 +49,10 @@ class GameSession:
             raise SessionError("Saved board ID does not match the configured board")
         if data.get("game_id", self.settings.game_id) != self.settings.game_id:
             raise SessionError("Saved game ID does not match the configured game")
+        board_color = data.get("board_color", self.board_color)
+        if board_color not in ("white", "black"):
+            raise SessionError("Saved board color must be 'white' or 'black'")
+        self.board_color = board_color
         board = chess.Board()
         for move in data.get("moves", []):
             board.push_uci(move)  # Throws if tampered/invalid; never reset silently.
@@ -66,9 +71,17 @@ class GameSession:
         tmp.write_text(json.dumps({"board_id": self.settings.board_id,
                                    "game_id": self.settings.game_id,
                                    "moves": self.history, "capture_slot": self.capture_slot,
+                                   "board_color": self.board_color,
                                    "mode": self.mode,
                                    "motion_in_flight": self.pending is not None}, indent=2), encoding="utf-8")
         os.replace(tmp, path)
+
+    def set_board_color(self, color: str) -> None:
+        if color not in ("white", "black"):
+            raise ValueError("board_color must be 'white' or 'black'")
+        with self.lock:
+            self.board_color = color
+            self._save()
 
     def status(self) -> dict:
         with self.lock:
@@ -114,7 +127,7 @@ class GameSession:
                 self._try_finalize()
 
     def _ensure_local_turn(self):
-        color = chess.WHITE if self.settings.board_color == "white" else chess.BLACK
+        color = chess.WHITE if self.board_color == "white" else chess.BLACK
         if self.mode != "local" and self.board.turn != color:
             raise SessionError("It is not the local player's turn")
 
@@ -178,7 +191,8 @@ class GameSession:
                                     overhead=True,
                                     cell_size_mm=getattr(self.settings, "cell_size_mm", 25.0),
                                     origin_x_mm=getattr(self.settings, "board_origin_x_mm", 45.0),
-                                    origin_y_mm=getattr(self.settings, "board_origin_y_mm", 70.0))    
+                                    origin_y_mm=getattr(self.settings, "board_origin_y_mm", 70.0),
+                                    board_color=self.board_color)
             if not commands:
                 raise SessionError("Empty motion plan")
             expected = self.board.copy(stack=False)
@@ -201,7 +215,7 @@ class GameSession:
     def accept_remote_event(self, event: dict) -> dict:
         with self.lock:
             move = decode_move(self.board, event)
-            color = chess.WHITE if self.settings.board_color == "white" else chess.BLACK
+            color = chess.WHITE if self.board_color == "white" else chess.BLACK
             if self.board.turn == color:
                 raise SessionError("A remote message cannot play the local player's turn")
         return self.accept_external(move.uci(), "remote")

@@ -44,8 +44,8 @@ class Settings:
     fork_slide_x_mm: float = float(os.getenv("MAGIC_FORK_SLIDE_X_MM", "0.0"))
     fork_slide_y_mm: float = float(os.getenv("MAGIC_FORK_SLIDE_Y_MM", "9.0"))
     z_engage_height: float = float(os.getenv("MAGIC_Z_ENGAGE_HEIGHT", "34.0"))
-    z_travel_safe: float = float(os.getenv("MAGIC_Z_TRAVEL_SAFE", "55.0"))
-    z_grab_height: float = float(os.getenv("MAGIC_Z_GRAB_HEIGHT", "28.0"))
+    z_travel_safe: float = float(os.getenv("MAGIC_Z_TRAVEL_SAFE", "62.0"))
+    z_grab_height: float = float(os.getenv("MAGIC_Z_GRAB_HEIGHT", "24.5"))
     xy_feedrate: int = int(os.getenv("MAGIC_XY_FEEDRATE", "3600"))
     z_feedrate: int = int(os.getenv("MAGIC_Z_FEEDRATE", "1200"))
     actuator_type: str = os.getenv("MAGIC_ACTUATOR_TYPE", "static_fork")
@@ -57,8 +57,6 @@ class Settings:
             raise ValueError("MAGIC_MODE must be local|engine|remote|lichess")
         if self.board_color not in {"white", "black"}:
             raise ValueError("MAGIC_BOARD_COLOR must be white|black")
-        if self.actuator_type not in {"gripper", "magnet"}:
-            raise ValueError("MAGIC_ACTUATOR_TYPE must be gripper|magnet")
         if self.mode == "remote" and (not self.remote_peer_id or self.remote_peer_id == self.board_id):
             raise ValueError("Remote games require a distinct MAGIC_REMOTE_PEER_ID")
         if self.mode == "lichess" and not (self.lichess_token and self.lichess_game_id):

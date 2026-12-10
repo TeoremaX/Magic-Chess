@@ -37,6 +37,14 @@ class BaseActuator(ABC):
         pass
 
 
+class StaticForkActuator(BaseActuator):
+    def grab(self) -> None:
+        pass
+
+    def release(self) -> None:
+        pass
+
+
 class ServoGripper(BaseActuator):
     """Pinza accionada por servomotor (comando M280 de Marlin o callback MQTT/GPIO)."""
 
@@ -86,7 +94,9 @@ class MarlinPrinter:
         time.sleep(2.0)  # Esperar reinicio de la placa tras abrir puerto serie
         self._flush_startup()
 
-        if settings.actuator_type == "magnet":
+        if settings.actuator_type == "static_fork":
+            self.actuator: BaseActuator = StaticForkActuator()
+        elif settings.actuator_type == "magnet":
             self.actuator: BaseActuator = OverheadMagnet(self)
         else:
             self.actuator = ServoGripper(self)
@@ -157,17 +167,36 @@ class MarlinPrinter:
         origin = waypoints[0]
         dest = waypoints[-1]
 
-        self.actuator.release()
-        self.move_z(self.settings.z_travel_safe)
-        self.move_xy_board(float(origin["x_mm"]), float(origin["y_mm"]))
-        self.move_z(self.settings.z_grab_height)
-        self.actuator.grab()
-        self.move_z(self.settings.z_travel_safe)
+        if self.settings.actuator_type == "static_fork":
+            ox = float(origin["x_mm"])
+            oy = float(origin["y_mm"])
+            dx = float(dest["x_mm"])
+            dy = float(dest["y_mm"])
+            sx = self.settings.fork_slide_x_mm
+            sy = self.settings.fork_slide_y_mm
 
-        self.move_xy_board(float(dest["x_mm"]), float(dest["y_mm"]))
-        self.move_z(self.settings.z_grab_height)
-        self.actuator.release()
-        self.move_z(self.settings.z_travel_safe)
+            self.move_z(self.settings.z_travel_safe)
+            self.move_xy_board(ox - sx, oy - sy)
+            self.move_z(self.settings.z_grab_height)
+            self.move_xy_board(ox, oy)
+            self.move_z(self.settings.z_travel_safe)
+
+            self.move_xy_board(dx, dy)
+            self.move_z(self.settings.z_grab_height)
+            self.move_xy_board(dx - sx, dy - sy)
+            self.move_z(self.settings.z_travel_safe)
+        else:
+            self.actuator.release()
+            self.move_z(self.settings.z_travel_safe)
+            self.move_xy_board(float(origin["x_mm"]), float(origin["y_mm"]))
+            self.move_z(self.settings.z_grab_height)
+            self.actuator.grab()
+            self.move_z(self.settings.z_travel_safe)
+
+            self.move_xy_board(float(dest["x_mm"]), float(dest["y_mm"]))
+            self.move_z(self.settings.z_grab_height)
+            self.actuator.release()
+            self.move_z(self.settings.z_travel_safe)
 
         if park_after:
             self.park()
