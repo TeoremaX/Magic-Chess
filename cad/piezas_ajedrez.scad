@@ -10,7 +10,7 @@ pieza = "set_completo"; // Opciones: "tanda_piezas_1", "tanda_piezas_2", "set_co
 $fn = 64;
 
 // Cotas mecánicas comunes (INTACTAS en las 6 piezas y compatibles con la pinza ya impresa)
-iman_diam   = 5.35; // Para imán neodimio 5x2 mm
+iman_diam   = 5.45; // Para imán neodimio 5x2 mm
 iman_prof   = 2.2;
 cuello_diam = 7.8;  // Cilindro liso Ø 7.8 mm (+27% rigidez; 0.7 mm holgura/lado en pinza de 9.2 mm)
 cuello_z0   = 22.0; // Inicio del tramo recto del cuello
