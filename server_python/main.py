@@ -13,6 +13,7 @@ import uvicorn
 from server_python.azure_adapter import AzureRemoteAdapter
 from server_python.config import Settings
 from server_python.session_manager import GameSession, SessionError
+from server_python.serial_hmi_bridge import SerialHMIBridge
 from server_python.mqtt_client import MQTTTransport
 from server_python.printer_driver import PrinterMotorWorker
 from server_python.remote_board_adapter import RemoteBoardAdapter
@@ -48,11 +49,9 @@ def main():
             def send_azure_move():
                 try:
                     outbound["azure"].send_move(uci, session.board.fen())
-                    local_transport.publish(
-                        f"{base}/ui/command",
+                    publish_ui(
                         {"event": "move_update", "uci": uci,
-                         "turn": "white" if session.board.turn else "black"},
-                        qos=1)
+                         "turn": "white" if session.board.turn else "black"})
                 except Exception:
                     LOG.exception("Azure move publication failed")
                     with session.lock:
@@ -97,8 +96,7 @@ def main():
         if (result.get("status") == "ambiguous" and candidates
                 and all(len(candidate) == 5 for candidate in candidates)):
             pending_promo_candidates[:] = candidates
-            local_transport.publish(
-                f"{base}/ui/command", {"event": "promotion_required"}, qos=1)
+            publish_ui({"event": "promotion_required"})
         return result
 
     def local_handler(topic: str, msg: dict):
@@ -153,6 +151,10 @@ def main():
         except (SessionError, ValueError) as exc:
             LOG.warning("Rejected internal event: %s", exc)
 
+    hmi_bridge = SerialHMIBridge(
+        settings.hmi_serial_port, settings.hmi_serial_baud,
+        lambda msg: local_handler(f"{base}/ui/event", msg))
+
     local_transport = MQTTTransport(
         host=settings.mqtt_host, port=settings.mqtt_port,
         client_id=f"magic-server-{settings.board_id}",
@@ -162,6 +164,10 @@ def main():
                        (f"{base}/button", 1), (f"{base}/engine/response", 1),
                        (f"{base}/ui/event", 1)],
         handler=local_handler)
+
+    def publish_ui(payload: dict):
+        local_transport.publish(f"{base}/ui/command", payload, qos=1)
+        hmi_bridge.send_command(payload)
 
     def on_engine_response(msg: dict):
         try:
@@ -214,11 +220,9 @@ def main():
 
     def on_azure_match_start(match_id: str, your_color: str, time_sec: int):
         session.set_board_color(your_color)
-        local_transport.publish(
-            f"{base}/ui/command",
+        publish_ui(
             {"event": "match_assigned", "match_id": match_id,
-             "your_color": your_color, "time_sec": time_sec},
-            qos=1)
+             "your_color": your_color, "time_sec": time_sec})
 
     def on_azure_opponent_move(uci_move: str):
         try:
@@ -226,11 +230,9 @@ def main():
         except (SessionError, ValueError) as exc:
             LOG.warning("Azure opponent move rejected: %s", exc)
             return
-        local_transport.publish(
-            f"{base}/ui/command",
+        publish_ui(
             {"event": "move_update", "uci": uci_move,
-             "turn": "white" if session.board.turn else "black"},
-            qos=1)
+             "turn": "white" if session.board.turn else "black"})
 
     azure_enabled = os.getenv("MAGIC_AZURE_ENABLED", "1") == "1"
     if azure_enabled:
@@ -279,6 +281,7 @@ def main():
 
     try:
         local_transport.start()
+        hmi_bridge.start()
         if outbound["azure"]:
             outbound["azure"].connect()
         if remote_transport:
@@ -293,6 +296,7 @@ def main():
     finally:
         if outbound["lichess"]:
             outbound["lichess"].stop()
+        hmi_bridge.stop()
         if outbound["azure"]:
             outbound["azure"].disconnect()
         if remote_transport:
