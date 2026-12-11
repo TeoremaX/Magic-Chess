@@ -205,7 +205,7 @@ module rey() {
     translate([-4.5, -1.8, 49.0]) cube([9.0, 3.6, 2.8]);
 }
 
-// --- Pinza definitiva M3 EN CUELLO DE CISNE (50mm avance -> 50mm sube -> 50mm avance -> baja a horquilla) ---
+// --- Pinza definitiva M3 EN C INVERTIDA (máxima rigidez, correderas 6.8 x 3.6 mm y cabezas Allen 100% libres) ---
 module horquilla_estatica() {
     ranura_ancho = 9.2;   // Holgura 0.7 mm/lado sobre cuello Ø 7.8 mm
     ranura_fondo = 10.5;
@@ -219,31 +219,34 @@ module horquilla_estatica() {
     col_fondo    = 14.0;
 
     // Trazado exacto:
-    // - Tornillos en Z = 144.5 mm sobre la horquilla
-    // - Sale 50 mm en horizontal (-Y) desde la placa de tornillos
-    // - Sube 50 mm en vertical (+Z) hasta Z = 194.5 mm
-    // - Avanza otros 50 mm en horizontal (-Y) hasta la columna delantera
-    // - Baja hasta la horquilla (Z = 0)
-   // Cotas con margen de seguridad en Z y correderas X+Z:
-    altura_tornillos = 138.0; // 6.5 mm más alta por seguridad para que la boquilla nunca toque el tablero
-    avance_1         = 50.0;  // Primer tramo horizontal (5 cm)
-    subida_puente    = 50.0;  // Subida vertical (5 cm)
-    avance_2         = 50.0;  // Segundo tramo horizontal superior (5 cm)
-    altura_techo     = altura_tornillos + subida_puente; // 188.0 mm
+    // - Horquilla en Z = 0
+    // - Tornillos M3 a 160.0 mm por encima de la horquilla
+    // - Sale 40 mm hacia atrás (+Y) por debajo de las cabezas Allen
+    // - Sube 45 mm en vertical (+Z) hasta Z = 205.0 mm
+    // - Avanza hacia delante (-Y) 40 + 50 = 90 mm
+    // - Baja 205.0 mm hasta la horquilla (= 160.0 mm exactos bajo los tornillos)
+    caida_bajo_tornillos = 160.0;
+    retroceso_trasero    = 40.0;
+    subida_puente        = 45.0;
+    avance_delantero     = 50.0;
+    altura_techo         = caida_bajo_tornillos + subida_puente; // 205.0 mm
 
-    placa_ancho      = 34.0;
-    placa_grosor     = 5.5;   // Más gruesa para aguantar apriete fuerte
-    placa_alto       = 22.0;  // Más alta para permitir ajuste vertical Z
+    placa_ancho          = 34.0;  // 6.6 mm de pared maciza por fuera de cada corredera
+    placa_grosor         = 5.5;   // Placa gruesa indeformable
+    placa_alto           = 23.0;  // Sube 11.5 mm sobre agujeros y baja 11.5 mm bajo agujeros
 
-    // Coordenadas Y de los tramos (col_y es la columna delantera; +Y va hacia la chapa azul trasera)
-    y_col_centro = col_y;
-    y_subida     = y_col_centro + avance_2;           // 70.0 mm
-    y_trasera    = y_subida + avance_1;               // 120.0 mm (cara que apoya en la chapa azul)
-    y_placa      = y_trasera - placa_grosor;          // 115.0 mm
+    y_col_delantera = col_y;                                      // 20.0 mm
+    y_placa_trasera = y_col_delantera + avance_delantero;         // 70.0 mm
+    y_placa_frente  = y_placa_trasera - placa_grosor;             // 64.5 mm
+    y_subida_atras  = y_placa_trasera + retroceso_trasero;        // 110.0 mm
+
+    // Base de la placa en Z = 148.5 mm; el brazo inferior sube solo hasta Z = 156.5 mm
+    // para que las cabezas Allen (Ø 5.5 mm centradas en Z = 160.0 mm) apoyen planas sin tocar
+    z_base_placa = caida_bajo_tornillos - placa_alto/2; // 148.5 mm
 
     difference() {
         union() {
-            // 1. Cabezal de horquilla reforzado
+            // 1. Cabezal de horquilla reforzado (Z = 0)
             translate([-ancho_total/2, 0, 0])
                 cube([ancho_total, 15.0, grosor_z]);
 
@@ -258,52 +261,52 @@ module horquilla_estatica() {
             hull() {
                 translate([-ancho_total/2, 11.5, 0])
                     cube([ancho_total, 3.5, grosor_z]);
-                translate([col_x - col_ancho/2, y_col_centro - col_fondo/2, 0])
+                translate([col_x - col_ancho/2, y_col_delantera - col_fondo/2, 0])
                     cube([col_ancho, col_fondo, grosor_z + 2.0]);
             }
 
-            // 3. Columna vertical delantera (baja los ~15 cm hasta la horquilla)
-            translate([col_x - col_ancho/2, y_col_centro - col_fondo/2, 0])
+            // 3. Columna vertical delantera
+            translate([col_x - col_ancho/2, y_col_delantera - col_fondo/2, 0])
                 cube([col_ancho, col_fondo, altura_techo]);
 
-            // 4. Tramo horizontal superior (50 mm)
-            translate([col_x - col_ancho/2, y_col_centro - col_fondo/2, altura_techo - 12.0])
-                cube([col_ancho, avance_2 + col_fondo/2, 12.0]);
+            // 4. Tramo horizontal superior (90 mm)
+            translate([col_x - col_ancho/2, y_col_delantera - col_fondo/2, altura_techo - 12.0])
+                cube([col_ancho, avance_delantero + retroceso_trasero + col_fondo, 12.0]);
 
-            // Cartela en la esquina superior delantera (24 x 24 mm)
+            // Cartela delantera (22 x 22 mm)
             for (sx = [col_x - col_ancho/2, col_x + col_ancho/2 - 4.0]) {
-                translate([sx, y_col_centro + col_fondo/2, altura_techo - 12.0])
+                translate([sx, y_col_delantera + col_fondo/2, altura_techo - 12.0])
                     rotate([90, 0, 90])
                     linear_extrude(height = 4.0)
-                    polygon([[0, 0], [24.0, 0], [0, -24.0]]);
+                    polygon([[0, 0], [22.0, 0], [0, -22.0]]);
             }
 
-            // 5. Tramo vertical intermedio (sube 50 mm)
-            translate([col_x - col_ancho/2, y_subida - col_fondo/2, altura_tornillos - placa_alto/2])
-                cube([col_ancho, col_fondo, subida_puente + placa_alto/2]);
+            // 5. Tramo vertical trasero (sube 45 mm por detrás)
+            translate([col_x - col_ancho/2, y_subida_atras - col_fondo/2, z_base_placa])
+                cube([col_ancho, col_fondo, altura_techo - z_base_placa]);
 
-            // Cartela superior trasera (16 x 16 mm)
+            // Cartela superior trasera (18 x 18 mm)
             for (sx = [col_x - col_ancho/2, col_x + col_ancho/2 - 4.0]) {
-                translate([sx, y_subida - col_fondo/2, altura_techo - 12.0])
+                translate([sx, y_subida_atras - col_fondo/2, altura_techo - 12.0])
                     rotate([90, 0, 90])
                     linear_extrude(height = 4.0)
-                    polygon([[0, 0], [-16.0, 0], [0, -16.0]]);
+                    polygon([[0, 0], [-18.0, 0], [0, -18.0]]);
             }
 
-          // 6. Tramo horizontal inferior desde la placa de tornillos (50 mm)
-            translate([col_x - col_ancho/2, y_subida - col_fondo/2, altura_tornillos - placa_alto/2])
-                cube([col_ancho, avance_1 + col_fondo/2, 14.0]);
+            // 6. Tramo horizontal inferior (8 mm de alto en la base de la placa, debajo de las cabezas Allen)
+            translate([col_x - col_ancho/2, y_placa_frente, z_base_placa])
+                cube([col_ancho, retroceso_trasero + placa_grosor + col_fondo/2, 8.0]);
 
-            // Cartela inferior de apoyo en el codo de subida (20 x 20 mm)
+            // Cartela inferior trasera (18 x 18 mm)
             for (sx = [col_x - col_ancho/2, col_x + col_ancho/2 - 4.0]) {
-                translate([sx, y_subida + col_fondo/2, altura_tornillos - placa_alto/2 + 14.0])
+                translate([sx, y_subida_atras - col_fondo/2, z_base_placa + 8.0])
                     rotate([90, 0, 90])
                     linear_extrude(height = 4.0)
-                    polygon([[0, 0], [20.0, 0], [0, 20.0]]);
+                    polygon([[0, 0], [-18.0, 0], [0, 18.0]]);
             }
 
-            // 7. Placa trasera ancha y alta (34 x 5.5 x 22 mm) con frente libre
-            translate([col_x - placa_ancho/2, y_placa, altura_tornillos - placa_alto/2])
+            // 7. Placa de tornillos M3 (34 x 5.5 x 23 mm) ultra rígida
+            translate([col_x - placa_ancho/2, y_placa_frente, z_base_placa])
                 cube([placa_ancho, placa_grosor, placa_alto]);
         }
 
@@ -321,25 +324,21 @@ module horquilla_estatica() {
                 [-ranura_ancho/2,        2.4]
             ]);
 
-        // Correderas amplias X+Z para tornillos M3 (8.0 mm ancho x 6.5 mm alto, centros a ±7.0 mm)
+        // Correderas M3 compactas y resistentes (6.8 mm ancho x 3.6 mm alto, centros en ±7.0 mm)
         for (sx = [col_x - 7.0, col_x + 7.0]) {
             hull() {
-                translate([sx - 2.2, y_placa - 0.5, altura_tornillos - 1.5])
-                    rotate([-90, 0, 0]) cylinder(h = placa_grosor + 1.0, d = 3.5);
-                translate([sx + 2.2, y_placa - 0.5, altura_tornillos - 1.5])
-                    rotate([-90, 0, 0]) cylinder(h = placa_grosor + 1.0, d = 3.5);
-                translate([sx - 2.2, y_placa - 0.5, altura_tornillos + 1.5])
-                    rotate([-90, 0, 0]) cylinder(h = placa_grosor + 1.0, d = 3.5);
-                translate([sx + 2.2, y_placa - 0.5, altura_tornillos + 1.5])
-                    rotate([-90, 0, 0]) cylinder(h = placa_grosor + 1.0, d = 3.5);
+                translate([sx - 1.6, y_placa_frente - 1.0, caida_bajo_tornillos])
+                    rotate([-90, 0, 0]) cylinder(h = placa_grosor + 2.0, d = 3.6);
+                translate([sx + 1.6, y_placa_frente - 1.0, caida_bajo_tornillos])
+                    rotate([-90, 0, 0]) cylinder(h = placa_grosor + 2.0, d = 3.6);
             }
         }
     }
 }
 
 module horquilla_test() {
-    // Tumbada de lado para máxima resistencia estructural en todos los codos
-    translate([-95.0, -64.0, 29.5]) rotate([0, 90, 0]) horquilla_estatica();
+    // Tumbada de lado para máxima resistencia estructural
+    translate([-100.0, -55.0, 29.5]) rotate([0, 90, 0]) horquilla_estatica();
 }
 
 // ============================================================
