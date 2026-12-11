@@ -4,7 +4,7 @@
 // Cuello común: Cilindro Ø 7.8 mm en Z = 22.0..27.0 mm (conos 45° sin escalones)
 // ============================================================
 
-pieza = "set_completo"; // Opciones: "tanda_piezas_1", "tanda_piezas_2", "set_completo",
+pieza = "tanda_piezas_2"; // Opciones: "tanda_piezas_1", "tanda_piezas_2", "set_completo",
                         //           "horquilla_test", "horquilla",
                         //           "peon", "torre", "caballo", "alfil", "dama", "rey"
 $fn = 64;
@@ -76,57 +76,64 @@ module torre() {
     }
 }
 
-// --- 3. CABALLO REFORZADO (48.0 mm, cuello y base intactos) ---
+// --- 3. CABALLO STAUNTON ESTILIZADO (50.5 mm, cuello y base intactos) ---
 module caballo() {
     base_comun(19.0);
 
-    // Cuerpo inferior robusto desde la base (Z = 4.5 mm) hasta el inicio del cuello (Z = 20.4 mm)
-    translate([0, 0, 4.5])
-        cylinder(h = 15.9, d1 = 16.2, d2 = 11.8);
+    // Cuerpo cónico común hasta el cuello (Z = 4.4..20.6 mm)
+    translate([0, 0, 4.4])
+        cylinder(h = 16.2, d1 = 16.2, d2 = 11.8);
 
-    // Cuello cilíndrico común (Z = 20.2..28.8 mm) compatible con la horquilla estática
+    // Cuello cilíndrico común (Z = 20.2..28.8 mm)
     cuello_natural();
 
-    // Cabeza esculpida, crin y orejas grandes sobre el cono superior (Z = 28.5 a 48.0 mm, sin soportes)
-    translate([0, 0, 28.5]) {
-        // 1. Nuca y arranque del cuello esculpido
+    // Cabeza esculpida por perfil lateral + biselado 3D (Z = 28.4 a 50.5 mm)
+    translate([0, 0, 28.4]) {
+        // Collarín de transición sobre el cono superior
         hull() {
-            cylinder(d = 10.6, h = 1.2);
-            translate([0, -1.6, 6.8]) scale([0.85, 1.15, 1.0]) sphere(d = 10.0);
-            translate([0, -0.4, 12.2]) scale([0.80, 1.05, 1.0]) sphere(d = 8.4);
+            cylinder(h = 0.6, d = 11.8);
+            translate([0, -0.4, 2.2]) scale([0.75, 1.05, 1.0]) cylinder(h = 0.6, d = 10.6);
         }
 
-        // 2. Cráneo y hocico inclinado hacia delante (+Y)
-        hull() {
-            translate([0, -0.4, 12.2]) scale([0.80, 1.05, 1.0]) sphere(d = 8.4);
-            translate([0,  4.0, 10.0]) scale([0.72, 0.90, 0.85]) sphere(d = 6.4);
-            translate([0,  7.2,  7.5]) scale([0.62, 0.78, 0.75]) sphere(d = 4.8);
-        }
+        // Silueta lateral del caballo (perfil en plano YZ extruido en X y biselado)
+        intersection() {
+            // 1. Perfil lateral definido (crin curvada, nuca, frente, hocico, bocado, quijada y pecho)
+            translate([0, 0, 2.0])
+                rotate([90, 0, 90])
+                linear_extrude(height = 12.0, center = true)
+                polygon([
+                    [-4.6,  0.0], // Base nuca
+                    [-6.4,  4.5], // Curva baja crin
+                    [-6.8,  9.5], // Curva media crin
+                    [-5.2, 14.0], // Cresta alta crin
+                    [-2.6, 16.2], // Nuca / base orejas
+                    [ 0.4, 15.8], // Frente
+                    [ 5.4, 12.4], // Puente nasal
+                    [ 9.4,  9.6], // Punta del hocico
+                    [ 9.6,  7.6], // Labio superior
+                    [ 7.4,  6.8], // Hendidura de la boca
+                    [ 8.6,  5.8], // Labio inferior / barbilla
+                    [ 4.2,  5.0], // Quijada marcada
+                    [ 2.6,  7.2], // Garganta interior
+                    [ 4.4,  2.2], // Pecho arqueado
+                    [ 4.2,  0.0]  // Base pecho
+                ]);
 
-        // 3. Mandíbula y pecho delantero
-        hull() {
-            translate([0,  1.0,  1.0]) sphere(d = 8.6);
-            translate([0,  3.4,  7.8]) scale([0.68, 0.85, 0.85]) sphere(d = 5.4);
-            translate([0,  6.5,  6.8]) scale([0.55, 0.70, 0.65]) sphere(d = 4.0);
-        }
-
-        // 4. Crin dorsal con crestas marcadas (-Y)
-        for (i = [0 : 4]) {
-            z_crin = 2.0 + i * 2.3;
-            y_crin = -4.0 - sin(i * 35) * 1.1;
+            // 2. Envolvente 3D que estrecha el hocico hacia la punta y bisela los flancos
             hull() {
-                translate([0, y_crin + 1.8, z_crin]) sphere(d = 3.2);
-                translate([0, y_crin,       z_crin + 0.8]) scale([0.45, 1.0, 1.1]) sphere(d = 2.8);
+                translate([0, -1.0,  2.2]) scale([0.68, 1.0, 1.0]) cylinder(h = 1.0, d = 12.5);
+                translate([0, -2.5, 13.5]) scale([0.62, 1.0, 1.0]) cylinder(h = 5.0, d = 11.5);
+                translate([0,  8.8,  7.5]) scale([0.42, 1.0, 1.0]) sphere(d = 8.5);
             }
         }
 
-        // 5. Orejas grandes, afiladas y abiertas en V (suben hasta Z ~ 48 mm, bien por debajo de z_travel_safe = 62 mm)
+        // Orejas altas, puntiagudas y abiertas en V (suben hasta Z = 50.5 mm)
         for (lado = [-1, 1]) {
-            translate([lado * 2.1, -1.3, 14.0])
-                rotate([12, lado * -14, lado * 10])
+            translate([lado * 2.1, -2.2, 16.8])
+                rotate([10, lado * -14, lado * 8])
                     hull() {
-                        scale([0.65, 1.15, 1.0]) sphere(d = 2.7);
-                        translate([0, 0.3, 5.0]) scale([0.45, 0.85, 1.0]) sphere(d = 1.1);
+                        scale([0.55, 1.15, 1.0]) cylinder(h = 0.8, d = 3.2);
+                        translate([0, 0.3, 5.4]) scale([0.45, 0.85, 1.0]) sphere(d = 1.0);
                     }
         }
     }
