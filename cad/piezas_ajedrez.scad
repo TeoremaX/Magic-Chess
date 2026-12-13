@@ -205,7 +205,7 @@ module rey() {
     translate([-4.5, -1.8, 49.0]) cube([9.0, 3.6, 2.8]);
 }
 
-// --- Pinza definitiva M3 EN C INVERTIDA (máxima rigidez, correderas 6.8 x 3.6 mm y cabezas Allen 100% libres) ---
+// --- Pinza definitiva M3 EN C INVERTIDA (base 100% plana sobre cama PEI, 28 mm de ancho continuo) ---
 module horquilla_estatica() {
     ranura_ancho = 9.2;   // Holgura 0.7 mm/lado sobre cuello Ø 7.8 mm
     ranura_fondo = 10.5;
@@ -215,7 +215,7 @@ module horquilla_estatica() {
 
     col_x        = 12.5;
     col_y        = 20.0;
-    col_ancho    = 16.0;
+    col_ancho    = 28.0;  // Mismo ancho que la placa: toda la cara lateral apoya plana en la cama
     col_fondo    = 14.0;
 
     // Trazado exacto:
@@ -231,17 +231,15 @@ module horquilla_estatica() {
     avance_delantero     = 50.0;
     altura_techo         = caida_bajo_tornillos + subida_puente; // 205.0 mm
 
-    placa_ancho          = 34.0;  // 6.6 mm de pared maciza por fuera de cada corredera
-    placa_grosor         = 5.5;   // Placa gruesa indeformable
-    placa_alto           = 23.0;  // Sube 11.5 mm sobre agujeros y baja 11.5 mm bajo agujeros
+    placa_ancho          = 28.0;  // A ras con col_ancho (cero escalón, cero soportes bajo el brazo)
+    placa_grosor         = 5.5;
+    placa_alto           = 23.0;
 
     y_col_delantera = col_y;                                      // 20.0 mm
     y_placa_trasera = y_col_delantera + avance_delantero;         // 70.0 mm
     y_placa_frente  = y_placa_trasera - placa_grosor;             // 64.5 mm
     y_subida_atras  = y_placa_trasera + retroceso_trasero;        // 110.0 mm
 
-    // Base de la placa en Z = 148.5 mm; el brazo inferior sube solo hasta Z = 156.5 mm
-    // para que las cabezas Allen (Ø 5.5 mm centradas en Z = 160.0 mm) apoyen planas sin tocar
     z_base_placa = caida_bajo_tornillos - placa_alto/2; // 148.5 mm
 
     difference() {
@@ -305,7 +303,7 @@ module horquilla_estatica() {
                     polygon([[0, 0], [-18.0, 0], [0, 18.0]]);
             }
 
-            // 7. Placa de tornillos M3 (34 x 5.5 x 23 mm) ultra rígida
+            // 7. Placa de tornillos M3 (28 x 5.5 x 23 mm) a ras con el brazo
             translate([col_x - placa_ancho/2, y_placa_frente, z_base_placa])
                 cube([placa_ancho, placa_grosor, placa_alto]);
         }
@@ -324,7 +322,7 @@ module horquilla_estatica() {
                 [-ranura_ancho/2,        2.4]
             ]);
 
-        // Correderas M3 compactas y resistentes (6.8 mm ancho x 3.6 mm alto, centros en ±7.0 mm)
+        // Correderas M3 compactas (6.8 mm ancho x 3.6 mm alto, centros a ±7.0 mm)
         for (sx = [col_x - 7.0, col_x + 7.0]) {
             hull() {
                 translate([sx - 1.6, y_placa_frente - 1.0, caida_bajo_tornillos])
@@ -337,8 +335,8 @@ module horquilla_estatica() {
 }
 
 module horquilla_test() {
-    // Tumbada de lado para máxima resistencia estructural
-    translate([-100.0, -55.0, 29.5]) rotate([0, 90, 0]) horquilla_estatica();
+    // Tumbada de lado completamente apoyada en Z = 0
+    translate([-100.0, -55.0, 26.5]) rotate([0, 90, 0]) horquilla_estatica();
 }
 
 // ============================================================

@@ -4,21 +4,31 @@
 #include <Adafruit_GC9A01A.h>
 #include <ArduinoJson.h>
 
-// Pines Seeed Round Display for XIAO
+// Pines Seeed Round Display for XIAO (NO CAMBIAR)
 #define TFT_CS   D1
 #define TFT_DC   D3
 #define TFT_RST  -1
 #define TFT_BL   D6
 
-// Pines Encoder EC11 (usando los 3 pines libres del XIAO)
+// Segunda pantalla circular opcional (comparte SPI; pon a 1 al cablear CS en D4)
+#define ENABLE_SECOND_SCREEN 0
+#define TFT2_CS  D4
+
+// Pines Encoder EC11
 #define ENC_CLK  D0
 #define ENC_DT   D2
 #define ENC_SW   D7
 
 Adafruit_GC9A01A tft(TFT_CS, TFT_DC, TFT_RST);
+#if ENABLE_SECOND_SCREEN
+Adafruit_GC9A01A tft2(TFT2_CS, TFT_DC, TFT_RST);
+#endif
 
 enum ScreenState {
   STATE_MENU,
+  STATE_SELECT_LEVEL,
+  STATE_SELECT_CLOCK,
+  STATE_SELECT_COLOR,
   STATE_SEARCHING,
   STATE_PLAYING,
   STATE_PROMOTION
@@ -26,87 +36,175 @@ enum ScreenState {
 
 ScreenState uiState = STATE_MENU;
 
-// Menú principal
-const char* MENU_ITEMS[] = {"ONLINE AZURE", "VS BOT (IA)", "LOCAL 2P", "HOME MOTORES"};
-const int MENU_COUNT = 4;
-int menuIndex = 0;
+// Opciones de configuración offline desde la esfera
+const char* MENU_ITEMS[]  = {"BOT LICHESS", "ONLINE LICHESS", "BOT OFFLINE", "LOCAL 2P", "HOME MOTORES"};
+const char* MODE_CODES[]  = {"lichess_ai", "lichess_online", "offline_ai", "local_2p", "home_reset"};
+const int   MENU_COUNT    = 5;
 
-// Coronación
+const char* CLOCK_LABELS[] = {"SIN RELOJ", "10+0 RAPIDA", "15+10 RAPIDA", "5+3 BLITZ"};
+const int   CLOCK_SECS[]   = {0, 600, 900, 300};
+const int   CLOCK_INCS[]   = {0, 0, 10, 3};
+const int   CLOCK_COUNT    = 4;
+
+const char* COLOR_LABELS[] = {"BLANCAS", "NEGRAS", "ALEATORIO"};
+const char* COLOR_CODES[]  = {"white", "black", "random"};
+
 const char* PROMO_LABELS[] = {"DAMA (Q)", "TORRE (R)", "ALFIL (B)", "CABALLO (N)"};
 const char* PROMO_CODES[]  = {"q", "r", "b", "n"};
+
+int menuIndex  = 0;
+int botLevel   = 3; // 1..8
+int clockIndex = 0; // 0 = Sin reloj
+int colorIndex = 0; // 0 = Blancas
 int promoIndex = 0;
 
 // Estado de partida
-String myColor = "white";
+String myColor     = "white";
 String currentTurn = "white";
-String lastMove = "--";
-int remainingSec = 300;
+String lastMove    = "--";
+long wTimeSec      = 0;
+long bTimeSec      = 0;
+bool useClock      = false;
+bool robotBusy     = false;
+bool inCheck       = false;
 unsigned long lastTickMs = 0;
 
-// Encoder
+// Encoder y pulsación larga (1.5 s para volver al menú)
 int lastClkState = HIGH;
-unsigned long lastBtnMs = 0;
+unsigned long btnDownMs = 0;
+bool btnPressed = false;
+bool longPressHandled = false;
 
-void sendJsonEvent(const char* eventName, const char* extraKey = nullptr, const char* extraVal = nullptr, int modeVal = -1) {
+void sendStartSession() {
   JsonDocument doc;
-  doc["event"] = eventName;
-  if (modeVal >= 0) {
-    doc["mode"] = modeVal;
-    doc["sub"] = 0;
-  }
-  if (extraKey && extraVal) {
-    doc[extraKey] = extraVal;
-  }
+  bool isOnline = (menuIndex == 1);
+  doc["event"]     = isOnline ? "find_match" : "start_game";
+  doc["mode"]      = MODE_CODES[menuIndex];
+  doc["mode_idx"]  = menuIndex;
+  doc["level"]     = botLevel;
+  doc["clock_sec"] = CLOCK_SECS[clockIndex];
+  doc["clock_inc"] = CLOCK_INCS[clockIndex];
+  doc["color"]     = COLOR_CODES[colorIndex];
   serializeJson(doc, Serial);
   Serial.println();
 }
 
-void drawCenteredText(const String& text, int y, uint8_t size, uint16_t color) {
-  tft.setTextSize(size);
-  tft.setTextColor(color);
+void sendSimpleEvent(const char* eventName, const char* k = nullptr, const char* v = nullptr) {
+  JsonDocument doc;
+  doc["event"] = eventName;
+  if (k && v) doc[k] = v;
+  serializeJson(doc, Serial);
+  Serial.println();
+}
+
+void drawCenteredText(Adafruit_GC9A01A& disp, const String& text, int y, uint8_t size, uint16_t color) {
+  disp.setTextSize(size);
+  disp.setTextColor(color);
   int16_t x1, y1;
   uint16_t w, h;
-  tft.getTextBounds(text, 0, y, &x1, &y1, &w, &h);
-  tft.setCursor((240 - w) / 2, y);
-  tft.print(text);
+  disp.getTextBounds(text, 0, y, &x1, &y1, &w, &h);
+  disp.setCursor(max(0, (240 - (int)w) / 2), y);
+  disp.print(text);
+}
+
+void renderClockView(Adafruit_GC9A01A& disp, bool isBlackPerspective) {
+  if (robotBusy) {
+    disp.fillScreen(0x7800); // Rojo oscuro de seguridad
+    disp.drawCircle(120, 120, 116, GC9A01A_RED);
+    drawCenteredText(disp, "ATENCION", 58, 2, GC9A01A_YELLOW);
+    drawCenteredText(disp, "MOVIENDO", 98, 3, GC9A01A_WHITE);
+    drawCenteredText(disp, "PIEZA...", 132, 3, GC9A01A_WHITE);
+    drawCenteredText(disp, "No metas la mano", 180, 1, GC9A01A_LIGHTGREY);
+    return;
+  }
+
+  disp.fillScreen(GC9A01A_BLACK);
+  uint16_t ringColor = inCheck ? GC9A01A_RED : ((myColor == currentTurn) ? GC9A01A_GREEN : 0x39E7);
+  disp.drawCircle(120, 120, 117, ringColor);
+  disp.drawCircle(120, 120, 116, ringColor);
+
+  bool topIsWhite = isBlackPerspective;
+  long topSec = topIsWhite ? wTimeSec : bTimeSec;
+  long botSec = topIsWhite ? bTimeSec : wTimeSec;
+
+  // Cabecera rival / jugador superior
+  char topBuf[20];
+  if (useClock) snprintf(topBuf, sizeof(topBuf), "%s %02ld:%02ld", topIsWhite ? "B" : "N", topSec / 60, topSec % 60);
+  else snprintf(topBuf, sizeof(topBuf), "%s (LIBRE)", topIsWhite ? "BLANCAS" : "NEGRAS");
+  drawCenteredText(disp, topBuf, 34, 2, GC9A01A_LIGHTGREY);
+
+  // Estado del turno o aviso de Jaque
+  if (inCheck) {
+    drawCenteredText(disp, "!! JAQUE !!", 68, 2, GC9A01A_RED);
+  } else if (menuIndex == 3) {
+    drawCenteredText(disp, currentTurn == "white" ? "TURNO BLANCAS" : "TURNO NEGRAS", 68, 2, GC9A01A_GREEN);
+  } else {
+    bool myTurn = (myColor == currentTurn);
+    drawCenteredText(disp, myTurn ? "TU TURNO" : "PENSANDO...", 68, 2, myTurn ? GC9A01A_GREEN : GC9A01A_ORANGE);
+  }
+
+  // Última jugada en grande
+  drawCenteredText(disp, lastMove, 104, 3, GC9A01A_CYAN);
+
+  // Reloj inferior (jugador local)
+  if (useClock) {
+    char botBuf[16];
+    snprintf(botBuf, sizeof(botBuf), "%02ld:%02ld", botSec / 60, botSec % 60);
+    drawCenteredText(disp, botBuf, 152, 3, GC9A01A_WHITE);
+  } else {
+    drawCenteredText(disp, "MODO LIBRE", 156, 2, GC9A01A_WHITE);
+  }
+
+  drawCenteredText(disp, "[Mantener 2s: Salir]", 196, 1, 0x7BEF);
 }
 
 void renderScreen() {
+  if (uiState == STATE_PLAYING) {
+    renderClockView(tft, myColor == "black");
+    #if ENABLE_SECOND_SCREEN
+    renderClockView(tft2, true);
+    #endif
+    return;
+  }
+
   tft.fillScreen(GC9A01A_BLACK);
   tft.drawCircle(120, 120, 118, 0x39E7);
 
   if (uiState == STATE_MENU) {
-    drawCenteredText("MAGIC CHESS", 42, 2, GC9A01A_CYAN);
-    tft.fillRoundRect(24, 96, 192, 44, 10, 0x03EF);
-    drawCenteredText(MENU_ITEMS[menuIndex], 110, 2, GC9A01A_WHITE);
-    drawCenteredText("< Gira | Pulsa >", 174, 1, GC9A01A_LIGHTGREY);
+    drawCenteredText(tft, "MAGIC CHESS", 42, 2, GC9A01A_CYAN);
+    tft.fillRoundRect(20, 96, 200, 44, 10, 0x03EF);
+    drawCenteredText(tft, MENU_ITEMS[menuIndex], 110, 2, GC9A01A_WHITE);
+    drawCenteredText(tft, "< Gira | Pulsa >", 174, 1, GC9A01A_LIGHTGREY);
+  }
+  else if (uiState == STATE_SELECT_LEVEL) {
+    drawCenteredText(tft, "NIVEL DEL BOT", 46, 2, GC9A01A_CYAN);
+    tft.fillRoundRect(55, 92, 130, 52, 10, 0x03EF);
+    drawCenteredText(tft, "NV " + String(botLevel), 106, 3, GC9A01A_YELLOW);
+    drawCenteredText(tft, "1 (Facil) - 8 (Pro)", 174, 1, GC9A01A_LIGHTGREY);
+  }
+  else if (uiState == STATE_SELECT_CLOCK) {
+    drawCenteredText(tft, "TIEMPO / RELOJ", 46, 2, GC9A01A_CYAN);
+    tft.fillRoundRect(20, 96, 200, 44, 10, 0x03EF);
+    drawCenteredText(tft, CLOCK_LABELS[clockIndex], 110, 2, GC9A01A_WHITE);
+    drawCenteredText(tft, "< Gira | Pulsa >", 174, 1, GC9A01A_LIGHTGREY);
+  }
+  else if (uiState == STATE_SELECT_COLOR) {
+    drawCenteredText(tft, "ELIGE COLOR", 46, 2, GC9A01A_CYAN);
+    tft.fillRoundRect(30, 96, 180, 44, 10, 0x03EF);
+    drawCenteredText(tft, COLOR_LABELS[colorIndex], 110, 2, GC9A01A_WHITE);
+    drawCenteredText(tft, "Pulsa para empezar", 174, 1, GC9A01A_GREEN);
   }
   else if (uiState == STATE_SEARCHING) {
-    drawCenteredText("AZURE LOBBY", 68, 2, GC9A01A_YELLOW);
-    drawCenteredText("Buscando rival...", 114, 2, GC9A01A_WHITE);
-    drawCenteredText("Pulsa para cancelar", 168, 1, GC9A01A_LIGHTGREY);
-  }
-  else if (uiState == STATE_PLAYING) {
-    bool isWhite = (myColor == "white");
-    tft.fillRoundRect(52, 26, 136, 26, 8, isWhite ? GC9A01A_WHITE : 0x2104);
-    drawCenteredText(isWhite ? "BLANCAS" : "NEGRAS", 32, 2, isWhite ? GC9A01A_BLACK : GC9A01A_WHITE);
-
-    bool myTurn = (myColor == currentTurn);
-    drawCenteredText(myTurn ? "TU TURNO" : "RIVAL...", 72, 2, myTurn ? GC9A01A_GREEN : GC9A01A_ORANGE);
-
-    drawCenteredText(lastMove, 112, 3, GC9A01A_CYAN);
-
-    char clkBuf[12];
-    snprintf(clkBuf, sizeof(clkBuf), "%02d:%02d", remainingSec / 60, remainingSec % 60);
-    drawCenteredText(clkBuf, 162, 2, GC9A01A_WHITE);
-    drawCenteredText(myTurn ? "[Pulsa confirmar]" : "[Esperando]", 194, 1, GC9A01A_LIGHTGREY);
+    drawCenteredText(tft, "LICHESS ONLINE", 66, 2, GC9A01A_YELLOW);
+    drawCenteredText(tft, "Buscando rival...", 114, 2, GC9A01A_WHITE);
+    drawCenteredText(tft, "Pulsa para cancelar", 168, 1, GC9A01A_LIGHTGREY);
   }
   else if (uiState == STATE_PROMOTION) {
     tft.drawCircle(120, 120, 116, GC9A01A_YELLOW);
-    drawCenteredText("CORONACION", 46, 2, GC9A01A_YELLOW);
+    drawCenteredText(tft, "CORONACION", 46, 2, GC9A01A_YELLOW);
     tft.fillRoundRect(30, 98, 180, 44, 10, 0x7BE0);
-    drawCenteredText(PROMO_LABELS[promoIndex], 112, 2, GC9A01A_BLACK);
-    drawCenteredText("Elige pieza y pulsa", 174, 1, GC9A01A_WHITE);
+    drawCenteredText(tft, PROMO_LABELS[promoIndex], 112, 2, GC9A01A_BLACK);
+    drawCenteredText(tft, "Elige pieza y pulsa", 174, 1, GC9A01A_WHITE);
   }
 }
 
@@ -121,17 +219,30 @@ void handleSerialInput() {
 
   const char* ev = doc["event"] | "";
   if (strcmp(ev, "match_assigned") == 0) {
-    myColor = doc["your_color"] | "white";
+    myColor     = doc["your_color"] | "white";
     currentTurn = "white";
-    lastMove = "INICIO";
-    remainingSec = doc["time_sec"] | 300;
-    lastTickMs = millis();
-    uiState = STATE_PLAYING;
+    lastMove    = "INICIO";
+    long t      = doc["time_sec"] | CLOCK_SECS[clockIndex];
+    useClock    = (t > 0);
+    wTimeSec    = t;
+    bTimeSec    = t;
+    inCheck     = false;
+    robotBusy   = false;
+    lastTickMs  = millis();
+    uiState     = STATE_PLAYING;
     renderScreen();
   }
   else if (strcmp(ev, "move_update") == 0) {
-    lastMove = doc["uci"] | "--";
+    lastMove    = doc["uci"] | (doc["last_move"] | "--");
     currentTurn = doc["turn"] | "white";
+    if (!doc["wtime"].isNull()) wTimeSec = (long)doc["wtime"] / 1000;
+    if (!doc["btime"].isNull()) bTimeSec = (long)doc["btime"] / 1000;
+    inCheck     = doc["in_check"] | false;
+    robotBusy   = false;
+    renderScreen();
+  }
+  else if (strcmp(ev, "robot_busy") == 0) {
+    robotBusy = doc["busy"] | false;
     renderScreen();
   }
   else if (strcmp(ev, "promotion_required") == 0) {
@@ -141,52 +252,92 @@ void handleSerialInput() {
   }
 }
 
+void onShortPress() {
+  if (uiState == STATE_MENU) {
+    if (menuIndex == 4) {
+      sendSimpleEvent("command", "cmd", "home_reset");
+    } else if (menuIndex == 0 || menuIndex == 2) {
+      uiState = STATE_SELECT_LEVEL;
+    } else {
+      uiState = STATE_SELECT_CLOCK;
+    }
+  }
+  else if (uiState == STATE_SELECT_LEVEL) {
+    uiState = STATE_SELECT_CLOCK;
+  }
+  else if (uiState == STATE_SELECT_CLOCK) {
+    if (menuIndex == 3) { // Local 2P empieza directo tras elegir reloj
+      myColor = "white"; currentTurn = "white"; lastMove = "LOCAL";
+      useClock = (CLOCK_SECS[clockIndex] > 0);
+      wTimeSec = bTimeSec = CLOCK_SECS[clockIndex];
+      lastTickMs = millis();
+      uiState = STATE_PLAYING;
+      sendStartSession();
+    } else {
+      uiState = STATE_SELECT_COLOR;
+    }
+  }
+  else if (uiState == STATE_SELECT_COLOR) {
+    myColor = (colorIndex == 1) ? "black" : "white";
+    currentTurn = "white";
+    lastMove = (menuIndex == 1) ? "ONLINE" : ("BOT NV" + String(botLevel));
+    useClock = (CLOCK_SECS[clockIndex] > 0);
+    wTimeSec = bTimeSec = CLOCK_SECS[clockIndex];
+    inCheck = false;
+    robotBusy = false;
+    lastTickMs = millis();
+    uiState = (menuIndex == 1) ? STATE_SEARCHING : STATE_PLAYING;
+    sendStartSession();
+  }
+  else if (uiState == STATE_SEARCHING) {
+    sendSimpleEvent("cancel_search");
+    uiState = STATE_MENU;
+  }
+  else if (uiState == STATE_PLAYING) {
+    sendSimpleEvent("confirm");
+  }
+  else if (uiState == STATE_PROMOTION) {
+    sendSimpleEvent("promotion_selected", "piece", PROMO_CODES[promoIndex]);
+    uiState = STATE_PLAYING;
+  }
+  renderScreen();
+}
+
 void handleEncoder() {
   int clkState = digitalRead(ENC_CLK);
   if (clkState != lastClkState && clkState == LOW) {
     int dir = (digitalRead(ENC_DT) != clkState) ? 1 : -1;
     if (uiState == STATE_MENU) {
       menuIndex = (menuIndex + dir + MENU_COUNT) % MENU_COUNT;
-      renderScreen();
+    } else if (uiState == STATE_SELECT_LEVEL) {
+      botLevel = constrain(botLevel + dir, 1, 8);
+    } else if (uiState == STATE_SELECT_CLOCK) {
+      clockIndex = (clockIndex + dir + CLOCK_COUNT) % CLOCK_COUNT;
+    } else if (uiState == STATE_SELECT_COLOR) {
+      colorIndex = (colorIndex + dir + 3) % 3;
     } else if (uiState == STATE_PROMOTION) {
       promoIndex = (promoIndex + dir + 4) % 4;
-      renderScreen();
     }
+    renderScreen();
   }
   lastClkState = clkState;
 
-  if (digitalRead(ENC_SW) == LOW && (millis() - lastBtnMs > 300)) {
-    lastBtnMs = millis();
-    if (uiState == STATE_MENU) {
-      if (menuIndex == 0) {
-        uiState = STATE_SEARCHING;
-        renderScreen();
-        sendJsonEvent("find_match");
-      } else if (menuIndex == 1) {
-        myColor = "white"; currentTurn = "white"; lastMove = "VS BOT"; remainingSec = 300;
-        uiState = STATE_PLAYING;
-        renderScreen();
-        sendJsonEvent("start_game", nullptr, nullptr, 1);
-      } else if (menuIndex == 2) {
-        myColor = "white"; currentTurn = "white"; lastMove = "LOCAL"; remainingSec = 300;
-        uiState = STATE_PLAYING;
-        renderScreen();
-        sendJsonEvent("start_game", nullptr, nullptr, 2);
-      } else if (menuIndex == 3) {
-        sendJsonEvent("command", "cmd", "home_reset");
-      }
-    }
-    else if (uiState == STATE_SEARCHING) {
+  bool isLow = (digitalRead(ENC_SW) == LOW);
+  if (isLow && !btnPressed) {
+    btnPressed = true;
+    longPressHandled = false;
+    btnDownMs = millis();
+  } else if (isLow && btnPressed && !longPressHandled && (millis() - btnDownMs >= 1500)) {
+    longPressHandled = true;
+    if (uiState == STATE_PLAYING) {
+      sendSimpleEvent("abort_game");
       uiState = STATE_MENU;
       renderScreen();
     }
-    else if (uiState == STATE_PLAYING) {
-      sendJsonEvent("confirm");
-    }
-    else if (uiState == STATE_PROMOTION) {
-      sendJsonEvent("promotion_selected", "piece", PROMO_CODES[promoIndex]);
-      uiState = STATE_PLAYING;
-      renderScreen();
+  } else if (!isLow && btnPressed) {
+    btnPressed = false;
+    if (!longPressHandled && (millis() - btnDownMs > 40)) {
+      onShortPress();
     }
   }
 }
@@ -203,6 +354,10 @@ void setup() {
 
   tft.begin();
   tft.setRotation(0);
+  #if ENABLE_SECOND_SCREEN
+  tft2.begin();
+  tft2.setRotation(0);
+  #endif
   renderScreen();
 }
 
@@ -210,9 +365,10 @@ void loop() {
   handleSerialInput();
   handleEncoder();
 
-  if (uiState == STATE_PLAYING && remainingSec > 0 && (millis() - lastTickMs >= 1000)) {
+  if (uiState == STATE_PLAYING && useClock && (millis() - lastTickMs >= 1000)) {
     lastTickMs += 1000;
-    remainingSec--;
+    if (currentTurn == "white" && wTimeSec > 0) wTimeSec--;
+    else if (currentTurn == "black" && bTimeSec > 0) bTimeSec--;
     renderScreen();
   }
 }
