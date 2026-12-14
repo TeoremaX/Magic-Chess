@@ -95,6 +95,14 @@ def main() -> None:
 
             with lock:
                 try:
+                    move_obj = chess.Move.from_uci(cmd)
+                    # En capturas simulamos los 3 estados físicos de los sensores Hall
+                    if arbiter.board.is_capture(move_obj):
+                        bb_sin_origen = physical_bb & ~(1 << move_obj.from_square)
+                        arbiter.update_sensors(bb_sin_origen)
+                        if not arbiter.board.is_en_passant(move_obj):
+                            arbiter.update_sensors(bb_sin_origen & ~(1 << move_obj.to_square))
+
                     nuevo_bb = aplicar_jugada_en_sensores(physical_bb, arbiter.board, cmd)
                     res = arbiter.update_sensors(nuevo_bb)
                     if res["status"] == "LEGAL_MOVE":
@@ -113,8 +121,11 @@ def main() -> None:
                             print(f"[ÁRBITRO OK] Enviada a Lichess: {res_p['uci']}")
                             print(arbiter.board)
                     else:
+                        # Devolvemos la pieza simulada a su casilla original para limpiar el estado
+                        arbiter.update_sensors(physical_bb)
                         print(f"[ÁRBITRO RECHAZA] {res}")
                 except Exception as e:
+                    arbiter.update_sensors(physical_bb)
                     print(f"Entrada no válida ({e}). Usa formato UCI como e2e4.")
     finally:
         adapter.stop()

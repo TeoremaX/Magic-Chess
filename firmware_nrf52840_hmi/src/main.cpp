@@ -14,7 +14,7 @@
 #define ENABLE_SECOND_SCREEN 0
 #define TFT2_CS  D4
 
-// Pines Encoder EC11
+// Pines Encoder EC11 (para cuando lo conectes físicamente)
 #define ENC_CLK  D0
 #define ENC_DT   D2
 #define ENC_SW   D7
@@ -44,7 +44,7 @@ const int   MENU_COUNT    = 5;
 const char* CLOCK_LABELS[] = {"SIN RELOJ", "10+0 RAPIDA", "15+10 RAPIDA", "5+3 BLITZ"};
 const int   CLOCK_SECS[]   = {0, 600, 900, 300};
 const int   CLOCK_INCS[]   = {0, 0, 10, 3};
-const int   CLOCK_COUNT    = 4;
+const int   CLOCK_PRESET_COUNT = 4;
 
 const char* COLOR_LABELS[] = {"BLANCAS", "NEGRAS", "ALEATORIO"};
 const char* COLOR_CODES[]  = {"white", "black", "random"};
@@ -208,48 +208,19 @@ void renderScreen() {
   }
 }
 
-void handleSerialInput() {
-  if (!Serial.available()) return;
-  String line = Serial.readStringUntil('\n');
-  line.trim();
-  if (!line.startsWith("{")) return;
-
-  JsonDocument doc;
-  if (deserializeJson(doc, line) != DeserializationError::Ok) return;
-
-  const char* ev = doc["event"] | "";
-  if (strcmp(ev, "match_assigned") == 0) {
-    myColor     = doc["your_color"] | "white";
-    currentTurn = "white";
-    lastMove    = "INICIO";
-    long t      = doc["time_sec"] | CLOCK_SECS[clockIndex];
-    useClock    = (t > 0);
-    wTimeSec    = t;
-    bTimeSec    = t;
-    inCheck     = false;
-    robotBusy   = false;
-    lastTickMs  = millis();
-    uiState     = STATE_PLAYING;
-    renderScreen();
+void rotateEncoder(int dir) {
+  if (uiState == STATE_MENU) {
+    menuIndex = (menuIndex + dir + MENU_COUNT) % MENU_COUNT;
+  } else if (uiState == STATE_SELECT_LEVEL) {
+    botLevel = constrain(botLevel + dir, 1, 8);
+  } else if (uiState == STATE_SELECT_CLOCK) {
+    clockIndex = (clockIndex + dir + CLOCK_PRESET_COUNT) % CLOCK_PRESET_COUNT;
+  } else if (uiState == STATE_SELECT_COLOR) {
+    colorIndex = (colorIndex + dir + 3) % 3;
+  } else if (uiState == STATE_PROMOTION) {
+    promoIndex = (promoIndex + dir + 4) % 4;
   }
-  else if (strcmp(ev, "move_update") == 0) {
-    lastMove    = doc["uci"] | (doc["last_move"] | "--");
-    currentTurn = doc["turn"] | "white";
-    if (!doc["wtime"].isNull()) wTimeSec = (long)doc["wtime"] / 1000;
-    if (!doc["btime"].isNull()) bTimeSec = (long)doc["btime"] / 1000;
-    inCheck     = doc["in_check"] | false;
-    robotBusy   = false;
-    renderScreen();
-  }
-  else if (strcmp(ev, "robot_busy") == 0) {
-    robotBusy = doc["busy"] | false;
-    renderScreen();
-  }
-  else if (strcmp(ev, "promotion_required") == 0) {
-    promoIndex = 0;
-    uiState = STATE_PROMOTION;
-    renderScreen();
-  }
+  renderScreen();
 }
 
 void onShortPress() {
@@ -303,22 +274,87 @@ void onShortPress() {
   renderScreen();
 }
 
+void onLongPress() {
+  if (uiState == STATE_PLAYING) {
+    sendSimpleEvent("abort_game");
+    uiState = STATE_MENU;
+    renderScreen();
+  } else if (uiState == STATE_SEARCHING) {
+    sendSimpleEvent("cancel_search");
+    uiState = STATE_MENU;
+    renderScreen();
+  } else if (uiState != STATE_MENU) {
+    uiState = STATE_MENU;
+    renderScreen();
+  }
+}
+
+void handleSerialInput() {
+  while (Serial.available()) {
+    int peeked = Serial.peek();
+    if (peeked == '\r' || peeked == '\n' || peeked == ' ') {
+      Serial.read();
+      continue;
+    }
+
+    // Controles rápidos desde teclado en Monitor Serie (a/d/w/s) sin afectar a JSON
+    if (peeked != '{') {
+      char c = (char)Serial.read();
+      if (c == 'd' || c == 'D') rotateEncoder(1);
+      else if (c == 'a' || c == 'A') rotateEncoder(-1);
+      else if (c == 'w' || c == 'W') onShortPress();
+      else if (c == 's' || c == 'S') onLongPress();
+      continue;
+    }
+
+    String line = Serial.readStringUntil('\n');
+    line.trim();
+    if (!line.startsWith("{")) continue;
+
+    JsonDocument doc;
+    if (deserializeJson(doc, line) != DeserializationError::Ok) return;
+
+    const char* ev = doc["event"] | "";
+    if (strcmp(ev, "match_assigned") == 0) {
+      myColor     = doc["your_color"] | "white";
+      currentTurn = "white";
+      lastMove    = "INICIO";
+      long t      = doc["time_sec"] | CLOCK_SECS[clockIndex];
+      useClock    = (t > 0);
+      wTimeSec    = t;
+      bTimeSec    = t;
+      inCheck     = false;
+      robotBusy   = false;
+      lastTickMs  = millis();
+      uiState     = STATE_PLAYING;
+      renderScreen();
+    }
+    else if (strcmp(ev, "move_update") == 0) {
+      lastMove    = doc["uci"] | (doc["last_move"] | "--");
+      currentTurn = doc["turn"] | "white";
+      if (!doc["wtime"].isNull()) wTimeSec = (long)doc["wtime"] / 1000;
+      if (!doc["btime"].isNull()) bTimeSec = (long)doc["btime"] / 1000;
+      inCheck     = doc["in_check"] | false;
+      robotBusy   = false;
+      renderScreen();
+    }
+    else if (strcmp(ev, "robot_busy") == 0) {
+      robotBusy = doc["busy"] | false;
+      renderScreen();
+    }
+    else if (strcmp(ev, "promotion_required") == 0) {
+      promoIndex = 0;
+      uiState = STATE_PROMOTION;
+      renderScreen();
+    }
+  }
+}
+
 void handleEncoder() {
   int clkState = digitalRead(ENC_CLK);
   if (clkState != lastClkState && clkState == LOW) {
     int dir = (digitalRead(ENC_DT) != clkState) ? 1 : -1;
-    if (uiState == STATE_MENU) {
-      menuIndex = (menuIndex + dir + MENU_COUNT) % MENU_COUNT;
-    } else if (uiState == STATE_SELECT_LEVEL) {
-      botLevel = constrain(botLevel + dir, 1, 8);
-    } else if (uiState == STATE_SELECT_CLOCK) {
-      clockIndex = (clockIndex + dir + CLOCK_COUNT) % CLOCK_COUNT;
-    } else if (uiState == STATE_SELECT_COLOR) {
-      colorIndex = (colorIndex + dir + 3) % 3;
-    } else if (uiState == STATE_PROMOTION) {
-      promoIndex = (promoIndex + dir + 4) % 4;
-    }
-    renderScreen();
+    rotateEncoder(dir);
   }
   lastClkState = clkState;
 
@@ -329,11 +365,7 @@ void handleEncoder() {
     btnDownMs = millis();
   } else if (isLow && btnPressed && !longPressHandled && (millis() - btnDownMs >= 1500)) {
     longPressHandled = true;
-    if (uiState == STATE_PLAYING) {
-      sendSimpleEvent("abort_game");
-      uiState = STATE_MENU;
-      renderScreen();
-    }
+    onLongPress();
   } else if (!isLow && btnPressed) {
     btnPressed = false;
     if (!longPressHandled && (millis() - btnDownMs > 40)) {

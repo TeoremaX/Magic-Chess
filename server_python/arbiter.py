@@ -44,7 +44,7 @@ class ChessArbiter:
     def update_sensors(self, physical_bb: int) -> dict:
         """
         Procesa el estado estable de los 64 sensores Hall tras un movimiento humano libre.
-        Devuelve un diccionario con el estado: 'IDLE', 'MOVING', 'LEGAL_MOVE', 'PROMOTION_REQUIRED' o 'ILLEGAL'.
+        Soporta capturas levantando primero la pieza propia o primero la del rival.
         """
         if self.pending_promotion:
             return {"status": "PROMOTION_REQUIRED"}
@@ -60,38 +60,45 @@ class ChessArbiter:
         removed_sqs = list(chess.SquareSet(removed_bb))
         added_sqs = list(chess.SquareSet(added_bb))
 
-        # Fase intermedia: el humano aún tiene una o dos piezas levantadas en la mano
+        # Fase intermedia: 1 pieza levantada (puede ser la tuya o la del rival)
         if len(removed_sqs) == 1 and len(added_sqs) == 0:
             sq = removed_sqs[0]
             piece = self.board.piece_at(sq)
             if piece and piece.color == self.board.turn:
                 self.lifted_origin = sq
-                return {"status": "MOVING", "origin": chess.square_name(sq)}
-            elif self.lifted_origin is not None:
-                # Levantó primero la pieza rival que va a capturar
+                # Si ya había quitado la pieza rival antes y ahora posó la suya en esa casilla:
+                if self.lifted_enemy_target is None:
+                    return {"status": "MOVING", "origin": chess.square_name(sq)}
+            elif piece and piece.color != self.board.turn:
                 self.lifted_enemy_target = sq
-                return {"status": "MOVING", "target": chess.square_name(sq)}
+                return {"status": "MOVING", "capture_target": chess.square_name(sq)}
 
-        if len(removed_sqs) == 2 and len(added_sqs) == 0 and self.lifted_origin in removed_sqs:
-            other = [s for s in removed_sqs if s != self.lifted_origin][0]
-            piece = self.board.piece_at(other)
-            if piece and piece.color != self.board.turn:
-                self.lifted_enemy_target = other
-                return {"status": "MOVING", "capture_target": chess.square_name(other)}
+        # Fase intermedia: 2 piezas fuera del tablero (tuya + rival)
+        if len(removed_sqs) == 2 and len(added_sqs) == 0:
+            for sq in removed_sqs:
+                piece = self.board.piece_at(sq)
+                if piece and piece.color == self.board.turn:
+                    self.lifted_origin = sq
+                elif piece and piece.color != self.board.turn:
+                    self.lifted_enemy_target = sq
+            return {"status": "MOVING"}
 
-        # Reconstrucción de jugada candidata cuando posa la pieza
+        # Reconstrucción de jugada candidata al posar la pieza
         candidate: Optional[chess.Move] = None
 
         # 1. Movimiento normal (1 origen -> 1 destino vacío)
         if len(removed_sqs) == 1 and len(added_sqs) == 1:
             candidate = chess.Move(removed_sqs[0], added_sqs[0])
 
-        # 2. Captura (1 origen desaparece, destino ya estaba ocupado y vuelve a estarlo)
-        elif len(removed_sqs) == 1 and len(added_sqs) == 0 and self.lifted_origin == removed_sqs[0]:
-            if self.lifted_enemy_target is not None:
+        # 2. Captura (1 origen desaparece y el destino rival vuelve a estar ocupado)
+        elif len(removed_sqs) == 1 and len(added_sqs) == 0:
+            sq = removed_sqs[0]
+            piece = self.board.piece_at(sq)
+            if piece and piece.color == self.board.turn:
+                self.lifted_origin = sq
+            if self.lifted_origin == sq and self.lifted_enemy_target is not None:
                 candidate = chess.Move(self.lifted_origin, self.lifted_enemy_target)
-            else:
-                # Si quitó la rival y posó la suya en el mismo ciclo de muestreo
+            elif self.lifted_origin == sq:
                 captures = [
                     m for m in self.board.legal_moves
                     if m.from_square == self.lifted_origin and self.board.is_capture(m)
