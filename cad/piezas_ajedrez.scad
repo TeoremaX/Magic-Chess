@@ -1,380 +1,427 @@
 // ============================================================
-// MAGIC CHESS - SET REFORZADO (BAJITO Y ANCHO) + PINZA M3 EXISTENTE
+// MAGIC CHESS v6 - SET STAUNTON + PINZA CENTRADA ANTI-COLISIÓN
 // Tablero: 290x290 mm | Casillas: 25 mm | Imanes: 5x2 mm
-// Cuello común: Cilindro Ø 7.8 mm en Z = 22.0..27.0 mm (conos 45° sin escalones)
+// Agarre común: Cuello Ø 5.0 mm (Z = 12.2..15.8 mm)
+// Pinza centrada v6: Horquilla 10.2 mm | Columna 5.2x4.4 mm | Retroceso 6.8 mm
 // ============================================================
 
-pieza = "horquilla_test"; // Opciones: "tanda_piezas_1", "tanda_piezas_2", "set_completo",
-                        //           "horquilla_test", "horquilla",
-                        //           "peon", "torre", "caballo", "alfil", "dama", "rey"
+pieza = "ensamblaje"; // Opciones: "ensamblaje", "set_completo",
+                      //           "horquilla_tumbada", "horquilla",
+                      //           "tanda_piezas_1", "tanda_piezas_2",
+                      //           "peon", "torre", "caballo", "alfil", "dama", "rey"
 $fn = 64;
 
-// Cotas mecánicas comunes (INTACTAS en las 6 piezas y compatibles con la pinza ya impresa)
-iman_diam   = 5.45; // Para imán neodimio 5x2 mm
-iman_prof   = 2.2;
-cuello_diam = 7.8;  // Cilindro liso Ø 7.8 mm (+27% rigidez; 0.7 mm holgura/lado en pinza de 9.2 mm)
-cuello_z0   = 22.0; // Inicio del tramo recto del cuello
-cuello_z1   = 27.0; // Fin del tramo recto (5.0 mm libres para la horquilla de 3.6 mm)
+// --- Parámetros calibrables de la horquilla ---
+ranura_ancho = 5.5;   // 5.5 mm nominal v6 (subir a 6.0 - 6.2 mm si quieres más holgura)
+pua_ancho    = 2.35;  // Púas de 2.35 mm -> ancho total 10.2 mm con ranura 5.5 mm
+grosor_z     = 3.2;   // Entra en los 3.6 mm libres del cuello (Z = 12.2..15.8 mm)
 
-// --- Base común reforzada con alojamiento para imán 5x2 mm ---
-module base_comun(d_base = 19.0) {
+// --- Cotas mecánicas comunes de las piezas (Z cuello idéntica en las 6) ---
+iman_diam     = 5.45; // Alojamiento para imán neodimio 5x2 mm
+iman_prof     = 2.2;
+cuello_diam   = 5.0;  // Cuello cilíndrico Ø 5.0 mm
+cuello_z0     = 12.2; // Inicio del cuello
+cuello_z1     = 15.8; // Fin del cuello (3.6 mm de tramo recto)
+escala_z_cuerpo = 0.65; // Escala vertical v6 para alinear el cuerpo con cuello Z=12.2..15.8
+
+// --- Base común estilizada con alojamiento para imán 5x2 mm (Z = 0..2.8 mm) ---
+module base_comun(d_base = 14.6) {
     difference() {
         union() {
-            cylinder(h = 0.8, d1 = d_base - 0.8, d2 = d_base);
-            translate([0, 0, 0.8])
-                cylinder(h = 2.6, d = d_base);
-            translate([0, 0, 3.4])
-                cylinder(h = 1.2, d1 = d_base, d2 = d_base - 2.4);
+            cylinder(h = 0.6, d1 = d_base - 0.8, d2 = d_base);
+            translate([0, 0, 0.6])
+                cylinder(h = 1.5, d = d_base);
+            translate([0, 0, 2.1])
+                cylinder(h = 0.7, d1 = d_base, d2 = d_base - 2.2);
         }
         translate([0, 0, -0.1])
             cylinder(h = iman_prof + 0.1, d = iman_diam);
     }
 }
 
-// --- Cuello cilíndrico con transiciones cónicas a 45° (sin escalones de rotura) ---
-module cuello_natural() {
-    // Cono inferior de refuerzo (Z = 20.2..22.2 mm)
-    translate([0, 0, cuello_z0 - 1.8])
-        cylinder(h = 2.0, d1 = 11.8, d2 = cuello_diam);
-    // Tramo cilíndrico recto de agarre (Z = 22.0..27.0 mm)
+// --- Tramo de cuello común v6 (Z = 11.2..16.8 mm) ---
+module cuello_v6(d_inf = 8.4, d_sup = 8.4) {
+    // Cono inferior de transición a 45° (sin soportes)
+    translate([0, 0, cuello_z0 - 1.0])
+        cylinder(h = 1.1, d1 = d_inf, d2 = cuello_diam);
+    // Tramo cilíndrico de agarre (Z = 12.2..15.8 mm)
     translate([0, 0, cuello_z0])
         cylinder(h = cuello_z1 - cuello_z0, d = cuello_diam);
-    // Cono superior de retención y reparto de carga (Z = 26.8..28.8 mm)
-    translate([0, 0, cuello_z1 - 0.2])
-        cylinder(h = 2.0, d1 = cuello_diam, d2 = 11.8);
+    // Cono superior de retención y transición hacia la corona
+    translate([0, 0, cuello_z1 - 0.1])
+        cylinder(h = 1.1, d1 = cuello_diam, d2 = d_sup);
 }
 
-// --- 1. PEÓN REFORZADO (~38.3 mm) ---
+// --- 1. PEÓN STAUNTON ESTILIZADO (Altura ~25.0 mm) ---
 module peon() {
-    base_comun(17.5);
-    translate([0, 0, 4.4]) cylinder(h = 16.2, d1 = 15.2, d2 = 11.8);
-    cuello_natural();
-    hull() {
-        translate([0, 0, 28.6]) cylinder(h = 0.4, d = 11.8);
-        translate([0, 0, 32.0]) sphere(d = 12.6);
-    }
+    base_comun(13.6);
+    translate([0, 0, 2.6]) cylinder(h = 8.8, d1 = 11.2, d2 = 7.6);
+    cuello_v6(8.4, 8.6);
+    // Collarín y esfera superior sobre el cuello
+    translate([0, 0, 16.7]) cylinder(h = 0.7, d1 = 8.4, d2 = 9.8);
+    translate([0, 0, 17.4]) cylinder(h = 0.6, d1 = 9.8, d2 = 8.0);
+    translate([0, 0, 21.0]) sphere(d = 9.8);
 }
 
-// --- 2. TORRE REFORZADA (41.5 mm) ---
+// --- 2. TORRE STAUNTON ESTILIZADA (Altura ~25.0 mm) ---
 module torre() {
-    base_comun(19.5);
-    translate([0, 0, 4.4]) cylinder(h = 16.2, d1 = 17.0, d2 = 11.8);
-    cuello_natural();
+    base_comun(14.6);
+    translate([0, 0, 2.6]) cylinder(h = 2.0, d1 = 12.4, d2 = 11.0);
+    translate([0, 0, 4.5]) cylinder(h = 6.9, d1 = 11.0, d2 = 8.8);
+    cuello_v6(8.8, 9.2);
 
-    hull() {
-        translate([0, 0, 28.6]) cylinder(h = 0.4, d = 11.8);
-        translate([0, 0, 31.3]) cylinder(h = 0.5, d = 15.6);
-    }
+    // Moldura y corona almenada encima del cuello (Z = 16.7..25.0 mm)
+    translate([0, 0, 16.7]) cylinder(h = 1.6, d1 = 9.0, d2 = 11.2);
     difference() {
-        translate([0, 0, 31.5]) cylinder(h = 10.0, d = 15.6);
-        translate([0, 0, 37.0]) cylinder(h = 4.8,  d = 10.0);
+        translate([0, 0, 18.3]) cylinder(h = 6.7, d = 11.2);
+        translate([0, 0, 22.8]) cylinder(h = 2.4, d = 7.4);
         for (ang = [0, 90]) {
             rotate([0, 0, ang])
-                translate([-9.0, -2.0, 37.8])
-                cube([18.0, 4.0, 4.0]);
+                translate([-7.0, -1.4, 23.2])
+                cube([14.0, 2.8, 2.0]);
         }
     }
 }
 
-// --- 3. CABALLO STAUNTON ESTILIZADO (50.5 mm, cuello y base intactos) ---
+// --- 3. CABALLO STAUNTON ESCULPIDO (Altura ~27.5 mm) ---
 module caballo() {
-    base_comun(19.0);
+    base_comun(14.6);
+    translate([0, 0, 2.6]) cylinder(h = 2.0, d1 = 12.4, d2 = 10.6);
+    translate([0, 0, 4.5]) cylinder(h = 6.9, d1 = 10.6, d2 = 8.4);
+    cuello_v6(8.4, 8.6);
 
-    // Cuerpo cónico común hasta el cuello (Z = 4.4..20.6 mm)
-    translate([0, 0, 4.4])
-        cylinder(h = 16.2, d1 = 16.2, d2 = 11.8);
-
-    // Cuello cilíndrico común (Z = 20.2..28.8 mm)
-    cuello_natural();
-
-    // Cabeza esculpida por perfil lateral + biselado 3D (Z = 28.4 a 50.5 mm)
-    translate([0, 0, 28.4]) {
-        // Collarín de transición sobre el cono superior
-        hull() {
-            cylinder(h = 0.6, d = 11.8);
-            translate([0, -0.4, 2.2]) scale([0.75, 1.05, 1.0]) cylinder(h = 0.6, d = 10.6);
-        }
-
-        // Silueta lateral del caballo (perfil en plano YZ extruido en X y biselado)
-        intersection() {
-            // 1. Perfil lateral definido (crin curvada, nuca, frente, hocico, bocado, quijada y pecho)
-            translate([0, 0, 2.0])
+    // Cabeza y cuello esculpidos sobre el agarre (Z = 16.6..27.5 mm)
+    translate([0, 0, 16.6])
+    scale([0.85, 0.85, 0.56]) {
+        difference() {
+            intersection() {
                 rotate([90, 0, 90])
-                linear_extrude(height = 12.0, center = true)
-                polygon([
-                    [-4.6,  0.0], // Base nuca
-                    [-6.4,  4.5], // Curva baja crin
-                    [-6.8,  9.5], // Curva media crin
-                    [-5.2, 14.0], // Cresta alta crin
-                    [-2.6, 16.2], // Nuca / base orejas
-                    [ 0.4, 15.8], // Frente
-                    [ 5.4, 12.4], // Puente nasal
-                    [ 9.4,  9.6], // Punta del hocico
-                    [ 9.6,  7.6], // Labio superior
-                    [ 7.4,  6.8], // Hendidura de la boca
-                    [ 8.6,  5.8], // Labio inferior / barbilla
-                    [ 4.2,  5.0], // Quijada marcada
-                    [ 2.6,  7.2], // Garganta interior
-                    [ 4.4,  2.2], // Pecho arqueado
-                    [ 4.2,  0.0]  // Base pecho
-                ]);
-
-            // 2. Envolvente 3D que estrecha el hocico hacia la punta y bisela los flancos
-            hull() {
-                translate([0, -1.0,  2.2]) scale([0.68, 1.0, 1.0]) cylinder(h = 1.0, d = 12.5);
-                translate([0, -2.5, 13.5]) scale([0.62, 1.0, 1.0]) cylinder(h = 5.0, d = 11.5);
-                translate([0,  8.8,  7.5]) scale([0.42, 1.0, 1.0]) sphere(d = 8.5);
+                    linear_extrude(height = 10.0, center = true)
+                    polygon([
+                        [-3.6,  0.0], [-5.2,  3.5], [-5.6,  8.0], [-4.8, 12.8],
+                        [-3.0, 17.2], [-0.8, 19.6], [ 2.2, 18.2], [ 4.8, 15.2],
+                        [ 6.0, 12.8], [ 5.9, 11.2], [ 4.2, 10.5], [ 5.1,  9.5],
+                        [ 2.6,  8.4], [ 1.6, 10.2], [ 3.6,  4.8], [ 3.8,  0.0]
+                    ]);
+                hull() {
+                    translate([0, -0.4,  0.5]) scale([0.82, 1.0, 1.0]) cylinder(h = 1.5, d = 10.6);
+                    translate([0, -1.6, 11.5]) scale([0.66, 1.0, 1.0]) cylinder(h = 4.0, d = 11.4);
+                    translate([0, -1.2, 18.5]) scale([0.62, 1.0, 1.0]) cylinder(h = 2.5, d = 8.4);
+                    translate([0,  5.3, 11.4]) scale([0.44, 1.0, 1.0]) sphere(d = 6.2);
+                }
+            }
+            for (i = [0 : 4]) {
+                tz = 4.0 + i * 3.1;
+                ty = -4.9 + i * 0.35;
+                translate([0, ty, tz])
+                    rotate([-18 + i * 3, 0, 0])
+                    cube([12.0, 1.8, 0.85], center = true);
+            }
+            for (lado = [-1, 1]) {
+                translate([lado * 2.55, 1.8, 15.6])
+                    scale([0.5, 1.2, 0.8]) sphere(d = 1.6, $fn = 24);
+                translate([lado * 1.15, 5.4, 12.2])
+                    sphere(d = 0.9, $fn = 20);
             }
         }
-
-        // Orejas altas, puntiagudas y abiertas en V (suben hasta Z = 50.5 mm)
         for (lado = [-1, 1]) {
-            translate([lado * 2.1, -2.2, 16.8])
-                rotate([10, lado * -14, lado * 8])
-                    hull() {
-                        scale([0.55, 1.15, 1.0]) cylinder(h = 0.8, d = 3.2);
-                        translate([0, 0.3, 5.4]) scale([0.45, 0.85, 1.0]) sphere(d = 1.0);
-                    }
+            translate([lado * 2.25, 1.8, 15.6]) sphere(d = 1.0, $fn = 20);
+            translate([lado * 1.85, -1.6, 18.6])
+                rotate([8, lado * -10, lado * 6])
+                hull() {
+                    scale([0.55, 1.1, 1.0]) cylinder(h = 0.6, d = 2.4);
+                    translate([0, 0.2, 4.0]) scale([0.45, 0.8, 1.0]) sphere(d = 0.8);
+                }
         }
     }
 }
 
-// --- 4. ALFIL REFORZADO (~44.9 mm) ---
+// --- 4. ALFIL STAUNTON ESTILIZADO (Altura ~26.5 mm) ---
 module alfil() {
-    base_comun(19.2);
-    translate([0, 0, 4.4]) cylinder(h = 16.2, d1 = 16.6, d2 = 11.8);
-    cuello_natural();
+    base_comun(14.6);
+    translate([0, 0, 2.6]) cylinder(h = 8.8, d1 = 12.0, d2 = 8.2);
+    cuello_v6(8.4, 8.6);
+    translate([0, 0, 16.7]) cylinder(h = 0.7, d1 = 8.4, d2 = 10.0);
+    translate([0, 0, 17.4]) cylinder(h = 0.7, d1 = 10.0, d2 = 8.2);
 
     difference() {
         union() {
             hull() {
-                translate([0, 0, 28.6]) cylinder(h = 0.4, d = 11.8);
-                translate([0, 0, 33.8]) sphere(d = 14.4);
+                translate([0, 0, 18.0]) cylinder(h = 0.4, d = 8.4);
+                translate([0, 0, 21.8]) sphere(d = 10.8);
             }
             hull() {
-                translate([0, 0, 33.8]) sphere(d = 14.4);
-                translate([0, 0, 41.2]) sphere(d = 5.2);
+                translate([0, 0, 21.8]) sphere(d = 10.8);
+                translate([0, 0, 25.4]) sphere(d = 3.2);
             }
-            translate([0, 0, 43.0]) sphere(d = 3.8);
         }
-        translate([3.6, 0, 36.5])
-            rotate([0, -30, 0])
-            cube([7.0, 17.0, 1.5], center = true);
+        translate([2.8, 0, 22.8])
+            rotate([0, -32, 0])
+            cube([5.4, 14.0, 1.1], center = true);
     }
 }
 
-// --- 5. DAMA REFORZADA (~49.2 mm) ---
+// --- 5. DAMA STAUNTON ESTILIZADA (Altura ~27.8 mm) ---
 module dama() {
-    base_comun(20.2);
-    translate([0, 0, 4.4]) cylinder(h = 16.2, d1 = 17.6, d2 = 11.8);
-    cuello_natural();
+    base_comun(15.0);
+    translate([0, 0, 2.6]) cylinder(h = 8.8, d1 = 12.6, d2 = 8.4);
+    cuello_v6(8.6, 8.8);
+    translate([0, 0, 16.7]) cylinder(h = 0.8, d1 = 8.6, d2 = 10.6);
+    translate([0, 0, 17.5]) cylinder(h = 0.7, d1 = 10.6, d2 = 8.8);
 
-    hull() {
-        translate([0, 0, 28.6]) cylinder(h = 0.4, d = 11.8);
-        translate([0, 0, 31.2]) cylinder(h = 0.6, d = 15.6);
-    }
     difference() {
-        translate([0, 0, 31.6]) cylinder(h = 9.8, d1 = 15.0, d2 = 16.8);
-        translate([0, 0, 37.5]) cylinder(h = 4.2, d = 11.2);
+        translate([0, 0, 18.2]) cylinder(h = 6.2, d1 = 9.0, d2 = 11.6);
+        translate([0, 0, 22.4]) cylinder(h = 2.2, d = 8.2);
         for (ang = [0 : 45 : 135]) {
             rotate([0, 0, ang])
-                translate([-9.5, -1.5, 38.0])
-                cube([19.0, 3.0, 4.0]);
+                translate([-7.5, -1.0, 22.8])
+                cube([15.0, 2.0, 2.0]);
         }
     }
-    translate([0, 0, 40.4]) sphere(d = 10.8);
-    translate([0, 0, 45.4]) cylinder(h = 1.5, d1 = 4.8, d2 = 2.8);
-    translate([0, 0, 47.3]) sphere(d = 3.8);
+    translate([0, 0, 22.2]) cylinder(h = 3.2, d1 = 7.8, d2 = 6.4);
+    translate([0, 0, 26.2]) sphere(d = 3.4);
 }
 
-// --- 6. REY REFORZADO (~53.8 mm) ---
+// --- 6. REY STAUNTON ESTILIZADO (Altura ~29.5 mm) ---
 module rey() {
-    base_comun(21.0);
-    translate([0, 0, 4.4]) cylinder(h = 16.2, d1 = 18.4, d2 = 11.8);
-    cuello_natural();
+    base_comun(15.4);
+    translate([0, 0, 2.6]) cylinder(h = 8.8, d1 = 13.0, d2 = 8.8);
+    cuello_v6(8.8, 9.0);
+    translate([0, 0, 16.7]) cylinder(h = 0.9, d1 = 8.8, d2 = 11.2);
+    translate([0, 0, 17.6]) cylinder(h = 0.8, d1 = 11.2, d2 = 9.0);
+    translate([0, 0, 18.4]) cylinder(h = 6.2, d1 = 9.2, d2 = 11.8);
+    translate([0, 0, 24.4]) cylinder(h = 1.0, d1 = 11.6, d2 = 7.0);
 
-    hull() {
-        translate([0, 0, 28.6]) cylinder(h = 0.4, d = 11.8);
-        translate([0, 0, 31.4]) cylinder(h = 0.6, d = 16.4);
-    }
-    translate([0, 0, 31.8]) cylinder(h = 9.0, d1 = 15.8, d2 = 17.4);
-    translate([0, 0, 40.8]) cylinder(h = 2.0, d1 = 17.2, d2 = 12.6);
-    translate([0, 0, 43.0]) sphere(d = 11.0);
-    // Cruz gruesa (3.6 mm) empotrada 2.8 mm dentro de la esfera superior
-    translate([-1.8, -1.8, 45.5]) cube([3.6, 3.6, 8.3]);
-    translate([-4.5, -1.8, 49.0]) cube([9.0, 3.6, 2.8]);
+    // Cruz real superior
+    translate([-1.2, -1.2, 25.0]) cube([2.4, 2.4, 4.5]);
+    translate([-3.2, -1.2, 27.0]) cube([6.4, 2.4, 1.9]);
 }
 
-// --- Pinza definitiva M3 EN C INVERTIDA (base 100% plana sobre cama PEI, 28 mm de ancho continuo) ---
+// --- PINZA CENTRADA v6 (Horquilla 10.2 mm | Columna 5.2x4.4 mm | Placa M3 28x2.5 mm) ---
 module horquilla_estatica() {
-    ranura_ancho = 9.2;   // Holgura 0.7 mm/lado sobre cuello Ø 7.8 mm
-    ranura_fondo = 10.5;
-    pua_ancho    = 5.2;   // Púas anchas y rígidas (total 19.6 mm < 25 mm casilla)
-    grosor_z     = 4.4;   // Entra holgado en los 5.0 mm rectos del cuello
-    ancho_total  = ranura_ancho + 2 * pua_ancho;
+    ancho_total    = ranura_ancho + 2 * pua_ancho;
 
-    col_x        = 12.5;
-    col_y        = 20.0;
-    col_ancho    = 28.0;  // Mismo ancho que la placa: toda la cara lateral apoya plana en la cama
-    col_fondo    = 14.0;
+    // Columna centrada justo detrás del cuello (Y = 6.9 mm -> 0 colisiones en retroceso 6.8 mm)
+    col_x          = 0.0;
+    col_y          = 6.9;
+    col_ancho_bajo = 5.2;  // 5.2 mm en zona de piezas
+    col_fondo_bajo = 4.4;  // 4.4 mm de fondo
+    col_ancho_alto = 12.0; // Refuerzo de 12x12 mm por encima de las piezas
+    col_fondo_alto = 12.0;
+    z_fin_piezas   = 20.0; // 20 mm sobre la horquilla (= Z 32.4 mm sobre tablero, encima del Rey)
 
-    // Trazado exacto:
-    // - Horquilla en Z = 0
-    // - Tornillos M3 a 160.0 mm por encima de la horquilla
-    // - Sale 40 mm hacia atrás (+Y) por debajo de las cabezas Allen
-    // - Sube 45 mm en vertical (+Z) hasta Z = 205.0 mm
-    // - Avanza hacia delante (-Y) 40 + 50 = 90 mm
-    // - Baja 205.0 mm hasta la horquilla (= 160.0 mm exactos bajo los tornillos)
-    caida_bajo_tornillos = 160.0;
-    retroceso_trasero    = 40.0;
-    subida_puente        = 45.0;
-    avance_delantero     = 50.0;
-    altura_techo         = caida_bajo_tornillos + subida_puente; // 205.0 mm
+    caida_bajo_tornillos = 120.0;
+    retroceso_trasero    = 36.0;
+    subida_puente        = 35.0;
+    avance_delantero     = 54.0;
+    altura_techo         = caida_bajo_tornillos + subida_puente; // 155.0 mm
 
-    placa_ancho          = 28.0;  // A ras con col_ancho (cero escalón, cero soportes bajo el brazo)
-    placa_grosor         = 5.5;
-    placa_alto           = 23.0;
+    placa_ancho          = 28.0;
+    placa_grosor         = 2.5;  // 2.5 mm
+    base_inferior_alto   = 2.5;  // 2.5 mm
+    borde_bajo_tornillo  = 3.8;  // 3.8 mm desde la base hasta el eje de los M3
+    slot_diam            = 3.6;
+    placa_alto           = 14.5;
 
-    y_col_delantera = col_y;                                      // 20.0 mm
-    y_placa_trasera = y_col_delantera + avance_delantero;         // 70.0 mm
-    y_placa_frente  = y_placa_trasera - placa_grosor;             // 64.5 mm
-    y_subida_atras  = y_placa_trasera + retroceso_trasero;        // 110.0 mm
-
-    z_base_placa = caida_bajo_tornillos - placa_alto/2; // 148.5 mm
+    z_base_placa    = caida_bajo_tornillos - (borde_bajo_tornillo + slot_diam / 2.0);
+    y_col_delantera = col_y;
+    y_placa_trasera = y_col_delantera + avance_delantero;
+    y_placa_frente  = y_placa_trasera - placa_grosor;
+    y_subida_atras  = y_placa_trasera + retroceso_trasero;
 
     difference() {
         union() {
-            // 1. Cabezal de horquilla reforzado (Z = 0)
-            translate([-ancho_total/2, 0, 0])
-                cube([ancho_total, 15.0, grosor_z]);
+            // 1. Cabezal horquilla (10.2 mm nominal)
+            translate([-ancho_total/2, -2.5, 0])
+                cube([ancho_total, 7.6, grosor_z]);
 
+            // Chaflán superior suave en púas
             for (sx = [-ranura_ancho/2 - pua_ancho/2, ranura_ancho/2 + pua_ancho/2]) {
-                translate([sx, 1.8, grosor_z])
-                    scale([1, 1, 0.45])
+                translate([sx, -1.2, grosor_z])
+                    scale([1, 1, 0.35])
                     rotate([0, 90, 0])
-                    cylinder(h = pua_ancho, d = 2.2, center = true, $fn = 24);
+                    cylinder(h = pua_ancho, d = 1.4, center = true, $fn = 24);
             }
 
-            // 2. Transición robusta horquilla -> columna delantera
+            // 2. Transición horquilla -> columna centrada 5.2 x 4.4 mm
             hull() {
-                translate([-ancho_total/2, 11.5, 0])
-                    cube([ancho_total, 3.5, grosor_z]);
-                translate([col_x - col_ancho/2, y_col_delantera - col_fondo/2, 0])
-                    cube([col_ancho, col_fondo, grosor_z + 2.0]);
+                translate([-ancho_total/2, 3.6, 0])
+                    cube([ancho_total, 1.5, grosor_z]);
+                translate([col_x - col_ancho_bajo/2, y_col_delantera - col_fondo_bajo/2, 0])
+                    cube([col_ancho_bajo, col_fondo_bajo, grosor_z + 2.5]);
             }
 
-            // 3. Columna vertical delantera
-            translate([col_x - col_ancho/2, y_col_delantera - col_fondo/2, 0])
-                cube([col_ancho, col_fondo, altura_techo]);
+            // 3a. Tramo inferior estilizado entre piezas (5.2 x 4.4 mm)
+            translate([col_x - col_ancho_bajo/2, y_col_delantera - col_fondo_bajo/2, 0])
+                cube([col_ancho_bajo, col_fondo_bajo, z_fin_piezas]);
 
-            // 4. Tramo horizontal superior (90 mm)
-            translate([col_x - col_ancho/2, y_col_delantera - col_fondo/2, altura_techo - 12.0])
-                cube([col_ancho, avance_delantero + retroceso_trasero + col_fondo, 12.0]);
+            // 3b. Transición cónica por encima de las piezas
+            hull() {
+                translate([col_x - col_ancho_bajo/2, y_col_delantera - col_fondo_bajo/2, z_fin_piezas - 0.1])
+                    cube([col_ancho_bajo, col_fondo_bajo, 0.1]);
+                translate([col_x - col_ancho_alto/2, y_col_delantera - col_fondo_alto/2, z_fin_piezas + 8.0])
+                    cube([col_ancho_alto, col_fondo_alto, 0.1]);
+            }
 
-            // Cartela delantera (22 x 22 mm)
-            for (sx = [col_x - col_ancho/2, col_x + col_ancho/2 - 4.0]) {
-                translate([sx, y_col_delantera + col_fondo/2, altura_techo - 12.0])
+            // 3c. Tramo superior reforzado (12.0 x 12.0 mm)
+            translate([col_x - col_ancho_alto/2, y_col_delantera - col_fondo_alto/2, z_fin_piezas + 8.0])
+                cube([col_ancho_alto, col_fondo_alto, altura_techo - (z_fin_piezas + 8.0)]);
+
+            // 4. Puente superior progresivo (12.0 mm -> 28.0 mm)
+            hull() {
+                translate([col_x - col_ancho_alto/2, y_col_delantera - col_fondo_alto/2, altura_techo - 10.0])
+                    cube([col_ancho_alto, col_fondo_alto, 10.0]);
+                translate([col_x - placa_ancho/2, y_subida_atras - col_fondo_alto/2, altura_techo - 10.0])
+                    cube([placa_ancho, col_fondo_alto, 10.0]);
+            }
+
+            // Cartelas delanteras
+            for (sx = [col_x - col_ancho_alto/2, col_x + col_ancho_alto/2 - 3.0]) {
+                translate([sx, y_col_delantera + col_fondo_alto/2, altura_techo - 10.0])
                     rotate([90, 0, 90])
-                    linear_extrude(height = 4.0)
-                    polygon([[0, 0], [22.0, 0], [0, -22.0]]);
+                    linear_extrude(height = 3.0)
+                    polygon([[0, 0], [18.0, 0], [0, -18.0]]);
             }
 
-            // 5. Tramo vertical trasero (sube 45 mm por detrás)
-            translate([col_x - col_ancho/2, y_subida_atras - col_fondo/2, z_base_placa])
-                cube([col_ancho, col_fondo, altura_techo - z_base_placa]);
+            // 5. Tramo vertical trasero (28 mm)
+            translate([col_x - placa_ancho/2, y_subida_atras - col_fondo_alto/2, z_base_placa])
+                cube([placa_ancho, col_fondo_alto, altura_techo - z_base_placa]);
 
-            // Cartela superior trasera (18 x 18 mm)
-            for (sx = [col_x - col_ancho/2, col_x + col_ancho/2 - 4.0]) {
-                translate([sx, y_subida_atras - col_fondo/2, altura_techo - 12.0])
+            // Cartelas superiores traseras
+            for (sx = [col_x - placa_ancho/2, col_x + placa_ancho/2 - 3.5]) {
+                translate([sx, y_subida_atras - col_fondo_alto/2, altura_techo - 10.0])
                     rotate([90, 0, 90])
-                    linear_extrude(height = 4.0)
-                    polygon([[0, 0], [-18.0, 0], [0, -18.0]]);
+                    linear_extrude(height = 3.5)
+                    polygon([[0, 0], [-16.0, 0], [0, -16.0]]);
             }
 
-            // 6. Tramo horizontal inferior (8 mm de alto en la base de la placa, debajo de las cabezas Allen)
-            translate([col_x - col_ancho/2, y_placa_frente, z_base_placa])
-                cube([col_ancho, retroceso_trasero + placa_grosor + col_fondo/2, 8.0]);
+            // 6. Base horizontal inferior (2.5 mm)
+            translate([col_x - placa_ancho/2, y_placa_frente, z_base_placa])
+                cube([placa_ancho, retroceso_trasero + placa_grosor + col_fondo_alto/2, base_inferior_alto]);
 
-            // Cartela inferior trasera (18 x 18 mm)
-            for (sx = [col_x - col_ancho/2, col_x + col_ancho/2 - 4.0]) {
-                translate([sx, y_subida_atras - col_fondo/2, z_base_placa + 8.0])
+            // Cartelas inferiores traseras
+            for (sx = [col_x - placa_ancho/2, col_x + placa_ancho/2 - 3.5]) {
+                translate([sx, y_subida_atras - col_fondo_alto/2, z_base_placa + base_inferior_alto])
                     rotate([90, 0, 90])
-                    linear_extrude(height = 4.0)
-                    polygon([[0, 0], [-18.0, 0], [0, 18.0]]);
+                    linear_extrude(height = 3.5)
+                    polygon([[0, 0], [-14.0, 0], [0, 14.0]]);
             }
 
-            // 7. Placa de tornillos M3 (28 x 5.5 x 23 mm) a ras con el brazo
+            // 7. Placa de tornillos M3 (28 x 2.5 x 14.5 mm)
             translate([col_x - placa_ancho/2, y_placa_frente, z_base_placa])
                 cube([placa_ancho, placa_grosor, placa_alto]);
         }
 
-        // Ranura principal de agarre de cuello
-        translate([-ranura_ancho/2, -0.1, -0.1])
-            cube([ranura_ancho, ranura_fondo + 0.1, grosor_z + 1.5]);
+        // Ranura principal centrada en el cuello (Z = 12.2..15.8 mm)
+        translate([-ranura_ancho/2, -2.6, -0.1])
+            cube([ranura_ancho, 5.2, grosor_z + 1.5]);
 
-        // Embudo de entrada cónico a 45°
-        translate([0, 0, -0.1])
+        // Embudo de entrada a 45° para autocentrado
+        translate([0, -2.5, -0.1])
             linear_extrude(height = grosor_z + 1.5)
             polygon([
-                [-ranura_ancho/2 - 1.8, -0.1],
-                [ ranura_ancho/2 + 1.8, -0.1],
-                [ ranura_ancho/2,        2.4],
-                [-ranura_ancho/2,        2.4]
+                [-ranura_ancho/2 - 1.2, -0.1],
+                [ ranura_ancho/2 + 1.2, -0.1],
+                [ ranura_ancho/2,        1.6],
+                [-ranura_ancho/2,        1.6]
             ]);
 
-        // Correderas M3 compactas (6.8 mm ancho x 3.6 mm alto, centros a ±7.0 mm)
+        // Correderas M3 calibradas a 3.8 mm desde la base
         for (sx = [col_x - 7.0, col_x + 7.0]) {
             hull() {
                 translate([sx - 1.6, y_placa_frente - 1.0, caida_bajo_tornillos])
-                    rotate([-90, 0, 0]) cylinder(h = placa_grosor + 2.0, d = 3.6);
+                    rotate([-90, 0, 0]) cylinder(h = placa_grosor + 2.0, d = slot_diam);
                 translate([sx + 1.6, y_placa_frente - 1.0, caida_bajo_tornillos])
-                    rotate([-90, 0, 0]) cylinder(h = placa_grosor + 2.0, d = 3.6);
+                    rotate([-90, 0, 0]) cylinder(h = placa_grosor + 2.0, d = slot_diam);
             }
         }
     }
 }
 
-module horquilla_test() {
-    // Tumbada de lado completamente apoyada en Z = 0
-    translate([-100.0, -55.0, 26.5]) rotate([0, 90, 0]) horquilla_estatica();
+// --- Pinza tumbada plana sobre su cara trasera/lateral para impresión 3D ---
+module horquilla_tumbada() {
+    translate([0, 0, 14.0])
+        rotate([-90, 0, 0])
+        horquilla_estatica();
 }
 
 // ============================================================
 // TANDAS PARA IMPRIMIR POR COLOR (20 piezas por ejército)
 // ============================================================
 
-// Tanda 1 (14 piezas SIN soportes: 8 peones + 3 torres + 2 alfiles + 1 rey)
 module tanda_piezas_1() {
     for (ix = [-1.5, -0.5, 0.5, 1.5]) {
-        translate([ix * 39, -58.5, 0]) peon();
-        translate([ix * 39, -19.5, 0]) peon();
+        translate([ix * 28, -42.0, 0]) peon();
+        translate([ix * 28, -14.0, 0]) peon();
     }
-    translate([-1.5 * 39,  19.5, 0]) torre();
-    translate([-0.5 * 39,  19.5, 0]) torre();
-    translate([ 0.5 * 39,  19.5, 0]) torre();
-    translate([ 1.5 * 39,  19.5, 0]) alfil();
+    translate([-1.5 * 28,  14.0, 0]) torre();
+    translate([-0.5 * 28,  14.0, 0]) torre();
+    translate([ 0.5 * 28,  14.0, 0]) torre();
+    translate([ 1.5 * 28,  14.0, 0]) alfil();
 
-    translate([-0.5 * 39,  58.5, 0]) alfil();
-    translate([ 0.5 * 39,  58.5, 0]) rey();
+    translate([-0.5 * 28,  42.0, 0]) alfil();
+    translate([ 0.5 * 28,  42.0, 0]) rey();
 }
 
-// Tanda 2 (6 piezas CON soportes árbol: 3 reinas + 3 caballos)
 module tanda_piezas_2() {
-    for (ix = [-1, 0, 1]) translate([ix * 42, -23, 0]) dama();
-    for (ix = [-1, 0, 1]) translate([ix * 42,  23, 0]) caballo();
+    for (ix = [-1, 0, 1]) translate([ix * 30, -16, 0]) dama();
+    for (ix = [-1, 0, 1]) translate([ix * 30,  16, 0]) caballo();
 }
 
-// --- Selector de vista ---
-if      (pieza == "tanda_piezas_1") tanda_piezas_1();
-else if (pieza == "tanda_piezas_2") tanda_piezas_2();
-else if (pieza == "horquilla_test") horquilla_test();
-else if (pieza == "horquilla")      horquilla_estatica();
-else if (pieza == "peon")           peon();
-else if (pieza == "torre")          torre();
-else if (pieza == "caballo")        caballo();
-else if (pieza == "alfil")          alfil();
-else if (pieza == "dama")           dama();
-else if (pieza == "rey")            rey();
+// --- Vista de ensamblaje visual en casillas de 25 mm (para renders de memoria) ---
+module ensamblaje_visual() {
+    // Rejilla de 3x3 casillas de 25 mm de referencia
+    for (ix = [-1 : 1], iy = [-1 : 1]) {
+        color((ix + iy) % 2 == 0 ? [0.92, 0.90, 0.85] : [0.22, 0.28, 0.34])
+            translate([ix * 25 - 12.5, iy * 25 - 12.5, -2.0])
+            cube([25.0, 25.0, 2.0]);
+    }
+    // Pieza objetivo en casilla central + pinza acoplada en Z = 12.4 mm
+    color([0.96, 0.95, 0.92]) torre();
+    color([0.15, 0.55, 0.85]) translate([0, 0, 12.4]) horquilla_estatica();
+
+    // Piezas adyacentes (Rey detrás a -25 mm y Dama lateral a +25 mm) para verificar 0 colisiones
+    color([0.20, 0.22, 0.25]) translate([0, -25.0, 0]) rey();
+    color([0.20, 0.22, 0.25]) translate([25.0, 0, 0]) dama();
+}
+
+// --- TANDA ÚNICA: EJÉRCITO COMPLETO EN UNA SOLA CAMA (20 piezas: 140x112 mm) ---
+module tanda_ejercito_completo() {
+    // Fila 1 y 2: 8 peones
+    for (ix = [-2, -1, 0, 1, 2]) {
+        if (ix < 2) {
+            translate([ix * 28 + 14, -42.0, 0]) peon();
+            translate([ix * 28 + 14, -14.0, 0]) peon();
+        }
+    }
+    // Fila 3: 3 torres + 2 alfiles
+    translate([-56.0, 14.0, 0]) torre();
+    translate([-28.0, 14.0, 0]) torre();
+    translate([  0.0, 14.0, 0]) torre();
+    translate([ 28.0, 14.0, 0]) alfil();
+    translate([ 56.0, 14.0, 0]) alfil();
+
+    // Fila 4: 3 caballos + 2 damas + 1 rey + 1 alfil extra (7 piezas)
+    translate([-72.0, 42.0, 0]) caballo();
+    translate([-48.0, 42.0, 0]) caballo();
+    translate([-24.0, 42.0, 0]) caballo();
+    translate([  0.0, 42.0, 0]) dama();
+    translate([ 24.0, 42.0, 0]) dama();
+    translate([ 48.0, 42.0, 0]) rey();
+    translate([ 72.0, 42.0, 0]) alfil();
+}
+
+if      (pieza == "ensamblaje")        ensamblaje_visual();
+else if (pieza == "tanda_piezas_1")    tanda_piezas_1();
+else if (pieza == "tanda_piezas_2")    tanda_piezas_2();
+else if (pieza == "horquilla_tumbada") horquilla_tumbada();
+else if (pieza == "horquilla")         horquilla_estatica();
+else if (pieza == "peon")              peon();
+else if (pieza == "torre")             torre();
+else if (pieza == "caballo")           caballo();
+else if (pieza == "alfil")             alfil();
+else if (pieza == "dama")              dama();
+else if (pieza == "rey")               rey();
 else {
     translate([-62.5, 0, 0]) peon();
     translate([-37.5, 0, 0]) torre();
@@ -382,5 +429,5 @@ else {
     translate([ 12.5, 0, 0]) alfil();
     translate([ 37.5, 0, 0]) dama();
     translate([ 62.5, 0, 0]) rey();
-    translate([  0.0, -34, 0]) horquilla_estatica();
+    translate([  0.0, -35, 0]) horquilla_estatica();
 }
