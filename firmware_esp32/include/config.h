@@ -12,7 +12,10 @@
 #define MAGIC_MQTT_PASSWORD ""
 #endif
 
-static constexpr char BOARD_ID[] = "board_01";
+#ifndef MAGIC_BOARD_ID
+#define MAGIC_BOARD_ID "board_01"
+#endif
+static constexpr char BOARD_ID[] = MAGIC_BOARD_ID;
 #ifndef MAGIC_ENABLE_HALL
 #define MAGIC_ENABLE_HALL 0
 #endif
@@ -21,9 +24,19 @@ static constexpr char BOARD_ID[] = "board_01";
 #endif
 
 // GPIO values MUST be selected for the EXACT ESP32 variant and wiring.
+#ifdef MAGIC_BOARD_XIAO_C6
+// Pines seguros sin funciones de boot-strapping en Seeed XIAO ESP32-C6 (D0=GPIO0, D1=GPIO1, D2=GPIO2)
+static constexpr int PIN_165_LOAD = D0;
+static constexpr int PIN_165_CLOCK = D1;
+static constexpr int PIN_165_DATA = D2;
+static constexpr int PIN_CONFIRM_BUTTON = -1;  // Confirmación desde pantalla circular nRF52840
+#else
 static constexpr int PIN_165_LOAD = -1;
 static constexpr int PIN_165_CLOCK = -1;
 static constexpr int PIN_165_DATA = -1;
+static constexpr int PIN_CONFIRM_BUTTON = -1;  // optional; -1 = UI confirmation
+#endif
+
 static constexpr int PIN_X_STEP = -1;
 static constexpr int PIN_X_DIR = -1;
 static constexpr int PIN_X_ENABLE = -1;
@@ -33,7 +46,6 @@ static constexpr int PIN_Y_ENABLE = -1;
 static constexpr int PIN_LIMIT_X = -1;
 static constexpr int PIN_LIMIT_Y = -1;
 static constexpr int PIN_SERVO = -1;
-static constexpr int PIN_CONFIRM_BUTTON = -1;  // optional; -1 = UI confirmation
 
 // For 8 SN74HC165N in serial, first shifted bit is logical a1 by DEFAULT.
 // Verify with an individual magnet, then rewrite this permutation for wiring.

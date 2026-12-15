@@ -33,6 +33,8 @@ class Settings:
     storage_file: str = os.getenv("MAGIC_STORAGE_FILE", "magic_chess_state.json")
 
     # --- Hardware: Artillery Sidewinder X2 (tablero 290x290 mm, casillas 25 mm) ---
+    hmi_serial_port: str = os.getenv("MAGIC_HMI_SERIAL_PORT", "")
+    hmi_serial_baud: int = int(os.getenv("MAGIC_HMI_SERIAL_BAUD", "115200"))
     printer_enabled: bool = env_bool("MAGIC_PRINTER_ENABLED", True)
     printer_port: str = os.getenv("MAGIC_PRINTER_PORT", "/tmp/printer")
     printer_baud: int = int(os.getenv("MAGIC_PRINTER_BAUD", "115200"))
