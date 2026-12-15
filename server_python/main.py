@@ -10,9 +10,11 @@ import os
 import time
 from threading import Timer
 import uvicorn
+from server_python.azure_adapter import AzureRemoteAdapter
 from server_python.config import Settings
 from server_python.session_manager import GameSession, SessionError
 from server_python.mqtt_client import MQTTTransport
+from server_python.printer_driver import PrinterMotorWorker
 from server_python.remote_board_adapter import RemoteBoardAdapter
 from server_python.lichess_adapter import LichessAdapter
 from server_python.engine_client import EngineClient
@@ -29,14 +31,34 @@ def main():
         raise RuntimeError("Set a strong random MAGIC_ADMIN_TOKEN before starting the HTTP control service")
     base = f"magic/{settings.board_id}"
     pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="magic-outbound")
-    outbound = {"remote": None, "lichess": None, "engine": None}
+    outbound = {"remote": None, "lichess": None, "engine": None, "azure": None}
     local_transport = None
+    pending_promo_candidates: list[str] = []
+
+    printer_worker = None
 
     def send_motor(message: dict):
         local_transport.publish(f"{base}/motor/command", message, qos=1)
+        if printer_worker is not None:
+            printer_worker.handle_command(message)
 
     def on_human_move(uci: str, event: dict):
-        if session.mode == "remote" and outbound["remote"]:
+        if (session.mode == "remote" and outbound.get("azure")
+                and outbound["azure"].match_id):
+            def send_azure_move():
+                try:
+                    outbound["azure"].send_move(uci, session.board.fen())
+                    local_transport.publish(
+                        f"{base}/ui/command",
+                        {"event": "move_update", "uci": uci,
+                         "turn": "white" if session.board.turn else "black"},
+                        qos=1)
+                except Exception:
+                    LOG.exception("Azure move publication failed")
+                    with session.lock:
+                        session.error = "Azure move publish failed; reconcile both boards"
+            pool.submit(send_azure_move)
+        elif session.mode == "remote" and outbound["remote"]:
             def send_remote():
                 try:
                     outbound["remote"].send(event)
@@ -61,6 +83,24 @@ def main():
 
     session = GameSession(settings, motor_publish=send_motor, on_human_move=on_human_move)
 
+    #Inicializamos el driver de Marlin
+    def publish_motor_status(status_msg: dict):
+        local_transport.publish(f"{base}/motor/status", status_msg, qos=1)
+
+    if settings.printer_enabled:
+        printer_worker = PrinterMotorWorker(settings, publish_motor_status)
+
+    def confirm_human():
+        result = session.confirm_human()
+        LOG.info("Physical confirmation: %s", result)
+        candidates = result.get("candidates", [])
+        if (result.get("status") == "ambiguous" and candidates
+                and all(len(candidate) == 5 for candidate in candidates)):
+            pending_promo_candidates[:] = candidates
+            local_transport.publish(
+                f"{base}/ui/command", {"event": "promotion_required"}, qos=1)
+        return result
+
     def local_handler(topic: str, msg: dict):
         try:
             if topic == f"{base}/sensors":
@@ -68,8 +108,46 @@ def main():
             elif topic == f"{base}/motor/status":
                 session.receive_motor_status(msg)
             elif topic == f"{base}/button" and msg.get("event_type") == "confirm":
-                result = session.confirm_human()
-                LOG.info("Physical confirmation: %s", result)
+                confirm_human()
+            elif topic == f"{base}/ui/event":
+                event = msg.get("event")
+                if event == "find_match":
+                    with session.lock:
+                        if not session.history:
+                            session.mode = "remote"
+                    if outbound["azure"] is None:
+                        raise SessionError("Azure remote matchmaking is disabled")
+                    outbound["azure"].find_match()
+                elif event == "start_game":
+                    mode = {0: "remote", 1: "engine", 2: "local", 3: "demo"}.get(msg.get("mode"))
+                    if mode is None:
+                        raise SessionError("Unsupported game mode")
+                    with session.lock:
+                        session.mode = mode
+                    if msg.get("mode") in (1, 2):
+                        session.set_board_color("white" if msg.get("sub", 0) == 0 else "black")
+                    if msg.get("mode") == 0:
+                        if outbound["azure"] is None:
+                            raise SessionError("Azure remote matchmaking is disabled")
+                        outbound["azure"].find_match()
+                elif event in ("confirm", "clock_tap"):
+                    confirm_human()
+                elif event == "promotion_selected":
+                    piece = msg.get("piece", "q")
+                    if (session.pending
+                            and session.pending["state"] == "awaiting_promotion_confirmation"):
+                        session.confirm_promotion_swap()
+                    elif pending_promo_candidates:
+                        chosen = next(
+                            (candidate for candidate in pending_promo_candidates
+                             if candidate.endswith(piece)),
+                            None)
+                        if chosen is None:
+                            raise SessionError("Selected promotion piece has no matching move")
+                        pending_promo_candidates.clear()
+                        LOG.info("Promotion confirmation: %s", session.confirm_human(uci=chosen))
+                elif event == "command" and msg.get("cmd") == "home_reset":
+                    session.start_homing()
             elif topic == f"{base}/engine/response" and outbound["engine"]:
                 outbound["engine"].receive(msg)
         except (SessionError, ValueError) as exc:
@@ -81,7 +159,8 @@ def main():
         username=settings.mqtt_username, password=settings.mqtt_password,
         tls=settings.mqtt_tls,
         subscriptions=[(f"{base}/sensors", 1), (f"{base}/motor/status", 1),
-                       (f"{base}/button", 1), (f"{base}/engine/response", 1)],
+                       (f"{base}/button", 1), (f"{base}/engine/response", 1),
+                       (f"{base}/ui/event", 1)],
         handler=local_handler)
 
     def on_engine_response(msg: dict):
@@ -97,7 +176,7 @@ def main():
     def play_engine():
         if session.mode != "engine":
             raise SessionError("Current mode is not engine")
-        if settings.board_color == ("white" if session.board.turn else "black"):
+        if session.board_color == ("white" if session.board.turn else "black"):
             raise SessionError("It is the human's turn")
         if session.pending:
             raise SessionError("Physical move already active")
@@ -133,14 +212,41 @@ def main():
         # Raise on failure so the adapter does not advance its received sequence.
         LOG.info("Remote move: %s", session.accept_remote_event(event))
 
+    def on_azure_match_start(match_id: str, your_color: str, time_sec: int):
+        session.set_board_color(your_color)
+        local_transport.publish(
+            f"{base}/ui/command",
+            {"event": "match_assigned", "match_id": match_id,
+             "your_color": your_color, "time_sec": time_sec},
+            qos=1)
+
+    def on_azure_opponent_move(uci_move: str):
+        try:
+            session.accept_external(uci_move, "azure_remote")
+        except (SessionError, ValueError) as exc:
+            LOG.warning("Azure opponent move rejected: %s", exc)
+            return
+        local_transport.publish(
+            f"{base}/ui/command",
+            {"event": "move_update", "uci": uci_move,
+             "turn": "white" if session.board.turn else "black"},
+            qos=1)
+
+    azure_enabled = os.getenv("MAGIC_AZURE_ENABLED", "1") == "1"
+    if azure_enabled:
+        outbound["azure"] = AzureRemoteAdapter(
+            settings.board_id, on_azure_match_start, on_azure_opponent_move)
+
     remote_transport = None
-    if session.mode == "remote":
+    if session.mode == "remote" and outbound["azure"] is None:
         if not settings.remote_host:
             raise RuntimeError("Remote mode requires MAGIC_REMOTE_HOST (shared broker)")
         def remote_send(topic, data, qos, retain):
             remote_transport.publish(topic, data, qos=qos, retain=retain)
         remote = RemoteBoardAdapter(settings.board_id, settings.game_id, remote_send, remote_inbound,
-                                    peer_id=settings.remote_peer_id, state_file=settings.remote_state_file)
+                                    peer_id=settings.remote_peer_id, state_file=settings.remote_state_file,
+                                    board_color=settings.board_color, protocol_version="2.1",
+                                    on_game_start=lambda ev: LOG.info("Remote game_start received: %s", ev))
         remote_transport = MQTTTransport(host=settings.remote_host, port=settings.remote_port,
                                          client_id=f"magic-remote-{settings.board_id}",
                                          username=settings.remote_username, password=settings.remote_password,
@@ -173,8 +279,12 @@ def main():
 
     try:
         local_transport.start()
+        if outbound["azure"]:
+            outbound["azure"].connect()
         if remote_transport:
             remote_transport.start()
+        if outbound["remote"]:
+            outbound["remote"].publish_game_start(session.board.fen())
         if outbound["lichess"]:
             outbound["lichess"].start()
         LOG.info("Magic Chess started; mode=%s board=%s", session.mode, settings.board_id)
@@ -183,10 +293,15 @@ def main():
     finally:
         if outbound["lichess"]:
             outbound["lichess"].stop()
+        if outbound["azure"]:
+            outbound["azure"].disconnect()
         if remote_transport:
             remote_transport.stop()
+        if printer_worker is not None:
+            printer_worker.stop()
         local_transport.stop()
         pool.shutdown(wait=False, cancel_futures=True)
+        
 
 
 if __name__ == "__main__":
