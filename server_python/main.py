@@ -48,7 +48,7 @@ def main():
                 and outbound["azure"].match_id):
             def send_azure_move():
                 try:
-                    outbound["azure"].send_move(uci, session.board.fen())
+                    outbound["azure"].send_move(uci, session.board.fen(), event=event)
                     publish_ui(
                         {"event": "move_update", "uci": uci,
                          "turn": "white" if session.board.turn else "black"})
@@ -291,7 +291,7 @@ def main():
         if outbound["lichess"]:
             outbound["lichess"].start()
         LOG.info("Magic Chess started; mode=%s board=%s", session.mode, settings.board_id)
-        uvicorn.run(create_app(session, engine_action=play_engine),
+        uvicorn.run(create_app(session, engine_action=play_engine, azure_adapter=outbound["azure"]),
                     host=settings.http_host, port=settings.http_port)
     finally:
         if outbound["lichess"]:
