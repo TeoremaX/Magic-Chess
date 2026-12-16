@@ -1,14 +1,15 @@
 // ============================================================
-// MAGIC CHESS v6.1 - ZERO-SUPPORT STAUNTON + CABEZAL ANCHO
+// MAGIC CHESS v6.2 - ZERO-SUPPORT STAUNTON + RANURA FONDO ANCHO
 // ============================================================
 
-pieza = "tanda_prueba_completa";
+pieza = "cabezal_prueba";
 $fn = 64;
 
-// --- Parámetros calibrables de la horquilla (más ancha para entrar suave) ---
-ranura_ancho = 6.2;   // Subido de 5.5 -> 6.2 mm para que no roze en el cuello de 5.0 mm
-pua_ancho    = 2.25;  // Ancho total cabezal = 10.7 mm (cabe sobrado en casillas de 25 mm)
-grosor_z     = 3.2;
+// --- Parámetros calibrables de la horquilla ---
+ranura_ancho       = 6.2;   // Ancho en la garganta de entrada (mm)
+ranura_fondo_ancho = 6.7;   // Ancho en la parte más profunda (+0.5 mm de holgura)
+pua_ancho          = 2.45;  // Ancho total cabezal = 11.1 mm (pared mínima 2.2 mm al fondo)
+grosor_z           = 3.2;
 
 // --- Cotas mecánicas comunes de las piezas ---
 iman_diam   = 5.25;
@@ -28,11 +29,9 @@ module base_comun(d_base = 14.6) {
     }
 }
 
-// --- Cuello común con transición superior <= 40° (0 soportes) ---
 module cuello_v6(d_inf = 8.2, d_sup = 8.2) {
     translate([0, 0, cuello_z0 - 1.0]) cylinder(h = 1.1, d1 = d_inf, d2 = cuello_diam);
     translate([0, 0, cuello_z0])       cylinder(h = cuello_z1 - cuello_z0, d = cuello_diam);
-    // Sube 1.9 mm para abrir de 5.0 a 8.2 mm (~40° -> se imprime en el aire sin soportes)
     translate([0, 0, cuello_z1 - 0.1]) cylinder(h = 1.9, d1 = cuello_diam, d2 = d_sup);
 }
 
@@ -53,7 +52,6 @@ module torre() {
     translate([0, 0, 4.5]) cylinder(h = 6.7, d1 = 11.0, d2 = 8.4);
     cuello_v6(8.4, 8.2);
 
-    // Moldura a 36° + corona almenada
     translate([0, 0, 17.3]) cylinder(h = 1.8, d1 = 8.2, d2 = 10.8);
     difference() {
         translate([0, 0, 19.0]) cylinder(h = 6.4, d = 10.8);
@@ -64,7 +62,7 @@ module torre() {
     }
 }
 
-// --- 3. CABALLO (Mandíbula y cuello <= 40° -> 0 soportes) ---
+// --- 3. CABALLO (0 soportes) ---
 module caballo() {
     base_comun(14.6);
     translate([0, 0, 2.6]) cylinder(h = 2.0, d1 = 12.4, d2 = 10.6);
@@ -157,7 +155,7 @@ module dama() {
     translate([0, 0, 26.8]) sphere(d = 3.2);
 }
 
-// --- 6. REY (Cruz con chaflán inferior a 45° -> 0 soportes) ---
+// --- 6. REY (0 soportes) ---
 module rey() {
     base_comun(15.4);
     translate([0, 0, 2.6]) cylinder(h = 8.6, d1 = 13.0, d2 = 8.8);
@@ -167,7 +165,6 @@ module rey() {
     translate([0, 0, 19.1]) cylinder(h = 6.0, d1 = 8.8, d2 = 11.4);
     translate([0, 0, 25.0]) cylinder(h = 1.0, d1 = 11.4, d2 = 7.0);
 
-    // Cruz real superior autoportante (chaflán 45° bajo los brazos)
     translate([-1.2, -1.2, 25.6]) cube([2.4, 2.4, 4.8]);
     hull() {
         translate([-1.2, -1.2, 26.8]) cube([2.4, 2.4, 0.1]);
@@ -175,7 +172,32 @@ module rey() {
     }
 }
 
-// --- PINZA COMPLETA v6.1 ---
+// --- RANURA COMÚN CON FONDO MÁS ANCHO Y REDONDEADO (6.2 mm -> 6.7 mm) ---
+module ranura_horquilla(largo_ranura) {
+    r_fondo  = ranura_fondo_ancho / 2.0;
+    y_fin    = -2.6 + largo_ranura;
+    y_centro = y_fin - r_fondo;
+
+    // Embudo delantero de entrada
+    translate([0, -2.5, -0.1])
+        linear_extrude(height = grosor_z + 1.5)
+        polygon([
+            [-ranura_ancho/2 - 1.5, -0.1],
+            [ ranura_ancho/2 + 1.5, -0.1],
+            [ ranura_ancho/2,        1.5],
+            [-ranura_ancho/2,        1.5]
+        ]);
+
+    // Ensanchamiento progresivo hacia la parte más profunda + bolsillo redondeado
+    hull() {
+        translate([-ranura_ancho/2, -1.1, -0.1])
+            cube([ranura_ancho, 0.2, grosor_z + 1.5]);
+        translate([0, y_centro, -0.1])
+            cylinder(h = grosor_z + 1.5, d = ranura_fondo_ancho, $fn = 48);
+    }
+}
+
+// --- PINZA COMPLETA v6.2 ---
 module horquilla_estatica() {
     ancho_total    = ranura_ancho + 2 * pua_ancho;
     col_x          = 0.0;
@@ -192,12 +214,12 @@ module horquilla_estatica() {
     avance_delantero     = 54.0;
     altura_techo         = caida_bajo_tornillos + subida_puente;
 
-    placa_ancho          = 28.0;
-    placa_grosor         = 2.5;
-    base_inferior_alto   = 2.5;
+    placa_ancho          = 22.0;
+    placa_grosor         = 1.4;
+    base_inferior_alto   = 1.8;
     borde_bajo_tornillo  = 3.8;
-    slot_diam            = 3.6;
-    placa_alto           = 14.5;
+    slot_diam            = 3.5;
+    placa_alto           = 15.5;
 
     z_base_placa    = caida_bajo_tornillos - (borde_bajo_tornillo + slot_diam / 2.0);
     y_col_delantera = col_y;
@@ -255,20 +277,20 @@ module horquilla_estatica() {
             translate([col_x - placa_ancho/2, y_placa_frente, z_base_placa])
                 cube([placa_ancho, placa_grosor, placa_alto]);
         }
-        translate([-ranura_ancho/2, -2.6, -0.1]) cube([ranura_ancho, 5.2, grosor_z + 1.5]);
-        translate([0, -2.5, -0.1]) linear_extrude(height = grosor_z + 1.5)
-            polygon([[-ranura_ancho/2 - 1.5, -0.1], [ranura_ancho/2 + 1.5, -0.1], [ranura_ancho/2, 1.8], [-ranura_ancho/2, 1.8]]);
+
+        ranura_horquilla(5.8);
+
         for (sx = [col_x - 7.0, col_x + 7.0]) {
             hull() {
-                translate([sx - 1.6, y_placa_frente - 1.0, caida_bajo_tornillos]) rotate([-90, 0, 0]) cylinder(h = placa_grosor + 2.0, d = slot_diam);
-                translate([sx + 1.6, y_placa_frente - 1.0, caida_bajo_tornillos]) rotate([-90, 0, 0]) cylinder(h = placa_grosor + 2.0, d = slot_diam);
+                translate([sx - 1.1, y_placa_frente - 1.0, caida_bajo_tornillos + 2.0]) rotate([-90, 0, 0]) cylinder(h = placa_grosor + 2.0, d = slot_diam);
+                translate([sx + 1.1, y_placa_frente - 1.0, caida_bajo_tornillos + 2.0]) rotate([-90, 0, 0]) cylinder(h = placa_grosor + 2.0, d = slot_diam);
             }
         }
     }
 }
 
 module horquilla_tumbada() {
-    translate([0, 0, 14.0]) rotate([-90, 0, 0]) horquilla_estatica();
+    translate([0, 0, 11.0]) rotate([-90, 0, 0]) horquilla_estatica();
 }
 
 module tanda_ejercito_completo() {
@@ -293,9 +315,9 @@ module tanda_ejercito_completo() {
     translate([ 72.0, 42.0, 0]) alfil();
 }
 
-// --- CABEZAL DE PRUEBA (Ranura 6.2 mm + aspas x2 + tramo súper fino eje Z) ---
+// --- CABEZAL DE PRUEBA (Aspas x2 + fondo más ancho 6.7 mm + eje Z fino) ---
 module enganche_pinza_prueba() {
-    ancho_total    = ranura_ancho + 2 * pua_ancho; // 10.7 mm
+    ancho_total    = ranura_ancho + 2 * pua_ancho; // 11.1 mm
     largo_cabezal  = 15.2;  // Aspas el doble de largas
     largo_ranura   = 10.4;  // Ranura doble de larga
     col_y          = largo_cabezal - 0.7;
@@ -325,22 +347,10 @@ module enganche_pinza_prueba() {
                 cube([col_ancho_bajo, col_fondo_bajo, alto_eje_z]);
         }
 
-        translate([-ranura_ancho/2, -2.6, -0.1])
-            cube([ranura_ancho, largo_ranura, grosor_z + 1.5]);
-
-        // Embudo delantero amplio para autocentrado
-        translate([0, -2.5, -0.1])
-            linear_extrude(height = grosor_z + 1.5)
-            polygon([
-                [-ranura_ancho/2 - 1.5, -0.1],
-                [ ranura_ancho/2 + 1.5, -0.1],
-                [ ranura_ancho/2,        1.8],
-                [-ranura_ancho/2,        1.8]
-            ]);
+        ranura_horquilla(largo_ranura);
     }
 }
 
-// --- TANDA DE PRUEBA: 6 PIEZAS ESPACIADAS + CABEZAL PLANO (0 SOPORTES) ---
 module tanda_prueba_completa() {
     translate([-34.0, -17.0, 0]) peon();
     translate([  0.0, -17.0, 0]) torre();
@@ -350,12 +360,44 @@ module tanda_prueba_completa() {
     translate([  0.0,  17.0, 0]) dama();
     translate([ 34.0,  17.0, 0]) rey();
 
-    // Cabezal plano sobre Z = 0 (sin rotar de lado: 100% apoyado y sin ningún voladizo)
-    translate([ 66.0, -8.0, 0])
-        enganche_pinza_prueba();
+    translate([ 66.0, -8.0, 0]) enganche_pinza_prueba();
 }
 
-if      (pieza == "tanda_prueba_completa")   tanda_prueba_completa();
+
+// --- PLACA DE PRUEBA: SOLO ZONA DE TORNILLOS (14 mm entre centros, pared 1.4 mm, ancho 22 mm) ---
+module placa_tornillos_prueba() {
+    ancho_placa   = 22.0;
+    alto_placa    = 15.5;
+    grosor_pared  = 1.4;
+    labio_fondo   = 5.0;
+    labio_alto    = 1.8;
+    altura_huecos = 7.6;   // +2.0 mm más arriba que antes (antes 5.6 mm)
+    diam_tornillo = 3.5;
+
+    difference() {
+        union() {
+            // Pared frontal fina donde roscan los tornillos
+            translate([-ancho_placa / 2, 0, 0])
+                cube([ancho_placa, alto_placa, grosor_pared]);
+            // Labio inferior de apoyo contra el carro
+            translate([-ancho_placa / 2, 0, 0])
+                cube([ancho_placa, labio_alto, labio_fondo]);
+        }
+        // Huecos correderos a 14.0 mm entre centros (X = -7.0 y +7.0)
+        for (sx = [-7.0, 7.0]) {
+            hull() {
+                translate([sx - 1.1, altura_huecos, -0.5])
+                    cylinder(h = grosor_pared + 1.0, d = diam_tornillo, $fn = 32);
+                translate([sx + 1.1, altura_huecos, -0.5])
+                    cylinder(h = grosor_pared + 1.0, d = diam_tornillo, $fn = 32);
+            }
+        }
+    }
+}
+
+if      (pieza == "placa_tornillos_prueba")  placa_tornillos_prueba();
+else if      (pieza == "cabezal_prueba")          enganche_pinza_prueba();
+else if (pieza == "tanda_prueba_completa")   tanda_prueba_completa();
 else if (pieza == "tanda_ejercito_completo") tanda_ejercito_completo();
 else if (pieza == "horquilla_tumbada")       horquilla_tumbada();
 else if (pieza == "horquilla")               horquilla_estatica();
@@ -365,5 +407,4 @@ else if (pieza == "caballo")                 caballo();
 else if (pieza == "alfil")                   alfil();
 else if (pieza == "dama")                    dama();
 else if (pieza == "rey")                     rey();
-else if (pieza == "cabezal_prueba")          enganche_pinza_prueba();
-else                                         tanda_prueba_completa();
+else                                         cabezal_prueba();

@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import random
+import ssl
 import threading
 import time
 from pathlib import Path
@@ -20,9 +21,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [CLOUD] %(levelname)
 LOG = logging.getLogger("magicchess-cloud")
 
 MQTT_HOST = os.getenv("CLOUD_MQTT_HOST", "127.0.0.1")
-MQTT_PORT = int(os.getenv("CLOUD_MQTT_PORT", "1883"))
+MQTT_PORT = int(os.getenv("CLOUD_MQTT_PORT", "8883"))
 MQTT_USER = os.getenv("CLOUD_MQTT_USER", "magicchess")
 MQTT_PASS = os.getenv("CLOUD_MQTT_PASS", "magic2026")
+MQTT_TLS  = os.getenv("CLOUD_MQTT_TLS", "1").lower() in ("1", "true", "yes")
+MQTT_CA   = os.getenv("CLOUD_MQTT_CA", "")
 HTTP_HOST = os.getenv("CLOUD_HTTP_HOST", "0.0.0.0")
 HTTP_PORT = int(os.getenv("CLOUD_HTTP_PORT", "8000"))
 STATE_FILE = Path(os.getenv("CLOUD_STATE_FILE", "cloud_server_state.json"))
@@ -40,6 +43,12 @@ class CloudHub:
         self.mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="magicchess-cloud-hub")
         if MQTT_USER:
             self.mqtt.username_pw_set(MQTT_USER, MQTT_PASS)
+        if MQTT_TLS:
+            if MQTT_CA and os.path.exists(MQTT_CA):
+                self.mqtt.tls_set(ca_certs=MQTT_CA, cert_reqs=ssl.CERT_REQUIRED, tls_version=ssl.PROTOCOL_TLSv1_2)
+            else:
+                self.mqtt.tls_set(cert_reqs=ssl.CERT_NONE, tls_version=ssl.PROTOCOL_TLSv1_2)
+                self.mqtt.tls_insecure_set(True)
         self.mqtt.on_connect = self._on_connect
         self.mqtt.on_disconnect = self._on_disconnect
         self.mqtt.on_message = self._on_message
@@ -83,7 +92,9 @@ class CloudHub:
             client.subscribe("magic/v2/lobby/join", qos=1)
             client.subscribe("magic/v2/lobby/profile/+", qos=1)
             client.subscribe("magic/v2/games/+/moves/+/+", qos=1)
-            LOG.info("Conectado a broker MQTT (%s:%s)", MQTT_HOST, MQTT_PORT)
+            LOG.info("Conectado a broker MQTT TLS (%s:%s)", MQTT_HOST, MQTT_PORT)
+        else:
+            LOG.error("Error conectando a MQTT: rc=%s", rc)
 
     def _on_disconnect(self, client, userdata, flags, rc, properties=None):
         self.mqtt_connected = False

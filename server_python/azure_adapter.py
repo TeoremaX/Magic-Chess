@@ -2,15 +2,18 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import ssl
 import time
 from typing import Callable, Optional
 import chess
 import paho.mqtt.client as mqtt
 
 AZURE_HOST = os.getenv("AZURE_MQTT_HOST", "158.158.16.159")
-AZURE_PORT = int(os.getenv("AZURE_MQTT_PORT", "1883"))
+AZURE_PORT = int(os.getenv("AZURE_MQTT_PORT", "8883"))
 AZURE_USER = os.getenv("AZURE_MQTT_USER", "magicchess")
 AZURE_PASS = os.getenv("AZURE_MQTT_PASS", "magic2026")
+AZURE_TLS  = os.getenv("AZURE_MQTT_TLS", "1").lower() in ("1", "true", "yes")
+AZURE_CA   = os.getenv("AZURE_MQTT_CA", str(Path(__file__).resolve().parent.parent / "certs" / "ca.crt"))
 PROFILE_FILE = Path(os.getenv("MAGIC_PROFILE_FILE", "magic_chess_profile.json"))
 
 
@@ -36,7 +39,7 @@ def save_player_name(player_name: str) -> str:
 
 
 class AzureRemoteAdapter:
-    """Cliente MQTT magic/v2 para auto-conexión al servidor central y emparejamiento automático."""
+    """Cliente MQTT magic/v2 (TLS 8883) para auto-conexión al servidor central y emparejamiento automático."""
 
     def __init__(
         self,
@@ -59,6 +62,13 @@ class AzureRemoteAdapter:
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"magic-{board_id}")
         if AZURE_USER:
             self.client.username_pw_set(AZURE_USER, AZURE_PASS)
+        if AZURE_TLS:
+            if AZURE_CA and os.path.exists(AZURE_CA):
+                self.client.tls_set(ca_certs=AZURE_CA, cert_reqs=ssl.CERT_REQUIRED, tls_version=ssl.PROTOCOL_TLSv1_2)
+            else:
+                self.client.tls_set(cert_reqs=ssl.CERT_NONE, tls_version=ssl.PROTOCOL_TLSv1_2)
+                self.client.tls_insecure_set(True)
+
         will_payload = json.dumps({
             "event_type": "presence",
             "board_id": self.board_id,
