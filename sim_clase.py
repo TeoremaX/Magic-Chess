@@ -408,7 +408,7 @@ def main():
             cl.subscribe(f"magic/v2/games/{active_gid}/moves/+/+", qos=1)
             print(f"[{args.name}] Reconectado a partida {active_gid}", flush=True)
             try:
-                with urllib.request.urlopen(f"http://{HOST}:8000/api/games/{active_gid}", timeout=3) as resp:
+                with urllib.request.urlopen(f"https://magicchess-joel.duckdns.org/api/games/{active_gid}", timeout=3) as resp:
                     gdata = json.loads(resp.read().decode("utf-8"))
                 with lock:
                     if state["game_id"] == active_gid and chess and gdata.get("fen"):
