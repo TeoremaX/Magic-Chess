@@ -201,7 +201,9 @@ module ranura_horquilla(largo_ranura) {
 module horquilla_estatica() {
     ancho_total    = ranura_ancho + 2 * pua_ancho;
     col_x          = 0.0;
-    col_y          = 6.9;
+    largo_cabezal  = 15.2;
+    largo_ranura   = 10.4;
+    col_y          = largo_cabezal - 0.7;
     col_ancho_bajo = 5.2;
     col_fondo_bajo = 4.4;
     col_ancho_alto = 12.0;
@@ -229,13 +231,18 @@ module horquilla_estatica() {
 
     difference() {
         union() {
-            translate([-ancho_total/2, -2.5, 0]) cube([ancho_total, 7.6, grosor_z]);
+            translate([-ancho_total/2, -2.5, 0])
+                cube([ancho_total, largo_cabezal, grosor_z]);
+
             for (sx = [-ranura_ancho/2 - pua_ancho/2, ranura_ancho/2 + pua_ancho/2]) {
-                translate([sx, -1.2, grosor_z]) scale([1, 1, 0.35]) rotate([0, 90, 0])
-                    cylinder(h = pua_ancho, d = 1.4, center = true, $fn = 24);
+                translate([sx, largo_ranura / 2 - 2.0, grosor_z])
+                    rotate([90, 0, 0]) scale([1, 0.35, 1])
+                    cylinder(h = largo_ranura, d = 1.4, center = true, $fn = 24);
             }
+
             hull() {
-                translate([-ancho_total/2, 3.6, 0]) cube([ancho_total, 1.5, grosor_z]);
+                translate([-ancho_total/2, largo_cabezal - 4.0, 0])
+                    cube([ancho_total, 1.5, grosor_z]);
                 translate([col_x - col_ancho_bajo/2, y_col_delantera - col_fondo_bajo/2, 0])
                     cube([col_ancho_bajo, col_fondo_bajo, grosor_z + 2.5]);
             }
@@ -278,7 +285,7 @@ module horquilla_estatica() {
                 cube([placa_ancho, placa_grosor, placa_alto]);
         }
 
-        ranura_horquilla(5.8);
+        ranura_horquilla(largo_ranura);
 
         for (sx = [col_x - 7.0, col_x + 7.0]) {
             hull() {
@@ -395,7 +402,39 @@ module placa_tornillos_prueba() {
     }
 }
 
-if      (pieza == "placa_tornillos_prueba")  placa_tornillos_prueba();
+
+// --- EJÉRCITO COMPLETO DE 16 PIEZAS (UN BANDO) EN CUADRÍCULA ---
+module ejercito_16_piezas() {
+    paso = 34.0;
+    // Fila 1 (Y = -51): 4 Peones
+    for (i = [0:3]) translate([(i - 1.5) * paso, -1.5 * paso, 0]) peon();
+    // Fila 2 (Y = -17): 4 Peones
+    for (i = [0:3]) translate([(i - 1.5) * paso, -0.5 * paso, 0]) peon();
+    // Fila 3 (Y = +17): 2 Torres + 2 Caballos
+    translate([-1.5 * paso, 0.5 * paso, 0]) torre();
+    translate([-0.5 * paso, 0.5 * paso, 0]) caballo();
+    translate([ 0.5 * paso, 0.5 * paso, 0]) caballo();
+    translate([ 1.5 * paso, 0.5 * paso, 0]) torre();
+    // Fila 4 (Y = +51): 2 Alfiles + Dama + Rey
+    translate([-1.5 * paso, 1.5 * paso, 0]) alfil();
+    translate([-0.5 * paso, 1.5 * paso, 0]) dama();
+    translate([ 0.5 * paso, 1.5 * paso, 0]) rey();
+    translate([ 1.5 * paso, 1.5 * paso, 0]) alfil();
+}
+
+
+// --- TANDA NOCTURNA: 16 PIEZAS + HORQUILLA TUMBADA AL LADO ---
+module tanda_16_y_horquilla() {
+    ejercito_16_piezas();
+    // Horquilla tumbada plana (Z=0) colocada a la derecha del ejército sin tocarse
+    translate([105.0, -55.0, 11.0])
+        rotate([-90, 0, 0])
+        horquilla_estatica();
+}
+
+if      (pieza == "tanda_16_y_horquilla")    tanda_16_y_horquilla();
+else if      (pieza == "ejercito_16_piezas")      ejercito_16_piezas();
+else if      (pieza == "placa_tornillos_prueba")  placa_tornillos_prueba();
 else if      (pieza == "cabezal_prueba")          enganche_pinza_prueba();
 else if (pieza == "tanda_prueba_completa")   tanda_prueba_completa();
 else if (pieza == "tanda_ejercito_completo") tanda_ejercito_completo();
