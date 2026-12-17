@@ -20,7 +20,7 @@ from uuid import uuid4
 
 import chess
 import chess.engine
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 import paho.mqtt.client as mqtt
 from pydantic import BaseModel
@@ -32,14 +32,17 @@ LOG = logging.getLogger("magicchess-cloud")
 MQTT_HOST = os.getenv("CLOUD_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.getenv("CLOUD_MQTT_PORT", "8883"))
 MQTT_USER = os.getenv("CLOUD_MQTT_USER", "magicchess")
-MQTT_PASS = os.getenv("CLOUD_MQTT_PASS", "magic2026")
+MQTT_PASS = os.getenv("CLOUD_MQTT_PASS", "")
 MQTT_TLS = os.getenv("CLOUD_MQTT_TLS", "1").lower() in ("1", "true", "yes")
 MQTT_CA = os.getenv("CLOUD_MQTT_CA", "")
+MQTT_TLS_INSECURE = os.getenv("CLOUD_MQTT_TLS_INSECURE", "").strip().lower() in ("1", "true", "yes")
 HTTP_HOST = os.getenv("CLOUD_HTTP_HOST", "0.0.0.0")
 HTTP_PORT = int(os.getenv("CLOUD_HTTP_PORT", "8000"))
 STATE_FILE = Path(os.getenv("CLOUD_STATE_FILE", "cloud_server_state.json"))
 MAX_SAVED_GAMES = 60
 MAX_SAVED_SESSIONS = 200
+SESSION_TTL_SEC = int(os.getenv("CLOUD_SESSION_TTL_SEC", str(7 * 86400)))
+MAX_SESSIONS_PER_USER = int(os.getenv("CLOUD_MAX_SESSIONS_PER_USER", "5"))
 DEFAULT_ELO = 1200
 K_FACTOR = 32
 BOT_MIN_DELAY_SEC = 0.45
@@ -684,7 +687,7 @@ class CloudHub:
         self.queue: list[str] = []
         self.games: dict[str, dict] = {}
         self.users: dict[str, dict] = {}
-        self.sessions: dict[str, str] = {}
+        self.sessions: dict[str, dict] = {}
         self.mqtt_connected = False
         self._load()
         self.bots = ServerBotManager(self)
@@ -696,7 +699,10 @@ class CloudHub:
         if MQTT_TLS:
             if MQTT_CA and os.path.exists(MQTT_CA):
                 self.mqtt.tls_set(ca_certs=MQTT_CA, cert_reqs=ssl.CERT_REQUIRED, tls_version=ssl.PROTOCOL_TLSv1_2)
+                if MQTT_TLS_INSECURE:
+                    self.mqtt.tls_insecure_set(True)
             else:
+                LOG.warning("CLOUD_MQTT_CA vacio: TLS sin verificar certificado")
                 self.mqtt.tls_set(cert_reqs=ssl.CERT_NONE, tls_version=ssl.PROTOCOL_TLSv1_2)
                 self.mqtt.tls_insecure_set(True)
         self.mqtt.on_connect = self._on_connect
@@ -710,9 +716,20 @@ class CloudHub:
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
             for ukey, u in data.get("users", {}).items():
                 self.users[ukey] = dict(u)
-            for tok, ukey in data.get("sessions", {}).items():
-                if ukey in self.users:
-                    self.sessions[tok] = ukey
+            now_load = int(time.time())
+            for tok, val in data.get("sessions", {}).items():
+                if isinstance(val, str):
+                    if val in self.users:
+                        self.sessions[tok] = {"user_key": val, "created_at": now_load, "expires_at": now_load + SESSION_TTL_SEC}
+                elif isinstance(val, dict):
+                    ukey = val.get("user_key")
+                    exp = int(val.get("expires_at") or 0)
+                    if ukey in self.users and exp > now_load:
+                        self.sessions[tok] = {
+                            "user_key": ukey,
+                            "created_at": int(val.get("created_at") or now_load),
+                            "expires_at": exp,
+                        }
             for bid, info in data.get("boards", {}).items():
                 if bid.startswith("srv_bot_"):
                     continue
@@ -775,9 +792,18 @@ class CloudHub:
                     reverse=True,
                 )[:MAX_SAVED_GAMES]
             )
+            now_save = int(time.time())
+            self.sessions = {
+                k: v for k, v in self.sessions.items()
+                if isinstance(v, dict) and int(v.get("expires_at") or 0) > now_save
+            }
             if len(self.sessions) > MAX_SAVED_SESSIONS:
-                keys = list(self.sessions.keys())[-MAX_SAVED_SESSIONS:]
-                self.sessions = {k: self.sessions[k] for k in keys}
+                items = sorted(
+                    self.sessions.items(),
+                    key=lambda kv: int(kv[1].get("expires_at") or 0),
+                    reverse=True,
+                )[:MAX_SAVED_SESSIONS]
+                self.sessions = dict(items)
             tmp = STATE_FILE.with_suffix(".tmp")
             tmp.write_text(
                 json.dumps(
@@ -816,6 +842,9 @@ class CloudHub:
             client.subscribe("magic/v2/lobby/bot", qos=1)
             client.subscribe("magic/v2/lobby/profile/+", qos=1)
             client.subscribe("magic/v2/games/+/moves/+/+", qos=1)
+            client.subscribe("magic/v2/games/+/resign", qos=1)
+            client.subscribe("magic/v2/games/+/draw/offer", qos=1)
+            client.subscribe("magic/v2/games/+/draw/respond", qos=1)
             client.subscribe("magic/v2/games/+/moves/+", qos=1)
             LOG.info("Conectado a broker MQTT TLS (%s:%s)", MQTT_HOST, MQTT_PORT)
         else:
@@ -942,10 +971,39 @@ class CloudHub:
     def _get_user_by_token_locked(self, token: str | None) -> dict | None:
         if not token:
             return None
-        ukey = self.sessions.get(token)
-        if not ukey:
+        entry = self.sessions.get(token)
+        if not entry:
             return None
-        return self.users.get(ukey)
+        if isinstance(entry, str):
+            return self.users.get(entry)
+        if int(entry.get("expires_at") or 0) <= int(time.time()):
+            self.sessions.pop(token, None)
+            return None
+        return self.users.get(entry.get("user_key"))
+
+    def _issue_session_locked(self, ukey: str, now: int) -> str:
+        self.sessions = {
+            k: v for k, v in self.sessions.items()
+            if not isinstance(v, dict) or int(v.get("expires_at") or 0) > now
+        }
+        mine = sorted(
+            [
+                (k, int(v.get("created_at") or 0))
+                for k, v in self.sessions.items()
+                if isinstance(v, dict) and v.get("user_key") == ukey
+            ],
+            key=lambda kv: kv[1],
+        )
+        while len(mine) >= MAX_SESSIONS_PER_USER:
+            old_tok, _ = mine.pop(0)
+            self.sessions.pop(old_tok, None)
+        tok = secrets.token_urlsafe(32)
+        self.sessions[tok] = {
+            "user_key": ukey,
+            "created_at": now,
+            "expires_at": now + SESSION_TTL_SEC,
+        }
+        return tok
 
     def get_user_by_token(self, token: str | None) -> dict | None:
         with self.lock:
@@ -958,8 +1016,8 @@ class CloudHub:
             raise ValueError("Usuario inválido: usa 2-24 caracteres (letras, números, _, . o -)")
         if uname.lower().startswith(("bot", "sf_", "srv_bot_", "web:", "dev:")):
             raise ValueError("Ese prefijo está reservado")
-        if len(password or "") < 4:
-            raise ValueError("La contraseña debe tener al menos 4 caracteres")
+        if len(password or "") < 8:
+            raise ValueError("La contraseña debe tener al menos 8 caracteres")
 
         ukey = f"web:{uname.lower()}"
         dname = (display_name or "").strip()[:32] or uname
@@ -988,8 +1046,7 @@ class CloudHub:
                 "last_seen": now,
             }
             self.users[ukey] = u
-            token = secrets.token_urlsafe(32)
-            self.sessions[token] = ukey
+            token = self._issue_session_locked(ukey, now)
             self.boards[ukey] = {
                 "board_id": ukey,
                 "player_name": dname,
@@ -1010,8 +1067,7 @@ class CloudHub:
             if not verify_password(password or "", u.get("password_salt", ""), u.get("password_hash", "")):
                 raise PermissionError("Usuario o contraseña incorrectos")
             u["last_seen"] = now
-            token = secrets.token_urlsafe(32)
-            self.sessions[token] = ukey
+            token = self._issue_session_locked(ukey, now)
             rec = self.boards.get(ukey)
             if not rec:
                 self.boards[ukey] = {
@@ -1193,6 +1249,17 @@ class CloudHub:
                 active_g = self.games.get(existing["game_id"])
                 if active_g and active_g.get("status") == "active":
                     return {"status": "in_game", "game": self._game_summary(active_g)}
+
+            active_bots = sum(
+                1 for g in self.games.values()
+                if g.get("status") == "active"
+                and (
+                    str(g.get("white_board_id") or "").startswith("srv_bot_")
+                    or str(g.get("black_board_id") or "").startswith("srv_bot_")
+                )
+            )
+            if active_bots >= int(os.getenv("CLOUD_MAX_BOT_GAMES", "8")):
+                raise RuntimeError("Demasiadas partidas contra bot activas ahora mismo.")
 
             if clean_bid in self.queue:
                 self.queue.remove(clean_bid)
@@ -1727,18 +1794,18 @@ class CloudHub:
                 bid = parts[4]
                 self.register_board(bid, player_name=data.get("player_name"), status=data.get("status", "online"))
             elif topic == "magic/v2/lobby/bot":
-                bid = (data.get("board_id") or "").strip()
-                if bid and not bid.startswith(("web:", "srv_bot_")):
+                bid = str(data.get("board_id") or "").strip()
+                if bid and not bid.lower().startswith(("web:", "srv_bot_")):
                     self.start_bot_match(
                         bid,
                         bot_level=data.get("bot_level") or data.get("level") or "medium",
                         player_name=data.get("player_name"),
                         color=data.get("color") or "random",
-                        time_control_sec=int(data.get("time_control_sec", 600)),
+                        time_control_sec=_safe_tc(data.get("time_control_sec", 600)),
                     )
             elif topic == "magic/v2/lobby/join":
-                bid = (data.get("board_id") or "").strip()
-                if bid and not bid.startswith(("web:", "srv_bot_")):
+                bid = str(data.get("board_id") or "").strip()
+                if bid and not bid.lower().startswith(("web:", "srv_bot_")):
                     opp = str(data.get("opponent") or "").strip().lower()
                     bot_level = data.get("bot_level") or data.get("level")
                     if opp == "bot" or bot_level:
@@ -1747,15 +1814,58 @@ class CloudHub:
                             bot_level=bot_level or "medium",
                             player_name=data.get("player_name"),
                             color=data.get("color") or "random",
-                            time_control_sec=int(data.get("time_control_sec", 600)),
+                            time_control_sec=_safe_tc(data.get("time_control_sec", 600)),
                         )
                     else:
-                        self.enqueue_match(bid, player_name=data.get("player_name"), time_control_sec=int(data.get("time_control_sec", 600)))
+                        self.enqueue_match(bid, player_name=data.get("player_name"), time_control_sec=_safe_tc(data.get("time_control_sec", 600)))
             elif len(parts) in (6, 7) and parts[0] == "magic" and parts[1] == "v2" and parts[2] == "games" and parts[4] == "moves":
                 self.handle_move_event(parts[3], parts[5], data)
+            elif len(parts) == 5 and parts[:3] == ["magic", "v2", "games"] and parts[4] == "resign":
+                bid = str(data.get("board_id") or "").strip()
+                if bid and not bid.lower().startswith(("web:", "srv_bot_")):
+                    self.resign_game(parts[3], bid)
+            elif len(parts) == 6 and parts[:3] == ["magic", "v2", "games"] and parts[4] == "draw":
+                bid = str(data.get("board_id") or "").strip()
+                if bid and not bid.lower().startswith(("web:", "srv_bot_")):
+                    if parts[5] == "offer":
+                        self.offer_draw(parts[3], bid)
+                    elif parts[5] == "respond":
+                        self.respond_draw(parts[3], bid, accept=bool(data.get("accept", False)))
         except Exception as exc:
             LOG.warning("Error procesando mensaje MQTT en %s: %s", msg.topic, exc)
 
+
+class _RateLimiter:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._hits: dict[str, list[float]] = {}
+
+    def check(self, key: str, limit: int, window_sec: float) -> bool:
+        now = time.monotonic()
+        cutoff = now - window_sec
+        with self._lock:
+            arr = [t for t in self._hits.get(key, ()) if t > cutoff]
+            if len(arr) >= limit:
+                self._hits[key] = arr
+                return False
+            arr.append(now)
+            self._hits[key] = arr
+            if len(self._hits) > 2000:
+                stale = [k for k, v in self._hits.items() if not v or v[-1] <= cutoff]
+                for k in stale:
+                    self._hits.pop(k, None)
+            return True
+
+
+def _safe_tc(val, default: int = 600) -> int:
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(60, min(7200, n))
+
+
+_auth_rl = _RateLimiter()
 
 hub = CloudHub()
 
@@ -4105,7 +4215,10 @@ def leaderboard():
 
 
 @app.post("/api/auth/register")
-def auth_register(req: RegisterRequest):
+def auth_register(req: RegisterRequest, request: Request):
+    ip = request.client.host if request.client else "unknown"
+    if not _auth_rl.check(f"reg:{ip}", 5, 600):
+        raise HTTPException(status_code=429, detail="Demasiados registros recientes. Intenta más tarde.")
     try:
         token, user = hub.register_web_user(req.username, req.password, req.display_name)
         return {"token": token, "user": user}
@@ -4116,7 +4229,10 @@ def auth_register(req: RegisterRequest):
 
 
 @app.post("/api/auth/login")
-def auth_login(req: LoginRequest):
+def auth_login(req: LoginRequest, request: Request):
+    ip = request.client.host if request.client else "unknown"
+    if not _auth_rl.check(f"login:{ip}", 15, 60) or not _auth_rl.check(f"login_u:{ip}:{(req.username or '').strip().lower()}", 8, 60):
+        raise HTTPException(status_code=429, detail="Demasiados intentos. Espera un minuto.")
     try:
         token, user = hub.login_web_user(req.username, req.password)
         return {"token": token, "user": user}
