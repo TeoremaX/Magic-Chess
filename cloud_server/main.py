@@ -1857,6 +1857,15 @@ class _RateLimiter:
             return True
 
 
+def _client_ip(request: Request) -> str:
+    peer = request.client.host if request.client else "unknown"
+    if peer in ("127.0.0.1", "::1"):
+        real = (request.headers.get("x-real-ip") or "").strip()
+        if real:
+            return real
+    return peer
+
+
 def _safe_tc(val, default: int = 600) -> int:
     try:
         n = int(val)
@@ -4216,7 +4225,7 @@ def leaderboard():
 
 @app.post("/api/auth/register")
 def auth_register(req: RegisterRequest, request: Request):
-    ip = request.client.host if request.client else "unknown"
+    ip = _client_ip(request)
     if not _auth_rl.check(f"reg:{ip}", 5, 600):
         raise HTTPException(status_code=429, detail="Demasiados registros recientes. Intenta más tarde.")
     try:
@@ -4230,7 +4239,7 @@ def auth_register(req: RegisterRequest, request: Request):
 
 @app.post("/api/auth/login")
 def auth_login(req: LoginRequest, request: Request):
-    ip = request.client.host if request.client else "unknown"
+    ip = _client_ip(request)
     if not _auth_rl.check(f"login:{ip}", 15, 60) or not _auth_rl.check(f"login_u:{ip}:{(req.username or '').strip().lower()}", 8, 60):
         raise HTTPException(status_code=429, detail="Demasiados intentos. Espera un minuto.")
     try:
