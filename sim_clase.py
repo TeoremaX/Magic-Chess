@@ -1,4 +1,4 @@
-﻿import argparse, json, os, random, shutil, ssl, threading, time
+import argparse, json, urllib.request, os, random, shutil, ssl, threading, time
 import paho.mqtt.client as mqtt
 
 try:
@@ -297,7 +297,9 @@ def main():
     p.add_argument("--mode", choices=["human", "bot", "watch"], default="human")
     p.add_argument("--level", choices=["random", "easy", "medium", "hard", "stockfish"], default="medium")
     p.add_argument("--stockfish", default="", help="Ruta al ejecutable de Stockfish")
-    p.add_argument("--elo", type=int, default=0, help="Elo limite para Stockfish (ej. 1400)")
+    p.add_argument("--elo", type=int, default=0, help="Elo limite para Stockfish (se ajusta al minimo soportado)")
+    p.add_argument("--skill", type=int, default=-1, help="Skill Level de Stockfish (0 a 20)")
+    p.add_argument("--depth", type=int, default=0, help="Profundidad fija para Stockfish (ej. 1 o 2)")
     p.add_argument("--think-time", type=float, default=0.35, help="Segundos por jugada para Stockfish")
     p.add_argument("--delay", type=float, default=0.5, help="Pausa minima entre jugadas del bot")
     args = p.parse_args()
@@ -308,12 +310,22 @@ def main():
         if not sf_path or not os.path.exists(sf_path):
             raise SystemExit("No se encontro Stockfish. Indica --stockfish RUTA_AL_EXE o usa --level medium/hard.")
         engine = chess.engine.SimpleEngine.popen_uci(sf_path)
-        if args.elo > 0:
-            try:
-                engine.configure({"UCI_LimitStrength": True, "UCI_Elo": args.elo})
-                print(f"[{args.name}] Stockfish limitado a Elo {args.elo}")
-            except chess.engine.EngineError as exc:
-                print(f"[{args.name}] Aviso configurando Elo: {exc}")
+        sf_label = "full"
+        if args.skill >= 0:
+            skill = max(0, min(20, args.skill))
+            engine.configure({"UCI_LimitStrength": False, "Skill Level": skill})
+            sf_label = f"skill {skill}"
+            print(f"[{args.name}] Stockfish configurado en Skill Level {skill}")
+        elif args.elo > 0:
+            opt = engine.options.get("UCI_Elo")
+            min_elo = opt.min if opt and opt.min is not None else 1320
+            max_elo = opt.max if opt and opt.max is not None else 3190
+            target = max(min_elo, min(max_elo, args.elo))
+            if target != args.elo:
+                print(f"[{args.name}] Stockfish no admite Elo {args.elo} (rango {min_elo}-{max_elo}); usando {target}")
+            engine.configure({"UCI_LimitStrength": True, "UCI_Elo": target})
+            sf_label = f"elo {target}"
+            print(f"[{args.name}] Stockfish limitado a Elo {target}")
 
     lock = threading.Lock()
     state = {"game_id": None, "color": None, "ply": 0, "board": chess.Board() if chess else None}
@@ -369,27 +381,48 @@ def main():
             mv, sc = choose_minimax_move(board_copy, depth=3, q_depth=4, noise=0)
             note = f"hard {fmt_score(sc)}"
         else:
-            res = engine.play(board_copy, chess.engine.Limit(time=args.think_time))
+            limit = chess.engine.Limit(depth=args.depth, time=max(2.0, args.think_time)) if args.depth > 0 else chess.engine.Limit(time=args.think_time)
+            res = engine.play(board_copy, limit)
             mv = res.move
-            note = f"stockfish {args.elo or 'full'}"
+            note = f"stockfish {sf_label}" + (f" d{args.depth}" if args.depth > 0 else "")
         elapsed = time.perf_counter() - t0
         if elapsed < args.delay:
             time.sleep(args.delay - elapsed)
         return mv, f"{note}, {elapsed:.2f}s"
 
+    def on_disconnect(cl, ud, fl, rc, pr=None):
+        print(f"[{args.name}] Desconectado de MQTT (rc={rc}), reintentando...", flush=True)
+
     def on_connect(cl, ud, fl, rc, pr=None):
         if rc != 0:
-            print(f"[{args.name}] Error MQTT rc={rc}")
+            print(f"[{args.name}] Error MQTT rc={rc}", flush=True)
             return
         lvl = f" ({args.level})" if args.mode == "bot" else ""
-        print(f"[{args.name}] Conectado a Azure ({HOST}:{PORT}) en modo {args.mode}{lvl}")
+        print(f"[{args.name}] Conectado a Azure ({HOST}:{PORT}) en modo {args.mode}{lvl}", flush=True)
         if args.mode == "watch":
             cl.subscribe("magic/v2/games/+/moves/+/+", qos=1)
+            return
+        with lock:
+            active_gid = state["game_id"]
+        if active_gid:
+            cl.subscribe(f"magic/v2/games/{active_gid}/moves/+/+", qos=1)
+            print(f"[{args.name}] Reconectado a partida {active_gid}", flush=True)
+            try:
+                with urllib.request.urlopen(f"http://{HOST}:8000/api/games/{active_gid}", timeout=3) as resp:
+                    gdata = json.loads(resp.read().decode("utf-8"))
+                with lock:
+                    if state["game_id"] == active_gid and chess and gdata.get("fen"):
+                        state["board"] = chess.Board(gdata["fen"])
+                        state["ply"] = len(gdata.get("moves") or [])
+                    ply_now = state["ply"]
+                print(f"[{args.name}] Tablero sincronizado ({ply_now} jug.)", flush=True)
+            except Exception as exc:
+                print(f"[{args.name}] No se pudo sincronizar tras reconexion: {exc}", flush=True)
             return
         cl.subscribe(f"magic/v2/board/{args.id}/match_start", qos=1)
         cl.publish(f"magic/v2/lobby/presence/{args.id}", json.dumps({"event_type": "presence", "board_id": args.id, "player_name": args.name, "status": "online"}), qos=1)
         cl.publish("magic/v2/lobby/join", json.dumps({"event_type": "find_match", "board_id": args.id, "player_name": args.name}), qos=1)
-        print(f"[{args.name}] Buscando partida...")
+        print(f"[{args.name}] Buscando partida...", flush=True)
 
     def on_msg(cl, ud, msg):
         try:
@@ -429,7 +462,7 @@ def main():
             print(f"[{args.name}] <- Rival juega: {uci}")
             show_board(snapshot)
 
-    c.on_connect, c.on_message = on_connect, on_msg
+    c.on_connect, c.on_disconnect, c.on_message = on_connect, on_disconnect, on_msg
     c.connect(HOST, PORT, 60)
     c.loop_start()
 
@@ -467,8 +500,13 @@ def main():
                 send_move(mv, gid)
 
             elif args.mode == "bot" and gid and my_turn and board_copy:
-                mv, note = choose_bot_move(board_copy)
-                send_move(mv, gid, note=note)
+                print(f"[{args.name}] Calculando jugada...", flush=True)
+                try:
+                    mv, note = choose_bot_move(board_copy)
+                    send_move(mv, gid, note=note)
+                except Exception as exc:
+                    print(f"[{args.name}] ERROR calculando jugada: {exc}", flush=True)
+                    time.sleep(1.0)
 
             else:
                 time.sleep(0.15)
