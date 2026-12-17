@@ -1,4 +1,4 @@
-"""Servidor Central Magic Chess (API General + Lobby + Espectador en directo)."""
+"""Servidor Central Magic Chess (API General + Lobby + Espectador y Juego Web)."""
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
@@ -32,6 +32,27 @@ HTTP_HOST = os.getenv("CLOUD_HTTP_HOST", "0.0.0.0")
 HTTP_PORT = int(os.getenv("CLOUD_HTTP_PORT", "8000"))
 STATE_FILE = Path(os.getenv("CLOUD_STATE_FILE", "cloud_server_state.json"))
 MAX_SAVED_GAMES = 40
+
+
+def build_atomic_actions(board: chess.Board, move: chess.Move) -> dict:
+    moves = [{"from": chess.square_name(move.from_square), "to": chess.square_name(move.to_square)}]
+    removals: list[str] = []
+
+    if board.is_capture(move):
+        if board.is_en_passant(move):
+            cap_sq = chess.square(chess.square_file(move.to_square), chess.square_rank(move.from_square))
+        else:
+            cap_sq = move.to_square
+        removals.append(chess.square_name(cap_sq))
+
+    if board.is_castling(move):
+        rank = chess.square_rank(move.from_square)
+        if chess.square_file(move.to_square) == 6:
+            moves.append({"from": chess.square_name(chess.square(7, rank)), "to": chess.square_name(chess.square(5, rank))})
+        else:
+            moves.append({"from": chess.square_name(chess.square(0, rank)), "to": chess.square_name(chess.square(3, rank))})
+
+    return {"moves": moves, "removals": removals}
 
 
 class CloudHub:
@@ -161,6 +182,12 @@ class CloudHub:
 
     def enqueue_match(self, board_id: str, player_name: str | None = None, time_control_sec: int = 600) -> dict:
         with self.lock:
+            existing = self.boards.get(board_id)
+            if existing and existing.get("status") == "in_game" and existing.get("game_id"):
+                active_g = self.games.get(existing["game_id"])
+                if active_g and active_g.get("status") == "active":
+                    return {"status": "in_game", "game": self._game_summary(active_g)}
+
             rec = self.register_board(board_id, player_name=player_name, status="searching")
             if board_id not in self.queue:
                 self.queue.append(board_id)
@@ -253,6 +280,115 @@ class CloudHub:
             "created_at": g.get("created_at", 0),
         }
 
+    def _game_detail(self, g: dict) -> dict:
+        legal: list[str] = []
+        if g.get("status") == "active":
+            try:
+                legal = [m.uci() for m in chess.Board(g["fen"]).legal_moves]
+            except Exception:
+                legal = []
+        return {
+            **g,
+            "move_count": len(g.get("moves", [])),
+            "legal_moves": legal,
+        }
+
+    def _apply_move_locked(self, game: dict, sender_board_id: str, uci: str, board: chess.Board, move: chess.Move) -> dict:
+        san = board.san(move)
+        board.push(move)
+
+        now = int(time.time())
+        new_fen = board.fen()
+        game["moves"].append(uci)
+        game.setdefault("san_moves", []).append(san)
+        game.setdefault("fens", [chess.STARTING_FEN]).append(new_fen)
+        game["fen"] = new_fen
+        game["turn"] = "white" if board.turn == chess.WHITE else "black"
+        game["in_check"] = board.is_check()
+        game["last_move"] = uci
+        game["last_move_at"] = now
+
+        if sender_board_id in self.boards:
+            self.boards[sender_board_id]["last_seen"] = now
+
+        fen_key = " ".join(new_fen.split(" ", 4)[:4])
+        rep_count = sum(1 for f in game["fens"] if " ".join(f.split(" ", 4)[:4]) == fen_key)
+
+        if board.is_checkmate():
+            game["status"] = "finished"
+            game["result"] = board.result()
+            game["result_reason"] = "Jaque mate"
+        elif board.is_stalemate():
+            game["status"] = "finished"
+            game["result"] = "1/2-1/2"
+            game["result_reason"] = "Ahogado"
+        elif board.is_insufficient_material():
+            game["status"] = "finished"
+            game["result"] = "1/2-1/2"
+            game["result_reason"] = "Material insuficiente"
+        elif rep_count >= 3:
+            game["status"] = "finished"
+            game["result"] = "1/2-1/2"
+            game["result_reason"] = "Triple repetición"
+        elif board.halfmove_clock >= 100:
+            game["status"] = "finished"
+            game["result"] = "1/2-1/2"
+            game["result_reason"] = "Regla de 50 jugadas"
+
+        if game["status"] == "finished":
+            for bid in (game["white_board_id"], game["black_board_id"]):
+                if bid in self.boards:
+                    self.boards[bid]["status"] = "online"
+                    self.boards[bid]["game_id"] = None
+                    self.boards[bid]["last_seen"] = now
+
+        self._save()
+        LOG.info("[%s] %s juega %s (%s)", game["game_id"], sender_board_id, san, uci)
+        return self._game_detail(game)
+
+    def submit_move(self, game_id: str, board_id: str, uci: str) -> dict:
+        clean_bid = (board_id or "").strip()
+        clean_uci = (uci or "").strip().lower()
+        if not clean_bid or not clean_uci:
+            raise ValueError("Faltan board_id o uci")
+
+        with self.lock:
+            game = self.games.get(game_id)
+            if not game:
+                raise KeyError("Partida no encontrada")
+            if game["status"] != "active":
+                raise RuntimeError("La partida ya ha terminado")
+
+            board = chess.Board(game["fen"])
+            expected_board = game["white_board_id"] if board.turn == chess.WHITE else game["black_board_id"]
+            if clean_bid != expected_board:
+                raise PermissionError(f"No es el turno de {clean_bid} (turno de {expected_board})")
+
+            try:
+                move = chess.Move.from_uci(clean_uci)
+            except ValueError as exc:
+                raise ValueError(f"UCI inválido: {clean_uci}") from exc
+
+            if move not in board.legal_moves:
+                raise ValueError(f"Jugada ilegal: {clean_uci}")
+
+            atomic = build_atomic_actions(board, move)
+            detail = self._apply_move_locked(game, clean_bid, clean_uci, board, move)
+            ply = len(game["moves"])
+
+            payload: dict = {
+                "event_type": "move",
+                "game_id": game_id,
+                "board_id": clean_bid,
+                "uci": clean_uci,
+                "atomic_actions": atomic,
+            }
+            if move.promotion:
+                payload["game_context"] = {"promoted_to": clean_uci[4]}
+
+        self.mqtt.publish(f"magic/v2/games/{game_id}/moves/{clean_bid}/{ply}", json.dumps(payload), qos=1)
+        return detail
+
     def handle_move_event(self, game_id: str, sender_board_id: str, payload: dict):
         uci = (payload.get("uci") or "").strip().lower()
         promo = (payload.get("game_context") or {}).get("promoted_to")
@@ -283,59 +419,9 @@ class CloudHub:
                 if move not in board.legal_moves:
                     LOG.warning("Jugada ilegal %s en %s", uci, game_id)
                     return
-                san = board.san(move)
-                board.push(move)
+                self._apply_move_locked(game, sender_board_id, uci, board, move)
             except Exception as exc:
                 LOG.warning("UCI inválido %s: %s", uci, exc)
-                return
-
-            now = int(time.time())
-            new_fen = board.fen()
-            game["moves"].append(uci)
-            game.setdefault("san_moves", []).append(san)
-            game.setdefault("fens", [chess.STARTING_FEN]).append(new_fen)
-            game["fen"] = new_fen
-            game["turn"] = "white" if board.turn == chess.WHITE else "black"
-            game["in_check"] = board.is_check()
-            game["last_move"] = uci
-            game["last_move_at"] = now
-
-            if sender_board_id in self.boards:
-                self.boards[sender_board_id]["last_seen"] = now
-
-            fen_key = " ".join(new_fen.split(" ", 4)[:4])
-            rep_count = sum(1 for f in game["fens"] if " ".join(f.split(" ", 4)[:4]) == fen_key)
-
-            if board.is_checkmate():
-                game["status"] = "finished"
-                game["result"] = board.result()
-                game["result_reason"] = "Jaque mate"
-            elif board.is_stalemate():
-                game["status"] = "finished"
-                game["result"] = "1/2-1/2"
-                game["result_reason"] = "Ahogado"
-            elif board.is_insufficient_material():
-                game["status"] = "finished"
-                game["result"] = "1/2-1/2"
-                game["result_reason"] = "Material insuficiente"
-            elif rep_count >= 3:
-                game["status"] = "finished"
-                game["result"] = "1/2-1/2"
-                game["result_reason"] = "Triple repetición"
-            elif board.halfmove_clock >= 100:
-                game["status"] = "finished"
-                game["result"] = "1/2-1/2"
-                game["result_reason"] = "Regla de 50 jugadas"
-
-            if game["status"] == "finished":
-                for bid in (game["white_board_id"], game["black_board_id"]):
-                    if bid in self.boards:
-                        self.boards[bid]["status"] = "online"
-                        self.boards[bid]["game_id"] = None
-                        self.boards[bid]["last_seen"] = now
-
-            self._save()
-            LOG.info("[%s] %s juega %s (%s)", game_id, sender_board_id, san, uci)
 
     def _on_message(self, client, userdata, msg):
         try:
@@ -371,7 +457,7 @@ async def lifespan(app: FastAPI):
         hub.stop_mqtt()
 
 
-app = FastAPI(title="Magic Chess Cloud Server", version="2.1.0", lifespan=lifespan)
+app = FastAPI(title="Magic Chess Cloud Server", version="2.2.0", lifespan=lifespan)
 
 
 class ProfileUpdate(BaseModel):
@@ -382,6 +468,11 @@ class JoinRequest(BaseModel):
     board_id: str
     player_name: str | None = None
     time_control_sec: int = 600
+
+
+class MoveRequest(BaseModel):
+    board_id: str
+    uci: str
 
 
 DASHBOARD_HTML = r"""<!doctype html>
@@ -422,21 +513,12 @@ DASHBOARD_HTML = r"""<!doctype html>
     color: var(--text);
     min-height: 100vh;
   }
-  .wrap {
-    max-width: 1260px;
-    margin: 0 auto;
-    padding: 20px 20px 40px;
-  }
+  .wrap { max-width: 1260px; margin: 0 auto; padding: 20px 20px 40px; }
 
-  /* Header */
   header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-    padding-bottom: 18px;
-    margin-bottom: 20px;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap;
+    padding-bottom: 18px; margin-bottom: 20px;
     border-bottom: 1px solid var(--border);
   }
   .brand { display: flex; align-items: center; gap: 12px; }
@@ -444,8 +526,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     width: 40px; height: 40px; border-radius: 10px;
     background: linear-gradient(135deg, #1e293b, #0f172a);
     border: 1px solid var(--border-hi);
-    display: grid; place-items: center;
-    flex-shrink: 0;
+    display: grid; place-items: center; flex-shrink: 0;
   }
   .brand h1 { margin: 0; font-size: 1.25rem; letter-spacing: -0.02em; }
   .brand p { margin: 2px 0 0; font-size: 0.82rem; color: var(--muted); }
@@ -457,59 +538,32 @@ DASHBOARD_HTML = r"""<!doctype html>
     background: var(--panel); border: 1px solid var(--border);
     font-variant-numeric: tabular-nums;
   }
-  .dot {
-    width: 8px; height: 8px; border-radius: 50%;
-    background: var(--muted); display: inline-block; flex-shrink: 0;
-  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; flex-shrink: 0; }
   .dot.ok { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
   .dot.err { background: var(--rose); box-shadow: 0 0 8px var(--rose); }
   .dot.pulse { animation: pulse 1.6s infinite; }
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.35; }
-  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
-  /* Main layout */
-  .layout {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 390px;
-    gap: 20px;
-    align-items: start;
-  }
-  @media (max-width: 980px) {
-    .layout { grid-template-columns: 1fr; }
-  }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 20px; align-items: start; }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
   .stack { display: flex; flex-direction: column; gap: 16px; }
   .card {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 16px;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 16px;
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
   }
-  .card-head {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 10px; margin-bottom: 12px;
-  }
-  .card-title {
-    margin: 0; font-size: 0.88rem; font-weight: 700;
-    text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
-  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .card-title { margin: 0; font-size: 0.88rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 
-  /* Spectator stage */
   .stage { display: flex; flex-direction: column; gap: 12px; align-items: center; }
   .stage-bar {
     width: 100%; max-width: 580px;
     display: flex; align-items: center; justify-content: space-between;
     gap: 10px; padding: 10px 14px;
-    background: var(--panel-2); border: 1px solid var(--border);
-    border-radius: 10px;
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
   }
   .player-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .color-swatch {
-    width: 14px; height: 14px; border-radius: 4px; flex-shrink: 0;
-    border: 1px solid #475569;
-  }
+  .color-swatch { width: 14px; height: 14px; border-radius: 4px; flex-shrink: 0; border: 1px solid #475569; }
   .color-swatch.w { background: #f8fafc; }
   .color-swatch.b { background: #0f172a; border-color: #94a3b8; }
   .player-name { font-weight: 700; font-size: 0.96rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -519,71 +573,95 @@ DASHBOARD_HTML = r"""<!doctype html>
     background: var(--sky-bg); color: var(--sky); border: 1px solid rgba(56, 189, 248, 0.35);
     white-space: nowrap;
   }
-  .turn-chip.check {
-    background: var(--rose-bg); color: #fda4af; border-color: rgba(244, 63, 94, 0.45);
+  .turn-chip.mine { background: var(--emerald-bg); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.45); }
+  .turn-chip.check { background: var(--rose-bg); color: #fda4af; border-color: rgba(244, 63, 94, 0.45); }
+
+  .play-hint {
+    width: 100%; max-width: 580px;
+    padding: 7px 12px; border-radius: 8px;
+    font-size: 0.8rem; color: var(--muted);
+    background: rgba(13, 21, 38, 0.7); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .play-hint.my-turn {
+    color: #a7f3d0; background: var(--emerald-bg); border-color: rgba(16, 185, 129, 0.45);
+    font-weight: 600;
   }
 
   .board-frame {
-    position: relative;
-    width: 100%;
-    max-width: 580px;
-    aspect-ratio: 1 / 1;
-    border-radius: 10px;
-    overflow: hidden;
+    position: relative; width: 100%; max-width: 580px; aspect-ratio: 1 / 1;
+    border-radius: 10px; overflow: hidden;
     border: 2px solid var(--border-hi);
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
     background: var(--sq-dark);
   }
   .board-grid {
     width: 100%; height: 100%;
-    display: grid;
-    grid-template-columns: repeat(8, 1fr);
-    grid-template-rows: repeat(8, 1fr);
+    display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr);
   }
-  .sq {
-    position: relative;
-    display: flex; align-items: center; justify-content: center;
-    user-select: none;
-  }
+  .sq { position: relative; display: flex; align-items: center; justify-content: center; user-select: none; }
   .sq.light { background: var(--sq-light); color: #334155; }
   .sq.dark { background: var(--sq-dark); color: #e2e8f0; }
   .sq.hl.light { background: var(--sq-hl-light); }
   .sq.hl.dark { background: var(--sq-hl-dark); }
+  .sq.playable { cursor: pointer; }
+  .sq.selected::before {
+    content: ""; position: absolute; inset: 0; z-index: 0;
+    background: rgba(16, 185, 129, 0.36);
+    box-shadow: inset 0 0 0 3px #10b981;
+  }
+  .sq.target::after {
+    content: ""; position: absolute; z-index: 2; pointer-events: none;
+    width: 28%; height: 28%; border-radius: 50%;
+    background: rgba(15, 23, 42, 0.42);
+  }
+  .sq.target.capture::after {
+    width: 86%; height: 86%; background: transparent;
+    border: 5px solid rgba(15, 23, 42, 0.42);
+  }
   .sq.in-check::after {
-    content: "";
-    position: absolute; inset: 0;
+    content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
     background: radial-gradient(circle, rgba(244, 63, 94, 0.85) 0%, rgba(244, 63, 94, 0.15) 68%, transparent 100%);
-    pointer-events: none;
   }
   .sq svg {
     position: relative; z-index: 1;
     width: 84%; height: 84%;
     filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.25));
+    pointer-events: none;
   }
   .coord-r, .coord-f {
     position: absolute; z-index: 0;
-    font-size: clamp(9px, 1.3vw, 11px);
-    font-weight: 700; opacity: 0.72; pointer-events: none;
-    line-height: 1;
+    font-size: clamp(9px, 1.3vw, 11px); font-weight: 700; opacity: 0.72;
+    pointer-events: none; line-height: 1;
   }
   .coord-r { top: 3px; left: 4px; }
   .coord-f { bottom: 3px; right: 4px; }
 
-  .empty-banner {
-    position: absolute; inset: 0; z-index: 4;
-    background: rgba(11, 17, 32, 0.68);
-    backdrop-filter: blur(2px);
+  .promo-overlay, .empty-banner {
+    position: absolute; inset: 0; z-index: 5;
+    background: rgba(11, 17, 32, 0.76); backdrop-filter: blur(2px);
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    text-align: center; padding: 24px;
+    text-align: center; padding: 24px; gap: 12px;
   }
+  .promo-box {
+    background: var(--panel); border: 1px solid var(--border-hi);
+    border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  }
+  .promo-choices { display: flex; gap: 8px; justify-content: center; }
+  .promo-btn {
+    width: 58px; height: 58px; padding: 6px;
+    display: grid; place-items: center; border-radius: 10px;
+    background: var(--sq-dark); border: 1px solid var(--border-hi);
+  }
+  .promo-btn:hover { background: #748fab; }
+  .promo-btn svg { width: 100%; height: 100%; }
   .empty-banner h2 { margin: 0 0 6px; font-size: 1.15rem; }
   .empty-banner p { margin: 0; font-size: 0.88rem; color: var(--muted); max-width: 340px; }
 
-  /* Controls */
   .controls {
     width: 100%; max-width: 580px;
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 8px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
   }
   .btn-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   button {
@@ -595,21 +673,15 @@ DASHBOARD_HTML = r"""<!doctype html>
   }
   button:hover:not(:disabled) { background: #23334e; border-color: #4d6b91; }
   button:disabled { opacity: 0.4; cursor: default; }
-  button.primary {
-    background: #0284c7; border-color: #38bdf8; color: #fff;
-  }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
   button.primary:hover:not(:disabled) { background: #0369a1; }
-  button.live-btn.active {
-    background: var(--emerald-bg); border-color: var(--emerald); color: #6ee7b7;
-  }
+  button.live-btn.active { background: var(--emerald-bg); border-color: var(--emerald); color: #6ee7b7; }
   .status-line {
     width: 100%; max-width: 580px;
     display: flex; align-items: center; justify-content: space-between;
-    gap: 10px; font-size: 0.82rem; color: var(--muted);
-    font-family: var(--mono);
+    gap: 10px; font-size: 0.82rem; color: var(--muted); font-family: var(--mono);
   }
 
-  /* Badges */
   .badge {
     display: inline-flex; align-items: center; gap: 5px;
     padding: 2px 8px; border-radius: 999px;
@@ -621,35 +693,20 @@ DASHBOARD_HTML = r"""<!doctype html>
   .badge.online { background: var(--sky-bg); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
   .badge.off { background: rgba(100, 116, 139, 0.15); color: #94a3b8; border: 1px solid #334155; }
 
-  /* Moves table */
   .moves-box {
-    max-height: 220px;
-    overflow-y: auto;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: #0d1526;
-    font-family: var(--mono);
-    font-size: 0.84rem;
+    max-height: 220px; overflow-y: auto;
+    border: 1px solid var(--border); border-radius: 8px;
+    background: #0d1526; font-family: var(--mono); font-size: 0.84rem;
     font-variant-numeric: tabular-nums;
   }
-  .move-row {
-    display: grid;
-    grid-template-columns: 38px 1fr 1fr;
-    border-bottom: 1px solid rgba(37, 51, 74, 0.5);
-  }
+  .move-row { display: grid; grid-template-columns: 38px 1fr 1fr; border-bottom: 1px solid rgba(37, 51, 74, 0.5); }
   .move-row:last-child { border-bottom: none; }
-  .move-num {
-    padding: 5px 8px; color: var(--muted); text-align: right;
-    background: rgba(255, 255, 255, 0.02);
-  }
-  .move-cell {
-    padding: 5px 10px; cursor: pointer; border-radius: 4px; margin: 1px;
-  }
+  .move-num { padding: 5px 8px; color: var(--muted); text-align: right; background: rgba(255, 255, 255, 0.02); }
+  .move-cell { padding: 5px 10px; cursor: pointer; border-radius: 4px; margin: 1px; }
   .move-cell:hover { background: #1e2d47; }
   .move-cell.active { background: #0369a1; color: #fff; font-weight: 700; }
   .empty-note { padding: 14px; text-align: center; color: var(--muted); font-size: 0.82rem; }
 
-  /* Lists */
   .list { display: flex; flex-direction: column; gap: 8px; }
   .match-item {
     display: flex; flex-direction: column; gap: 5px;
@@ -672,20 +729,13 @@ DASHBOARD_HTML = r"""<!doctype html>
   .board-row-left { min-width: 0; }
   .board-row-name { font-weight: 600; font-size: 0.86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .board-row-sub { font-family: var(--mono); font-size: 0.72rem; color: var(--muted); }
-  details summary {
-    cursor: pointer; font-size: 0.78rem; color: var(--muted);
-    margin-top: 8px; user-select: none;
-  }
+  details summary { cursor: pointer; font-size: 0.78rem; color: var(--muted); margin-top: 8px; user-select: none; }
   details summary:hover { color: var(--text); }
 
-  /* Form */
   .form-grid { display: flex; flex-direction: column; gap: 8px; }
   input {
-    font: inherit; font-size: 0.86rem;
-    padding: 8px 10px; border-radius: 8px;
-    border: 1px solid var(--border-hi);
-    background: #0d1526; color: var(--text);
-    width: 100%;
+    font: inherit; font-size: 0.86rem; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--border-hi); background: #0d1526; color: var(--text); width: 100%;
   }
   input:focus { outline: none; border-color: var(--sky); }
   .feedback { font-size: 0.78rem; color: var(--emerald); min-height: 16px; }
@@ -710,7 +760,7 @@ DASHBOARD_HTML = r"""<!doctype html>
       </div>
       <div>
         <h1>Magic Chess — Servidor Central</h1>
-        <p>Centro de control y espectador en directo</p>
+        <p>Centro de control, espectador y juego web en directo</p>
       </div>
     </div>
     <div class="kpis">
@@ -722,12 +772,15 @@ DASHBOARD_HTML = r"""<!doctype html>
   </header>
 
   <main class="layout">
-    <!-- Left: Live Spectator Board -->
     <section class="card">
       <div class="stage">
         <div class="status-line">
           <span id="game-badge"><span class="badge off">Sin partida</span></span>
           <span id="game-meta">—</span>
+        </div>
+
+        <div id="play-hint" class="play-hint">
+          <span>Modo espectador</span>
         </div>
 
         <div class="stage-bar">
@@ -745,7 +798,14 @@ DASHBOARD_HTML = r"""<!doctype html>
           <div id="board" class="board-grid" role="img" aria-label="Tablero de ajedrez"></div>
           <div id="empty-banner" class="empty-banner">
             <h2>Esperando partidas</h2>
-            <p>Cuando dos tableros o bots se emparejen en el servidor, la partida aparecerá aquí en directo para poder espectearla.</p>
+            <p>Cuando dos tableros o bots se emparejen en el servidor, la partida aparecerá aquí en directo para poder verla o jugarla.</p>
+          </div>
+          <div id="promo-overlay" class="promo-overlay" style="display:none">
+            <div class="promo-box">
+              <div style="font-weight:700;font-size:0.9rem">Elige pieza de coronación</div>
+              <div id="promo-choices" class="promo-choices"></div>
+              <button id="promo-cancel" style="font-size:0.78rem">Cancelar</button>
+            </div>
           </div>
         </div>
 
@@ -776,7 +836,6 @@ DASHBOARD_HTML = r"""<!doctype html>
       </div>
     </section>
 
-    <!-- Right: Sidebar -->
     <aside class="stack">
       <div class="card">
         <div class="card-head">
@@ -811,7 +870,7 @@ DASHBOARD_HTML = r"""<!doctype html>
 
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">Conectar desde web</h2>
+          <h2 class="card-title">Jugar / Conectar desde web</h2>
         </div>
         <div class="form-grid">
           <input id="bid" placeholder="board_id (ej. board_01)" value="board_01">
@@ -880,6 +939,13 @@ function pieceSvg(ch) {
 const SVG_CACHE = {};
 "PNBRQKpnbrqk".split("").forEach(c => { SVG_CACHE[c] = pieceSvg(c); });
 
+function loadPref(key, fallback) {
+  try { return localStorage.getItem(key) || fallback; } catch (_) { return fallback; }
+}
+function savePref(key, val) {
+  try { localStorage.setItem(key, val); } catch (_) {}
+}
+
 const S = {
   selectedGameId: new URLSearchParams(location.search).get("game") || null,
   currentGame: null,
@@ -887,13 +953,21 @@ const S = {
   boards: [],
   serverTime: Math.floor(Date.now() / 1000),
   flipped: false,
+  autoFlippedGameId: null,
   viewPly: 0,
   liveMode: true,
+  myBoardId: loadPref("mc_board_id", "board_01"),
+  selectedSq: null,
+  pendingPromo: null,
+  sendingMove: false,
   lastBoardKey: "",
   lastMovesKey: "",
 };
 
 const $ = id => document.getElementById(id);
+$("bid").value = S.myBoardId;
+$("pname").value = loadPref("mc_player_name", "");
+
 function esc(v) {
   return String(v ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 }
@@ -902,7 +976,7 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.remove("show"), 2000);
+  toast._t = setTimeout(() => el.classList.remove("show"), 2200);
 }
 function relTime(ts) {
   if (!ts) return "nunca";
@@ -951,9 +1025,63 @@ function getViewedState() {
   return { fen, lastMove, inCheck, totalPlies, ply, turn };
 }
 
-function renderBoard() {
+function myRoleInGame(g) {
+  if (!g || !S.myBoardId) return null;
+  if (g.white_board_id === S.myBoardId) return "white";
+  if (g.black_board_id === S.myBoardId) return "black";
+  return null;
+}
+
+function canMoveNow() {
+  const g = S.currentGame;
+  if (!g || g.status !== "active" || S.sendingMove) return false;
   const st = getViewedState();
-  const key = `${st.fen}|${st.lastMove}|${st.inCheck}|${S.flipped}|${st.turn}`;
+  if (st.ply !== st.totalPlies) return false;
+  const role = myRoleInGame(g);
+  return Boolean(role && role === st.turn);
+}
+
+function legalTargetsFor(sq) {
+  const g = S.currentGame;
+  if (!g || !sq || !Array.isArray(g.legal_moves)) return new Set();
+  const out = new Set();
+  for (const uci of g.legal_moves) {
+    if (uci.slice(0, 2) === sq) out.add(uci.slice(2, 4));
+  }
+  return out;
+}
+
+function renderPromo() {
+  const overlay = $("promo-overlay");
+  if (!S.pendingPromo) {
+    overlay.style.display = "none";
+    return;
+  }
+  const isW = S.pendingPromo.color === "white";
+  const labels = { q: "Dama", r: "Torre", b: "Alfil", n: "Caballo" };
+  $("promo-choices").innerHTML = ["q", "r", "b", "n"].map(p => {
+    const uci = `${S.pendingPromo.from}${S.pendingPromo.to}${p}`;
+    const ch = isW ? p.toUpperCase() : p;
+    return `<button class="promo-btn" data-uci="${uci}" title="${labels[p]}" aria-label="${labels[p]}">${SVG_CACHE[ch]}</button>`;
+  }).join("");
+  overlay.style.display = "flex";
+}
+
+function renderBoard() {
+  const g = S.currentGame;
+  const st = getViewedState();
+  const role = myRoleInGame(g);
+  const playable = canMoveNow();
+  if (!playable && (S.selectedSq || S.pendingPromo)) {
+    S.selectedSq = null;
+    S.pendingPromo = null;
+    renderPromo();
+  }
+
+  const targets = playable && S.selectedSq ? legalTargetsFor(S.selectedSq) : new Set();
+  const targetStr = [...targets].sort().join(",");
+  const key = `${st.fen}|${st.lastMove}|${st.inCheck}|${S.flipped}|${st.turn}|${playable}|${S.selectedSq || ""}|${targetStr}`;
+
   if (key !== S.lastBoardKey) {
     S.lastBoardKey = key;
     const rows = parseFen(st.fen);
@@ -971,17 +1099,27 @@ function renderBoard() {
         const cls = ["sq", (r + c) % 2 === 0 ? "light" : "dark"];
         if (sqName === hlFrom || sqName === hlTo) cls.push("hl");
         if (checkKing && piece === checkKing) cls.push("in-check");
+        if (S.selectedSq === sqName) cls.push("selected");
+        const isTarget = targets.has(sqName);
+        if (isTarget) {
+          cls.push("target");
+          if (piece || (st.fen.split(" ")[3] === sqName && S.selectedSq && (rows[8 - Number(S.selectedSq[1])][FILES.indexOf(S.selectedSq[0])] || "").toLowerCase() === "p")) {
+            cls.push("capture");
+          }
+        }
+        const isMinePiece = playable && piece && (st.turn === "white" ? piece === piece.toUpperCase() : piece === piece.toLowerCase());
+        if (isMinePiece || isTarget) cls.push("playable");
         const rCoord = vc === 0 ? `<span class="coord-r">${8 - r}</span>` : "";
         const fCoord = vr === 7 ? `<span class="coord-f">${FILES[c]}</span>` : "";
         const svg = piece && SVG_CACHE[piece] ? SVG_CACHE[piece] : "";
-        html += `<div class="${cls.join(" ")}">${rCoord}${fCoord}${svg}</div>`;
+        html += `<div class="${cls.join(" ")}" data-sq="${sqName}" data-piece="${piece}">${rCoord}${fCoord}${svg}</div>`;
       }
     }
     $("board").innerHTML = html;
   }
 
-  const g = S.currentGame;
   $("empty-banner").style.display = g ? "none" : "flex";
+  const hint = $("play-hint");
 
   if (!g) {
     $("game-badge").innerHTML = `<span class="badge off">Sin partida</span>`;
@@ -989,6 +1127,8 @@ function renderBoard() {
     $("top-name").textContent = "Negras"; $("top-id").textContent = "—";
     $("bot-name").textContent = "Blancas"; $("bot-id").textContent = "—";
     $("top-turn").style.display = "none"; $("bot-turn").style.display = "none";
+    hint.className = "play-hint";
+    hint.innerHTML = `<span>Tu board_id actual: <code>${esc(S.myBoardId || "—")}</code></span>`;
   } else {
     const isActive = g.status === "active";
     if (isActive) {
@@ -1013,12 +1153,33 @@ function renderBoard() {
     const topHasTurn = showTurn && (topIsWhite ? st.turn === "white" : st.turn === "black");
     const botHasTurn = showTurn && !topHasTurn;
 
+    const topIsMine = role && (topIsWhite ? role === "white" : role === "black");
+    const botIsMine = role && !topIsMine;
+
     $("top-turn").style.display = topHasTurn ? "inline-flex" : "none";
     $("bot-turn").style.display = botHasTurn ? "inline-flex" : "none";
-    $("top-turn").textContent = st.inCheck ? "JAQUE" : "Turno";
-    $("bot-turn").textContent = st.inCheck ? "JAQUE" : "Turno";
-    $("top-turn").className = "turn-chip" + (st.inCheck ? " check" : "");
-    $("bot-turn").className = "turn-chip" + (st.inCheck ? " check" : "");
+    $("top-turn").textContent = st.inCheck ? "JAQUE" : (topIsMine ? "Tu turno" : "Turno");
+    $("bot-turn").textContent = st.inCheck ? "JAQUE" : (botIsMine ? "Tu turno" : "Turno");
+    $("top-turn").className = "turn-chip" + (st.inCheck ? " check" : (topIsMine ? " mine" : ""));
+    $("bot-turn").className = "turn-chip" + (st.inCheck ? " check" : (botIsMine ? " mine" : ""));
+
+    if (!isActive) {
+      hint.className = "play-hint";
+      hint.innerHTML = `<span>Partida finalizada (${esc(g.result || "—")}).</span>`;
+    } else if (st.ply < st.totalPlies) {
+      hint.className = "play-hint";
+      hint.innerHTML = `<span>Viendo historial (${st.ply}/${st.totalPlies}). Pulsa <strong>En directo</strong> para volver.</span>`;
+    } else if (role === st.turn) {
+      hint.className = "play-hint my-turn";
+      hint.innerHTML = `<span>Tu turno (${esc(S.myBoardId)}, ${role === "white" ? "blancas" : "negras"}): haz clic en una pieza para mover.</span>`;
+    } else if (role) {
+      const opp = role === "white" ? g.black_name : g.white_name;
+      hint.className = "play-hint";
+      hint.innerHTML = `<span>Esperando jugada de <strong>${esc(opp)}</strong>...</span>`;
+    } else {
+      hint.className = "play-hint";
+      hint.innerHTML = `<span>Modo espectador (tu board_id: <code>${esc(S.myBoardId || "—")}</code>).</span>`;
+    }
   }
 
   $("ply-indicator").textContent = `${st.ply} / ${st.totalPlies}`;
@@ -1095,6 +1256,11 @@ function renderLobby() {
     else staleBoards.push(b);
   }
 
+  const myBoard = S.boards.find(b => b.board_id === S.myBoardId);
+  if (myBoard && myBoard.status === "in_game" && myBoard.game_id && activeGameIds.has(myBoard.game_id)) {
+    setFeedback(`Emparejado en ${myBoard.game_id}. Juega en el tablero.`);
+  }
+
   const renderBoardRow = (b, dim) => {
     let badge;
     if (b.status === "in_game" && activeGameIds.has(b.game_id)) badge = `<span class="badge live">En partida</span>`;
@@ -1143,6 +1309,15 @@ async function fetchGameDetail(forceLive = false) {
       ? S.currentGame.moves.length : 0;
     const newLen = Array.isArray(g.moves) ? g.moves.length : 0;
     S.currentGame = g;
+
+    if (S.autoFlippedGameId !== g.game_id) {
+      const role = myRoleInGame(g);
+      if (role) {
+        S.flipped = (role === "black");
+        S.autoFlippedGameId = g.game_id;
+      }
+    }
+
     if (forceLive || S.liveMode || prevLen === 0) {
       S.viewPly = newLen;
       if (forceLive) S.liveMode = true;
@@ -1150,6 +1325,38 @@ async function fetchGameDetail(forceLive = false) {
     renderBoard();
     renderMoves();
   } catch (_) {}
+}
+
+async function submitMove(uci) {
+  const g = S.currentGame;
+  if (!g || S.sendingMove) return;
+  S.sendingMove = true;
+  S.pendingPromo = null;
+  renderPromo();
+  try {
+    const r = await fetch("/api/games/" + encodeURIComponent(g.game_id) + "/move", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ board_id: S.myBoardId, uci }),
+    });
+    const d = await r.json();
+    if (!r.ok) {
+      toast(d.detail || "No se pudo realizar la jugada");
+      return;
+    }
+    S.selectedSq = null;
+    S.currentGame = d;
+    S.viewPly = Array.isArray(d.moves) ? d.moves.length : 0;
+    S.liveMode = true;
+    renderBoard();
+    renderMoves();
+    setTimeout(refresh, 300);
+  } catch (_) {
+    toast("Error de red al enviar la jugada");
+  } finally {
+    S.sendingMove = false;
+    renderBoard();
+  }
 }
 
 async function refresh() {
@@ -1171,8 +1378,9 @@ async function refresh() {
 
       const exists = S.selectedGameId && S.games.some(g => g.game_id === S.selectedGameId);
       if (!S.selectedGameId || (!exists && !S.currentGame)) {
+        const myActive = S.games.find(g => g.status === "active" && myRoleInGame(g));
         const firstActive = S.games.find(g => g.status === "active");
-        const pick = firstActive || S.games[0] || null;
+        const pick = myActive || firstActive || S.games[0] || null;
         if (pick) selectGame(pick.game_id, false);
       }
       renderLobby();
@@ -1186,7 +1394,10 @@ async function refresh() {
 
 function selectGame(gid, pushUrl = true) {
   S.selectedGameId = gid;
+  S.selectedSq = null;
+  S.pendingPromo = null;
   S.liveMode = true;
+  renderPromo();
   if (pushUrl) {
     const url = new URL(location.href);
     url.searchParams.set("game", gid);
@@ -1202,9 +1413,74 @@ function stepPly(deltaOrAbs, isAbs = false) {
   const target = isAbs ? deltaOrAbs : st.ply + deltaOrAbs;
   S.viewPly = Math.max(0, Math.min(target, st.totalPlies));
   S.liveMode = (S.viewPly === st.totalPlies);
+  S.selectedSq = null;
+  S.pendingPromo = null;
+  renderPromo();
   renderBoard();
   renderMoves();
 }
+
+$("board").addEventListener("click", e => {
+  const sqEl = e.target.closest(".sq");
+  if (!sqEl || !canMoveNow() || S.pendingPromo) return;
+  const sq = sqEl.dataset.sq;
+  const piece = sqEl.dataset.piece || "";
+  const g = S.currentGame;
+  const st = getViewedState();
+  const legal = Array.isArray(g.legal_moves) ? g.legal_moves : [];
+  const isMine = piece && (st.turn === "white" ? piece === piece.toUpperCase() : piece === piece.toLowerCase());
+
+  if (S.selectedSq) {
+    if (sq === S.selectedSq) {
+      S.selectedSq = null;
+      renderBoard();
+      return;
+    }
+    const matches = legal.filter(m => m.slice(0, 2) === S.selectedSq && m.slice(2, 4) === sq);
+    if (matches.length === 1) {
+      submitMove(matches[0]);
+      return;
+    }
+    if (matches.length > 1) {
+      S.pendingPromo = { from: S.selectedSq, to: sq, color: st.turn, options: matches };
+      renderPromo();
+      return;
+    }
+    if (isMine) {
+      S.selectedSq = sq;
+      renderBoard();
+      return;
+    }
+    S.selectedSq = null;
+    renderBoard();
+  } else if (isMine) {
+    S.selectedSq = sq;
+    renderBoard();
+  }
+});
+
+$("promo-choices").addEventListener("click", e => {
+  const btn = e.target.closest("[data-uci]");
+  if (btn) submitMove(btn.dataset.uci);
+});
+$("promo-cancel").addEventListener("click", () => {
+  S.pendingPromo = null;
+  S.selectedSq = null;
+  renderPromo();
+  renderBoard();
+});
+
+$("bid").addEventListener("input", () => {
+  S.myBoardId = $("bid").value.trim();
+  savePref("mc_board_id", S.myBoardId);
+  S.selectedSq = null;
+  S.pendingPromo = null;
+  renderPromo();
+  renderBoard();
+});
+$("pname").addEventListener("input", () => {
+  savePref("mc_player_name", $("pname").value.trim());
+});
 
 $("games-list").addEventListener("click", e => {
   const item = e.target.closest("[data-game-id]");
@@ -1264,6 +1540,8 @@ $("btn-save-name").addEventListener("click", async () => {
 $("btn-join").addEventListener("click", async () => {
   const b = $("bid").value.trim(), p = $("pname").value.trim();
   if (!b) return setFeedback("Indica un board_id.", true);
+  S.myBoardId = b;
+  savePref("mc_board_id", b);
   try {
     const r = await fetch("/api/lobby/join", {
       method: "POST",
@@ -1272,8 +1550,8 @@ $("btn-join").addEventListener("click", async () => {
     });
     const d = await r.json();
     if (!r.ok) throw new Error();
-    if (d.status === "matched" && d.game?.game_id) {
-      setFeedback(`Emparejado en ${d.game.game_id}.`);
+    if ((d.status === "matched" || d.status === "in_game") && d.game?.game_id) {
+      setFeedback(`Emparejado en ${d.game.game_id}. Juega en el tablero.`);
       selectGame(d.game.game_id, true);
     } else {
       setFeedback(`Buscando rival... (${d.queue_size || 1} en cola)`);
@@ -1345,10 +1623,21 @@ def get_game(game_id: str):
         game = hub.games.get(game_id)
         if not game:
             raise HTTPException(status_code=404, detail="Partida no encontrada")
-        return {
-            **game,
-            "move_count": len(game.get("moves", [])),
-        }
+        return hub._game_detail(game)
+
+
+@app.post("/api/games/{game_id}/move")
+def post_move(game_id: str, req: MoveRequest):
+    try:
+        return hub.submit_move(game_id, req.board_id, req.uci)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 if __name__ == "__main__":
