@@ -74,6 +74,8 @@ int lastClkState = HIGH;
 unsigned long btnDownMs = 0;
 bool btnPressed = false;
 bool longPressHandled = false;
+bool cancelRequestPending = false;
+bool abortRequestPending = false;
 
 void sendStartSession() {
   JsonDocument doc;
@@ -155,7 +157,8 @@ void renderClockView(Adafruit_GC9A01A& disp, bool isBlackPerspective) {
     drawCenteredText(disp, "MODO LIBRE", 156, 2, GC9A01A_WHITE);
   }
 
-  drawCenteredText(disp, "[Mantener 2s: Salir]", 196, 1, 0x7BEF);
+  drawCenteredText(disp, abortRequestPending ? "Abandonando..." : "[Mantener 2s: Salir]",
+                   196, 1, 0x7BEF);
 }
 
 void renderScreen() {
@@ -197,7 +200,8 @@ void renderScreen() {
   else if (uiState == STATE_SEARCHING) {
     drawCenteredText(tft, "LICHESS ONLINE", 66, 2, GC9A01A_YELLOW);
     drawCenteredText(tft, "Buscando rival...", 114, 2, GC9A01A_WHITE);
-    drawCenteredText(tft, "Pulsa para cancelar", 168, 1, GC9A01A_LIGHTGREY);
+    drawCenteredText(tft, cancelRequestPending ? "Cancelando..." : "Pulsa para cancelar",
+                     168, 1, GC9A01A_LIGHTGREY);
   }
   else if (uiState == STATE_PROMOTION) {
     tft.drawCircle(120, 120, 116, GC9A01A_YELLOW);
@@ -223,6 +227,20 @@ void rotateEncoder(int dir) {
   renderScreen();
 }
 
+void requestSearchCancel() {
+  if (!cancelRequestPending) {
+    cancelRequestPending = true;
+    sendSimpleEvent("cancel_search");
+  }
+}
+
+void requestGameAbort() {
+  if (!abortRequestPending) {
+    abortRequestPending = true;
+    sendSimpleEvent("abort_game");
+  }
+}
+
 void onShortPress() {
   if (uiState == STATE_MENU) {
     if (menuIndex == 4) {
@@ -238,9 +256,12 @@ void onShortPress() {
   }
   else if (uiState == STATE_SELECT_CLOCK) {
     if (menuIndex == 3) { // Local 2P empieza directo tras elegir reloj
+      colorIndex = 0;
       myColor = "white"; currentTurn = "white"; lastMove = "LOCAL";
       useClock = (CLOCK_SECS[clockIndex] > 0);
       wTimeSec = bTimeSec = CLOCK_SECS[clockIndex];
+      cancelRequestPending = false;
+      abortRequestPending = false;
       lastTickMs = millis();
       uiState = STATE_PLAYING;
       sendStartSession();
@@ -256,13 +277,14 @@ void onShortPress() {
     wTimeSec = bTimeSec = CLOCK_SECS[clockIndex];
     inCheck = false;
     robotBusy = false;
+    cancelRequestPending = false;
+    abortRequestPending = false;
     lastTickMs = millis();
     uiState = (menuIndex == 1) ? STATE_SEARCHING : STATE_PLAYING;
     sendStartSession();
   }
   else if (uiState == STATE_SEARCHING) {
-    sendSimpleEvent("cancel_search");
-    uiState = STATE_MENU;
+    requestSearchCancel();
   }
   else if (uiState == STATE_PLAYING) {
     sendSimpleEvent("confirm");
@@ -276,13 +298,9 @@ void onShortPress() {
 
 void onLongPress() {
   if (uiState == STATE_PLAYING) {
-    sendSimpleEvent("abort_game");
-    uiState = STATE_MENU;
-    renderScreen();
+    requestGameAbort();
   } else if (uiState == STATE_SEARCHING) {
-    sendSimpleEvent("cancel_search");
-    uiState = STATE_MENU;
-    renderScreen();
+    requestSearchCancel();
   } else if (uiState != STATE_MENU) {
     uiState = STATE_MENU;
     renderScreen();
@@ -315,7 +333,38 @@ void handleSerialInput() {
     if (deserializeJson(doc, line) != DeserializationError::Ok) return;
 
     const char* ev = doc["event"] | "";
-    if (strcmp(ev, "match_assigned") == 0) {
+    if (strcmp(ev, "start_rejected") == 0) {
+      cancelRequestPending = false;
+      abortRequestPending = false;
+      uiState = STATE_MENU;
+      renderScreen();
+    }
+    else if (strcmp(ev, "color_assigned") == 0) {
+      myColor = doc["your_color"] | "white";
+      renderScreen();
+    }
+    else if (strcmp(ev, "search_cancelled") == 0) {
+      cancelRequestPending = false;
+      if (uiState == STATE_SEARCHING) uiState = STATE_MENU;
+      renderScreen();
+    }
+    else if (strcmp(ev, "search_cancel_failed") == 0) {
+      cancelRequestPending = false;
+      renderScreen();
+    }
+    else if (strcmp(ev, "game_ended") == 0) {
+      abortRequestPending = false;
+      cancelRequestPending = false;
+      uiState = STATE_MENU;
+      renderScreen();
+    }
+    else if (strcmp(ev, "abort_rejected") == 0) {
+      abortRequestPending = false;
+      renderScreen();
+    }
+    else if (strcmp(ev, "match_assigned") == 0) {
+      cancelRequestPending = false;
+      abortRequestPending = false;
       myColor     = doc["your_color"] | "white";
       currentTurn = "white";
       lastMove    = "INICIO";

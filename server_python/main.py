@@ -7,8 +7,10 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
+import random
 import time
 from threading import Timer
+import requests
 import uvicorn
 from server_python.azure_adapter import AzureRemoteAdapter
 from server_python.config import Settings
@@ -24,6 +26,76 @@ from engine_core.engine import choose_move
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 LOG = logging.getLogger(__name__)
+
+HMI_MODE_MAP = {
+    0: "remote",
+    1: "engine",
+    2: "local",
+    3: "demo",
+    "remote": "remote",
+    "engine": "engine",
+    "local": "local",
+    "demo": "demo",
+    "lichess_online": "remote",
+    "offline_ai": "engine",
+    "local_2p": "local",
+}
+
+
+def normalize_hmi_mode(value) -> str:
+    if type(value) is int and value in HMI_MODE_MAP:
+        return HMI_MODE_MAP[value]
+    if isinstance(value, str):
+        key = value.strip().lower()
+        if key == "lichess_ai":
+            raise ValueError("HMI mode 'lichess_ai' is not supported yet")
+        if key in HMI_MODE_MAP:
+            return HMI_MODE_MAP[key]
+    raise ValueError(f"Unsupported HMI game mode: {value!r}")
+
+
+def normalize_hmi_color(value, legacy_sub=None) -> str:
+    if value is None and legacy_sub is not None:
+        if type(legacy_sub) is int and legacy_sub in (0, 1):
+            return "white" if legacy_sub == 0 else "black"
+        raise ValueError(f"Unsupported legacy HMI color selector: {legacy_sub!r}")
+    if isinstance(value, str):
+        color = value.strip().lower()
+        if color in ("white", "black"):
+            return color
+        if color == "random":
+            return random.choice(("white", "black"))
+    raise ValueError(f"Unsupported HMI color: {value!r}")
+
+
+def cancel_hmi_search(azure, publish_ui) -> bool:
+    if azure is None:
+        publish_ui({"event": "search_cancel_failed", "reason": "Azure matchmaking is disabled"})
+        return False
+    try:
+        result = azure.cancel_search()
+    except RuntimeError as exc:
+        LOG.warning("Azure matchmaking cancellation failed: %s", exc)
+        publish_ui({"event": "search_cancel_failed", "reason": str(exc)})
+        return False
+    if result.get("status") == "left":
+        publish_ui({"event": "search_cancelled"})
+        return True
+    publish_ui({
+        "event": "search_cancel_failed",
+        "reason": "A match may already have been assigned; waiting for its assignment event",
+    })
+    return False
+
+
+def abort_external_game(mode: str, azure, lichess) -> str:
+    if mode == "remote" and azure is not None and azure.match_id:
+        azure.resign_active_match()
+        return "pending"
+    if mode == "lichess" and lichess is not None and lichess.game_id:
+        lichess.abort_or_resign()
+        return "complete"
+    raise SessionError("Abort is supported only for an active Azure or Lichess game")
 
 
 def main():
@@ -110,24 +182,64 @@ def main():
             elif topic == f"{base}/ui/event":
                 event = msg.get("event")
                 if event == "find_match":
+                    requested_mode = msg.get("mode")
+                    try:
+                        if (requested_mode is not None
+                                and normalize_hmi_mode(requested_mode) != "remote"):
+                            raise ValueError("find_match requires a remote matchmaking mode")
+                    except ValueError as exc:
+                        LOG.warning("Rejected HMI matchmaking request: %s", exc)
+                        publish_ui({"event": "start_rejected", "reason": str(exc)})
+                        return
+                    if outbound["azure"] is None:
+                        LOG.warning("Rejected HMI matchmaking request: Azure remote matchmaking is disabled")
+                        publish_ui({
+                            "event": "start_rejected",
+                            "reason": "Azure remote matchmaking is disabled",
+                        })
+                        return
                     with session.lock:
                         if not session.history:
                             session.mode = "remote"
-                    if outbound["azure"] is None:
-                        raise SessionError("Azure remote matchmaking is disabled")
                     outbound["azure"].find_match()
                 elif event == "start_game":
-                    mode = {0: "remote", 1: "engine", 2: "local", 3: "demo"}.get(msg.get("mode"))
-                    if mode is None:
-                        raise SessionError("Unsupported game mode")
+                    try:
+                        raw_mode = msg.get("mode")
+                        mode = normalize_hmi_mode(raw_mode)
+                        color = None
+                        if mode in ("engine", "local"):
+                            legacy_sub = msg.get("sub", 0) if type(raw_mode) is int else None
+                            color = normalize_hmi_color(msg.get("color"), legacy_sub=legacy_sub)
+                    except ValueError as exc:
+                        LOG.warning("Rejected HMI start request: %s", exc)
+                        publish_ui({"event": "start_rejected", "reason": str(exc)})
+                        return
+                    if mode == "remote" and outbound["azure"] is None:
+                        LOG.warning("Rejected HMI start request: Azure remote matchmaking is disabled")
+                        publish_ui({
+                            "event": "start_rejected",
+                            "reason": "Azure remote matchmaking is disabled",
+                        })
+                        return
                     with session.lock:
                         session.mode = mode
-                    if msg.get("mode") in (1, 2):
-                        session.set_board_color("white" if msg.get("sub", 0) == 0 else "black")
-                    if msg.get("mode") == 0:
-                        if outbound["azure"] is None:
-                            raise SessionError("Azure remote matchmaking is disabled")
+                    if mode in ("engine", "local"):
+                        session.set_board_color(color)
+                        publish_ui({"event": "color_assigned", "your_color": color})
+                    if mode == "remote":
                         outbound["azure"].find_match()
+                elif event == "cancel_search":
+                    cancel_hmi_search(outbound["azure"], publish_ui)
+                elif event == "abort_game":
+                    try:
+                        abort_status = abort_external_game(
+                            session.mode, outbound["azure"], outbound["lichess"])
+                    except (SessionError, RuntimeError, requests.RequestException) as exc:
+                        LOG.warning("HMI abort rejected: %s", exc)
+                        publish_ui({"event": "abort_rejected", "reason": str(exc)})
+                    else:
+                        if abort_status == "complete":
+                            publish_ui({"event": "game_ended"})
                 elif event in ("confirm", "clock_tap"):
                     confirm_human()
                 elif event == "promotion_selected":
@@ -224,6 +336,13 @@ def main():
             {"event": "match_assigned", "match_id": match_id,
              "your_color": your_color, "time_sec": time_sec})
 
+    def on_azure_game_over(event: dict):
+        publish_ui({
+            "event": "game_ended",
+            "result": event.get("result"),
+            "reason": event.get("reason"),
+        })
+
     def on_azure_opponent_move(uci_move: str):
         try:
             session.accept_external(uci_move, "azure_remote")
@@ -237,7 +356,8 @@ def main():
     azure_enabled = os.getenv("MAGIC_AZURE_ENABLED", "1") == "1"
     if azure_enabled:
         outbound["azure"] = AzureRemoteAdapter(
-            settings.board_id, on_azure_match_start, on_azure_opponent_move)
+            settings.board_id, on_azure_match_start, on_azure_opponent_move,
+            on_game_over=on_azure_game_over)
 
     remote_transport = None
     if session.mode == "remote" and outbound["azure"] is None:
