@@ -27,4 +27,5 @@
 
 - No internet is needed for local play (Pi may also host a private hotspot). Lichess and a remote broker require internet.
 - No hardcoded credentials. Keep `secrets.h` and `.env` private. Do not expose port 1883 or the HTTP API directly to the internet.
+- In the Azure deployment, Caddy terminates HTTPS on port `443` (`https://magicchess-joel.duckdns.org`) and proxies to `127.0.0.1:8000`, while Mosquitto serves MQTT over TLS on port `8883` (`158.158.16.159`) with `ca.crt`, user credentials, and ACLs.
 - `MAX_WAYPOINTS`, magnetic coupling, servo angles, mechanical reach and actual path clearance need bench verification before enabling motor output.

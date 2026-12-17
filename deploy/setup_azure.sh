@@ -9,7 +9,7 @@ sudo apt-get install -y mosquitto mosquitto-clients python3-pip python3-venv
 
 sudo mosquitto_passwd -b -c /etc/mosquitto/passwd magicchess magic2026
 sudo tee /etc/mosquitto/conf.d/magicchess.conf > /dev/null << 'EOF'
-listener 1883 0.0.0.0
+listener 8883 0.0.0.0
 allow_anonymous false
 password_file /etc/mosquitto/passwd
 EOF
@@ -31,7 +31,9 @@ Wants=network-online.target
 User=$USER
 WorkingDirectory=$REPO_DIR
 Environment=CLOUD_MQTT_HOST=127.0.0.1
-Environment=CLOUD_MQTT_PORT=1883
+Environment=CLOUD_MQTT_PORT=8883
+Environment=CLOUD_MQTT_TLS=1
+Environment=CLOUD_HTTP_HOST=127.0.0.1
 Environment=CLOUD_MQTT_USER=magicchess
 Environment=CLOUD_MQTT_PASS=magic2026
 Environment=CLOUD_HTTP_HOST=0.0.0.0
@@ -46,4 +48,4 @@ EOF
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now magicchess-cloud
-echo "Servidor central Magic Chess activo en puerto 1883 (MQTT) y 8000 (API)."
+echo "Servidor central Magic Chess activo en 8883 (MQTT TLS) y 127.0.0.1:8000 detras de Caddy (HTTPS 443)."
