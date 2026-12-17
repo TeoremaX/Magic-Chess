@@ -1,4 +1,4 @@
-"""Servidor Central Magic Chess (API + Auth/Elo + Espectador + Juego Web/Premove/Flechas)."""
+"""Servidor Central Magic Chess v2.4.0 (Bots en servidor + Auth/Elo + Web Visual + MQTT)."""
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
@@ -10,13 +10,16 @@ import os
 import random
 import re
 import secrets
+import shutil
 import ssl
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from uuid import uuid4
 
 import chess
+import chess.engine
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 import paho.mqtt.client as mqtt
@@ -39,6 +42,7 @@ MAX_SAVED_GAMES = 60
 MAX_SAVED_SESSIONS = 200
 DEFAULT_ELO = 1200
 K_FACTOR = 32
+BOT_MIN_DELAY_SEC = 0.45
 
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{2,24}$")
 PROMO_MAP = {
@@ -48,6 +52,330 @@ PROMO_MAP = {
     "n": "n", "knight": "n",
 }
 
+# ---------- Motor en Python puro (sin dependencias externas) ----------
+
+INF = 100000
+MATE_SCORE = 30000
+
+PIECE_VALUES = {
+    1: 100,    # PAWN
+    2: 320,    # KNIGHT
+    3: 330,    # BISHOP
+    4: 500,    # ROOK
+    5: 900,    # QUEEN
+    6: 20000,  # KING
+}
+
+PSTS = {
+    1: [
+         0,  0,  0,  0,  0,  0,  0,  0,
+        50, 50, 50, 50, 50, 50, 50, 50,
+        10, 10, 20, 30, 30, 20, 10, 10,
+         5,  5, 10, 27, 27, 10,  5,  5,
+         0,  0,  0, 24, 24,  0,  0,  0,
+         5, -5,-10,  0,  0,-10, -5,  5,
+         5, 10, 10,-20,-20, 10, 10,  5,
+         0,  0,  0,  0,  0,  0,  0,  0,
+    ],
+    2: [
+        -50,-40,-30,-30,-30,-30,-40,-50,
+        -40,-20,  0,  0,  0,  0,-20,-40,
+        -30,  0, 10, 15, 15, 10,  0,-30,
+        -30,  5, 15, 20, 20, 15,  5,-30,
+        -30,  0, 15, 20, 20, 15,  0,-30,
+        -30,  5, 10, 15, 15, 10,  5,-30,
+        -40,-20,  0,  5,  5,  0,-20,-40,
+        -50,-40,-30,-30,-30,-30,-40,-50,
+    ],
+    3: [
+        -20,-10,-10,-10,-10,-10,-10,-20,
+        -10,  0,  0,  0,  0,  0,  0,-10,
+        -10,  0,  5, 10, 10,  5,  0,-10,
+        -10,  5,  5, 10, 10,  5,  5,-10,
+        -10,  0, 10, 10, 10, 10,  0,-10,
+        -10, 10, 10, 10, 10, 10, 10,-10,
+        -10,  5,  0,  0,  0,  0,  5,-10,
+        -20,-10,-10,-10,-10,-10,-10,-20,
+    ],
+    4: [
+         0,  0,  0,  0,  0,  0,  0,  0,
+         5, 10, 10, 10, 10, 10, 10,  5,
+        -5,  0,  0,  0,  0,  0,  0, -5,
+        -5,  0,  0,  0,  0,  0,  0, -5,
+        -5,  0,  0,  0,  0,  0,  0, -5,
+        -5,  0,  0,  0,  0,  0,  0, -5,
+        -5,  0,  0,  0,  0,  0,  0, -5,
+         0,  0,  0,  5,  5,  0,  0,  0,
+    ],
+    5: [
+        -20,-10,-10, -5, -5,-10,-10,-20,
+        -10,  0,  0,  0,  0,  0,  0,-10,
+        -10,  0,  5,  5,  5,  5,  0,-10,
+         -5,  0,  5,  5,  5,  5,  0, -5,
+          0,  0,  5,  5,  5,  5,  0, -5,
+        -10,  5,  5,  5,  5,  5,  0,-10,
+        -10,  0,  5,  0,  0,  0,  0,-10,
+        -20,-10,-10, -5, -5,-10,-10,-20,
+    ],
+}
+
+KING_MID_PST = [
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -20,-30,-30,-40,-40,-30,-30,-20,
+    -10,-20,-20,-20,-20,-20,-20,-10,
+     20, 20,  0,  0,  0,  0, 20, 20,
+     20, 30, 10,  0,  0, 10, 30, 20,
+]
+
+KING_END_PST = [
+    -50,-40,-30,-20,-20,-30,-40,-50,
+    -30,-20,-10,  0,  0,-10,-20,-30,
+    -30,-10, 20, 30, 30, 20,-10,-30,
+    -30,-10, 30, 40, 40, 30,-10,-30,
+    -30,-10, 30, 40, 40, 30,-10,-30,
+    -30,-10, 20, 30, 30, 20,-10,-30,
+    -30,-30,  0,  0,  0,  0,-30,-30,
+    -50,-30,-30,-30,-30,-30,-30,-50,
+]
+
+
+def _evaluate_board(board: chess.Board) -> int:
+    score = 0
+    non_pawn = 0
+    w_king_sq = 0
+    b_king_sq = 0
+    for sq, piece in board.piece_map().items():
+        pt = piece.piece_type
+        if pt == chess.KING:
+            if piece.color == chess.WHITE:
+                w_king_sq = chess.square_mirror(sq)
+            else:
+                b_king_sq = sq
+            continue
+        val = PIECE_VALUES[pt]
+        if pt != chess.PAWN:
+            non_pawn += val
+        pst_sq = chess.square_mirror(sq) if piece.color == chess.WHITE else sq
+        pos = PSTS[pt][pst_sq]
+        if piece.color == chess.WHITE:
+            score += val + pos
+        else:
+            score -= val + pos
+    if non_pawn <= 2600:
+        score += KING_END_PST[w_king_sq] - KING_END_PST[b_king_sq]
+    else:
+        score += KING_MID_PST[w_king_sq] - KING_MID_PST[b_king_sq]
+    return score if board.turn == chess.WHITE else -score
+
+
+def _move_order_key(board: chess.Board, mv: chess.Move) -> int:
+    score = 0
+    if board.is_capture(mv):
+        victim = board.piece_at(mv.to_square)
+        attacker = board.piece_at(mv.from_square)
+        v_val = PIECE_VALUES[victim.piece_type] if victim else PIECE_VALUES[chess.PAWN]
+        a_val = PIECE_VALUES[attacker.piece_type] if attacker else 100
+        score += 10 * v_val - a_val
+    if mv.promotion:
+        score += PIECE_VALUES[mv.promotion]
+    if board.is_castling(mv):
+        score += 60
+    return score
+
+
+def _qsearch(board: chess.Board, q_depth: int, alpha: int, beta: int, ply: int) -> int:
+    in_check = board.is_check()
+    if in_check:
+        moves = list(board.legal_moves)
+        if not moves:
+            return -MATE_SCORE + ply
+        if q_depth <= 0:
+            return _evaluate_board(board)
+    else:
+        stand_pat = _evaluate_board(board)
+        if stand_pat >= beta:
+            return beta
+        if stand_pat > alpha:
+            alpha = stand_pat
+        if q_depth <= 0:
+            return alpha
+        moves = [m for m in board.legal_moves if board.is_capture(m) or m.promotion]
+
+    moves.sort(key=lambda m: _move_order_key(board, m), reverse=True)
+    for mv in moves:
+        board.push(mv)
+        score = -_qsearch(board, q_depth - 1, -beta, -alpha, ply + 1)
+        board.pop()
+        if score >= beta:
+            return beta
+        if score > alpha:
+            alpha = score
+    return alpha
+
+
+def _negamax(board: chess.Board, depth: int, q_depth: int, alpha: int, beta: int, ply: int) -> int:
+    if board.is_insufficient_material() or board.halfmove_clock >= 100 or board.is_repetition(2):
+        return 0
+    if depth <= 0:
+        return _qsearch(board, q_depth, alpha, beta, ply)
+
+    moves = list(board.legal_moves)
+    if not moves:
+        return (-MATE_SCORE + ply) if board.is_check() else 0
+
+    moves.sort(key=lambda m: _move_order_key(board, m), reverse=True)
+    for mv in moves:
+        board.push(mv)
+        score = -_negamax(board, depth - 1, q_depth, -beta, -alpha, ply + 1)
+        board.pop()
+        if score >= beta:
+            return beta
+        if score > alpha:
+            alpha = score
+    return alpha
+
+
+def choose_python_move(board: chess.Board, depth: int, q_depth: int, noise: int = 0, max_sec: float = 6.0) -> chess.Move:
+    moves = sorted(board.legal_moves, key=lambda m: _move_order_key(board, m), reverse=True)
+    if not moves:
+        raise ValueError("Sin jugadas legales")
+    if depth <= 0:
+        return random.choice(moves)
+
+    t0 = time.perf_counter()
+    overall_best = moves[0]
+    use_ab = (noise == 0)
+
+    for cur_depth in range(1, depth + 1):
+        if cur_depth > 1 and (time.perf_counter() - t0) > max_sec:
+            break
+        if overall_best in moves:
+            moves.remove(overall_best)
+            moves.insert(0, overall_best)
+
+        iter_best_move = overall_best
+        iter_best_key = -INF
+        alpha = -INF
+        completed = True
+
+        for idx, mv in enumerate(moves):
+            if cur_depth > 1 and idx > 0 and (time.perf_counter() - t0) > max_sec:
+                completed = False
+                break
+            board.push(mv)
+            if board.is_checkmate():
+                board.pop()
+                return mv
+            if (
+                board.is_stalemate()
+                or board.is_insufficient_material()
+                or board.halfmove_clock >= 100
+                or board.is_repetition(3)
+            ):
+                score = 0
+            else:
+                ab_beta = -max(-INF + 1, alpha - 5) if (use_ab and alpha > -INF) else INF
+                score = -_negamax(board, cur_depth - 1, q_depth, -INF, ab_beta, 1)
+            board.pop()
+
+            if score >= MATE_SCORE - 500 or score <= -MATE_SCORE + 500:
+                key = score
+            else:
+                jitter = random.randint(-noise, noise) if noise > 0 else random.uniform(-2, 2)
+                key = score + jitter
+
+            if key > iter_best_key:
+                iter_best_key = key
+                iter_best_move = mv
+            if use_ab and score > alpha:
+                alpha = score
+
+        if completed or cur_depth == 1:
+            overall_best = iter_best_move
+    return overall_best
+
+
+# ---------- Catálogo de bots del servidor ----------
+
+BOT_PRESETS: list[dict] = [
+    {
+        "id": "random", "name": "Bot Caos", "elo": 400, "engine": "random",
+        "desc": "Al azar", "fallback": "random",
+    },
+    {
+        "id": "easy", "name": "Bot Fácil", "elo": 700, "engine": "python",
+        "depth": 1, "q_depth": 2, "noise": 110, "desc": "Python d1", "fallback": "easy",
+    },
+    {
+        "id": "medium", "name": "Bot Medio", "elo": 1000, "engine": "python",
+        "depth": 2, "q_depth": 3, "noise": 0, "desc": "Python d2", "fallback": "medium",
+    },
+    {
+        "id": "hard", "name": "Bot Difícil", "elo": 1300, "engine": "python",
+        "depth": 3, "q_depth": 4, "noise": 0, "desc": "Python d3", "fallback": "hard",
+    },
+    {
+        "id": "sf_1000", "name": "Stockfish ~1000", "elo": 1000, "engine": "stockfish",
+        "skill": 0, "depth": 1, "think_time": 2.0, "desc": "SF Skill 0", "fallback": "medium",
+    },
+    {
+        "id": "sf_1400", "name": "Stockfish 1400", "elo": 1400, "engine": "stockfish",
+        "uci_elo": 1400, "think_time": 0.35, "desc": "SF Elo 1400", "fallback": "hard",
+    },
+    {
+        "id": "sf_1600", "name": "Stockfish 1600", "elo": 1600, "engine": "stockfish",
+        "uci_elo": 1600, "think_time": 0.35, "desc": "SF Elo 1600", "fallback": "hard",
+    },
+    {
+        "id": "sf_1800", "name": "Stockfish 1800", "elo": 1800, "engine": "stockfish",
+        "uci_elo": 1800, "think_time": 0.45, "desc": "SF Elo 1800", "fallback": "hard",
+    },
+    {
+        "id": "sf_2200", "name": "Stockfish 2200", "elo": 2200, "engine": "stockfish",
+        "uci_elo": 2200, "think_time": 0.50, "desc": "SF Elo 2200", "fallback": "hard",
+    },
+    {
+        "id": "sf_max", "name": "Stockfish Máx", "elo": 3000, "engine": "stockfish",
+        "full_strength": True, "think_time": 0.60, "desc": "Sin límite", "fallback": "hard",
+    },
+]
+BOT_PRESETS_BY_ID: dict[str, dict] = {b["id"]: b for b in BOT_PRESETS}
+
+
+def find_stockfish_path() -> str | None:
+    candidates = [
+        os.getenv("CLOUD_STOCKFISH_PATH", "").strip(),
+        shutil.which("stockfish") or "",
+        "/usr/games/stockfish",
+        "/usr/bin/stockfish",
+        "/usr/local/bin/stockfish",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def get_bot_preset(bot_level: str | None) -> dict:
+    key = (bot_level or "medium").strip().lower()
+    if key in BOT_PRESETS_BY_ID:
+        return BOT_PRESETS_BY_ID[key]
+    aliases = {
+        "1000": "sf_1000", "1400": "sf_1400", "1600": "sf_1600",
+        "1800": "sf_1800", "2200": "sf_2200", "max": "sf_max",
+        "stockfish": "sf_1600", "pro": "hard", "facil": "easy",
+        "medio": "medium", "dificil": "hard",
+    }
+    if key in aliases:
+        return BOT_PRESETS_BY_ID[aliases[key]]
+    valid = ", ".join(BOT_PRESETS_BY_ID.keys())
+    raise ValueError(f"Nivel de bot inválido '{bot_level}'. Opciones: {valid}")
+
+
+# ---------- Utilidades Auth / Ajédrez ----------
 
 def hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str]:
     salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
@@ -70,37 +398,43 @@ def extract_bearer_token(authorization: str | None) -> str | None:
 
 
 def is_bot_identity(board_id: str, name: str | None = None) -> bool:
-    bl = (board_id or "").lower()
-    nl = (name or "").lower()
-    return (
-        bl.startswith("bot")
-        or bl.startswith("sf_")
-        or nl.startswith("bot_")
-        or nl.startswith("bot ")
-        or nl.startswith("stockfish")
+    bl = (board_id or "").strip().lower()
+    nl = (name or "").strip().lower()
+    return bool(
+        re.match(r"^(srv_bot_|sf_|bot([_-]|\d|$))", bl)
+        or re.match(r"^(bot([_-]|\s|\d|$)|stockfish)", nl)
     )
 
 
 def infer_bot_elo(board_id: str, name: str | None = None) -> int:
+    bl = (board_id or "").strip().lower()
+    if bl.startswith("srv_bot_"):
+        pid = bl[len("srv_bot_"):]
+        if pid in BOT_PRESETS_BY_ID:
+            return int(BOT_PRESETS_BY_ID[pid]["elo"])
     text = f"{name or ''} {board_id or ''}"
-    m = re.search(r"(\d{3,4})", text)
+    m = re.search(r"(?:elo|stockfish|sf)[\s_-]*(\d{3,4})(?!\d)", text, re.IGNORECASE)
+    if not m:
+        m = re.search(r"(?<![a-z0-9])(\d{3,4})(?!\d)", text, re.IGNORECASE)
     if m:
         val = int(m.group(1))
         if 300 <= val <= 3500:
             return val
     low = text.lower()
-    if "hard" in low or "pro" in low:
+    if "hard" in low or "pro" in low or "difícil" in low or "dificil" in low:
         return 1300
     if "medium" in low or "med" in low:
         return 1000
-    if "easy" in low:
+    if "easy" in low or "fácil" in low or "facil" in low:
         return 700
     return 800
 
 
 def sanitize_slug(text: str, fallback: str) -> str:
-    slug = re.sub(r"[^a-z0-9_.-]+", "_", (text or "").lower()).strip("_")[:24]
-    return slug or re.sub(r"[^a-z0-9_.-]+", "_", fallback.lower()).strip("_")[:24] or "player"
+    def _clean(raw: str) -> str:
+        norm = unicodedata.normalize("NFKD", raw or "").encode("ascii", "ignore").decode("ascii")
+        return re.sub(r"[^a-z0-9_.-]+", "_", norm.lower()).strip("_")[:24]
+    return _clean(text) or _clean(fallback) or "player"
 
 
 def public_user(u: dict) -> dict:
@@ -141,6 +475,208 @@ def build_atomic_actions(board: chess.Board, move: chess.Move) -> dict:
     return {"moves": moves, "removals": removals}
 
 
+# ---------- Gestor de bots integrados en Azure ----------
+
+class ServerBotManager:
+    def __init__(self, hub: "CloudHub"):
+        self.hub = hub
+        self.sf_path = find_stockfish_path()
+        self._sf_lock = threading.Lock()
+        self._engine: chess.engine.SimpleEngine | None = None
+        self._last_sf_cfg: dict | None = None
+        self._busy_lock = threading.Lock()
+        self._busy_games: set[str] = set()
+        self._stopping = False
+        if self.sf_path:
+            LOG.info("Stockfish detectado en %s", self.sf_path)
+        else:
+            LOG.warning("Stockfish no detectado en el servidor; los niveles SF usarán fallback Python.")
+
+    def catalog(self) -> dict:
+        bots = []
+        for b in BOT_PRESETS:
+            uses_sf = (b["engine"] == "stockfish")
+            effective = "stockfish" if (uses_sf and self.sf_path) else b["fallback"]
+            bots.append({
+                "id": b["id"],
+                "name": b["name"],
+                "elo": b["elo"],
+                "engine": b["engine"],
+                "effective_engine": effective,
+                "desc": b["desc"] if (not uses_sf or self.sf_path) else f"Fallback {b['fallback']}",
+            })
+        return {
+            "stockfish_available": bool(self.sf_path),
+            "stockfish_path": self.sf_path,
+            "bots": bots,
+        }
+
+    def _ensure_engine_locked(self) -> chess.engine.SimpleEngine | None:
+        if not self.sf_path or self._stopping:
+            return None
+        if self._engine is not None:
+            return self._engine
+        try:
+            eng = chess.engine.SimpleEngine.popen_uci(self.sf_path)
+            cfg = {}
+            if "Threads" in eng.options:
+                cfg["Threads"] = 1
+            if "Hash" in eng.options:
+                cfg["Hash"] = 32
+            if cfg:
+                eng.configure(cfg)
+            self._engine = eng
+            LOG.info("Instancia de Stockfish iniciada correctamente.")
+            return eng
+        except Exception as exc:
+            LOG.error("No se pudo iniciar Stockfish (%s): %s", self.sf_path, exc)
+            self._engine = None
+            return None
+
+    def _quit_engine_locked(self):
+        if self._engine is not None:
+            try:
+                self._engine.quit()
+            except Exception:
+                pass
+            self._engine = None
+            self._last_sf_cfg = None
+
+    def _compute_stockfish_move(self, board: chess.Board, preset: dict) -> chess.Move | None:
+        with self._sf_lock:
+            for attempt in range(2):
+                eng = self._ensure_engine_locked()
+                if eng is None:
+                    return None
+                try:
+                    opts = eng.options
+                    cfg: dict = {}
+                    if preset.get("full_strength"):
+                        if "UCI_LimitStrength" in opts:
+                            cfg["UCI_LimitStrength"] = False
+                        if "Skill Level" in opts:
+                            cfg["Skill Level"] = 20
+                        limit = chess.engine.Limit(time=float(preset.get("think_time", 0.6)))
+                    elif preset.get("skill") is not None:
+                        if "UCI_LimitStrength" in opts:
+                            cfg["UCI_LimitStrength"] = False
+                        if "Skill Level" in opts:
+                            cfg["Skill Level"] = max(0, min(20, int(preset["skill"])))
+                        d = int(preset.get("depth", 1))
+                        limit = chess.engine.Limit(depth=d, time=max(0.5, float(preset.get("think_time", 0.5))))
+                    elif preset.get("uci_elo") is not None:
+                        if "UCI_LimitStrength" in opts and "UCI_Elo" in opts:
+                            eo = opts["UCI_Elo"]
+                            lo = eo.min if eo.min is not None else 1320
+                            hi = eo.max if eo.max is not None else 3190
+                            target = max(lo, min(hi, int(preset["uci_elo"])))
+                            cfg["UCI_LimitStrength"] = True
+                            cfg["UCI_Elo"] = target
+                        limit = chess.engine.Limit(time=float(preset.get("think_time", 0.35)))
+                    else:
+                        limit = chess.engine.Limit(time=float(preset.get("think_time", 0.35)))
+
+                    if cfg and cfg != self._last_sf_cfg:
+                        eng.configure(cfg)
+                        self._last_sf_cfg = dict(cfg)
+                    res = eng.play(board, limit)
+                    return res.move
+                except Exception as exc:
+                    LOG.warning("Error Stockfish intento %d: %s", attempt + 1, exc)
+                    self._quit_engine_locked()
+            return None
+
+    def _choose_move(self, board: chess.Board, preset: dict) -> chess.Move:
+        eng_type = preset["engine"]
+        if eng_type == "stockfish" and self.sf_path:
+            mv = self._compute_stockfish_move(board, preset)
+            if mv is not None and mv in board.legal_moves:
+                return mv
+            fallback_id = preset.get("fallback", "hard")
+            preset = BOT_PRESETS_BY_ID.get(fallback_id, BOT_PRESETS_BY_ID["hard"])
+            eng_type = preset["engine"]
+
+        if eng_type == "random":
+            return random.choice(list(board.legal_moves))
+        return choose_python_move(
+            board,
+            depth=int(preset.get("depth", 2)),
+            q_depth=int(preset.get("q_depth", 3)),
+            noise=int(preset.get("noise", 0)),
+        )
+
+    def schedule_if_needed(self, game_id: str):
+        if self._stopping:
+            return
+        with self.hub.lock:
+            g = self.hub.games.get(game_id)
+            if not g or g.get("status") != "active":
+                return
+            turn_bid = g["white_board_id"] if g["turn"] == "white" else g["black_board_id"]
+            if not turn_bid.startswith("srv_bot_"):
+                return
+        with self._busy_lock:
+            if game_id in self._busy_games:
+                return
+            self._busy_games.add(game_id)
+        threading.Thread(target=self._worker, args=(game_id,), daemon=True).start()
+
+    def _worker(self, game_id: str):
+        try:
+            while not self._stopping:
+                with self.hub.lock:
+                    g = self.hub.games.get(game_id)
+                    if not g or g.get("status") != "active":
+                        return
+                    turn_bid = g["white_board_id"] if g["turn"] == "white" else g["black_board_id"]
+                    if not turn_bid.startswith("srv_bot_"):
+                        return
+                    preset_id = g.get("bot_level") or turn_bid[len("srv_bot_"):]
+                    fen = g["fen"]
+                    ply_before = len(g.get("moves") or [])
+
+                preset = BOT_PRESETS_BY_ID.get(preset_id, BOT_PRESETS_BY_ID["medium"])
+                board = chess.Board(fen)
+                if board.is_game_over():
+                    return
+
+                t0 = time.perf_counter()
+                mv = self._choose_move(board, preset)
+                elapsed = time.perf_counter() - t0
+                if elapsed < BOT_MIN_DELAY_SEC:
+                    time.sleep(BOT_MIN_DELAY_SEC - elapsed)
+
+                if self._stopping:
+                    return
+                with self.hub.lock:
+                    g_now = self.hub.games.get(game_id)
+                    if not g_now or g_now.get("status") != "active" or len(g_now.get("moves") or []) != ply_before:
+                        return
+
+                try:
+                    self.hub.submit_move(game_id, turn_bid, mv.uci(), internal_bot=True)
+                except (RuntimeError, PermissionError, KeyError):
+                    return
+        except Exception as exc:
+            LOG.exception("Error en bot worker para %s: %s", game_id, exc)
+        finally:
+            with self._busy_lock:
+                self._busy_games.discard(game_id)
+
+    def resume_active_games(self):
+        with self.hub.lock:
+            gids = [gid for gid, g in self.hub.games.items() if g.get("status") == "active"]
+        for gid in gids:
+            self.schedule_if_needed(gid)
+
+    def shutdown(self):
+        self._stopping = True
+        with self._sf_lock:
+            self._quit_engine_locked()
+
+
+# ---------- Hub Central ----------
+
 class CloudHub:
     def __init__(self):
         self.lock = threading.RLock()
@@ -151,8 +687,10 @@ class CloudHub:
         self.sessions: dict[str, str] = {}
         self.mqtt_connected = False
         self._load()
+        self.bots = ServerBotManager(self)
 
-        self.mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="magicchess-cloud-hub")
+        mqtt_cid = os.getenv("CLOUD_MQTT_CLIENT_ID", "").strip() or f"magicchess-cloud-hub-{uuid4().hex[:6]}"
+        self.mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=mqtt_cid)
         if MQTT_USER:
             self.mqtt.username_pw_set(MQTT_USER, MQTT_PASS)
         if MQTT_TLS:
@@ -176,6 +714,8 @@ class CloudHub:
                 if ukey in self.users:
                     self.sessions[tok] = ukey
             for bid, info in data.get("boards", {}).items():
+                if bid.startswith("srv_bot_"):
+                    continue
                 self.boards[bid] = {
                     "board_id": bid,
                     "player_name": info.get("player_name", bid),
@@ -205,6 +745,7 @@ class CloudHub:
                     "black_elo_delta": g.get("black_elo_delta"),
                     "white_is_bot": bool(g.get("white_is_bot", False)),
                     "black_is_bot": bool(g.get("black_is_bot", False)),
+                    "bot_level": g.get("bot_level"),
                     "rated": bool(g.get("rated", False)),
                     "elo_applied": bool(g.get("elo_applied", True)),
                     "fen": g.get("fen", chess.STARTING_FEN),
@@ -217,6 +758,7 @@ class CloudHub:
                     "result_reason": reason,
                     "in_check": bool(g.get("in_check", False)),
                     "last_move": g.get("last_move"),
+                    "draw_offer_by": g.get("draw_offer_by") if status == "active" else None,
                     "last_move_at": g.get("last_move_at", g.get("created_at", 0)),
                     "time_control_sec": g.get("time_control_sec", 600),
                     "created_at": g.get("created_at", 0),
@@ -245,7 +787,7 @@ class CloudHub:
                         "users": self.users,
                         "sessions": self.sessions,
                     },
-                    indent=2,
+                    separators=(",", ":"),
                     ensure_ascii=False,
                 ),
                 encoding="utf-8",
@@ -259,14 +801,19 @@ class CloudHub:
         self.mqtt.loop_start()
 
     def stop_mqtt(self):
+        self.bots.shutdown()
+        try:
+            self.mqtt.disconnect()
+        except Exception:
+            pass
         self.mqtt.loop_stop()
-        self.mqtt.disconnect()
 
     def _on_connect(self, client, userdata, flags, rc, properties=None):
         self.mqtt_connected = (rc == 0)
         if self.mqtt_connected:
             client.subscribe("magic/v2/lobby/presence/+", qos=1)
             client.subscribe("magic/v2/lobby/join", qos=1)
+            client.subscribe("magic/v2/lobby/bot", qos=1)
             client.subscribe("magic/v2/lobby/profile/+", qos=1)
             client.subscribe("magic/v2/games/+/moves/+/+", qos=1)
             client.subscribe("magic/v2/games/+/moves/+", qos=1)
@@ -290,12 +837,46 @@ class CloudHub:
         now = int(time.time())
         clean_name = (player_name or "").strip()[:32] or board_id
 
-        if board_id.startswith("web:"):
-            ukey = board_id.lower()
+        bl = (board_id or "").strip().lower()
+        if bl.startswith("web:"):
+            ukey = bl
             u = self.users.get(ukey)
             if u:
                 u["last_seen"] = now
                 return u
+
+        if bl.startswith("srv_bot_"):
+            pid = bl[len("srv_bot_"):]
+            preset = BOT_PRESETS_BY_ID.get(pid)
+            bname = preset["name"] if preset else clean_name
+            fixed = int(preset["elo"]) if preset else infer_bot_elo(board_id, clean_name)
+            ukey = f"bot:srv_{pid}"
+            u = self.users.get(ukey)
+            if not u:
+                u = {
+                    "user_key": ukey,
+                    "username": board_id,
+                    "display_name": bname,
+                    "auth_type": "bot",
+                    "elo": fixed,
+                    "peak_elo": fixed,
+                    "wins": 0,
+                    "losses": 0,
+                    "draws": 0,
+                    "games_played": 0,
+                    "linked_boards": [],
+                    "fixed_elo": True,
+                    "created_at": now,
+                    "last_seen": now,
+                }
+                self.users[ukey] = u
+            else:
+                u["display_name"] = bname
+                u["elo"] = fixed
+                u["peak_elo"] = max(int(u.get("peak_elo", fixed)), fixed)
+                u["fixed_elo"] = True
+                u["last_seen"] = now
+            return u
 
         if is_bot_identity(board_id, clean_name):
             ukey = f"bot:{board_id.lower()}"
@@ -375,7 +956,7 @@ class CloudHub:
         uname = (username or "").strip()
         if not USERNAME_RE.fullmatch(uname):
             raise ValueError("Usuario inválido: usa 2-24 caracteres (letras, números, _, . o -)")
-        if uname.lower().startswith(("bot", "sf_", "web:", "dev:")):
+        if uname.lower().startswith(("bot", "sf_", "srv_bot_", "web:", "dev:")):
             raise ValueError("Ese prefijo está reservado")
         if len(password or "") < 4:
             raise ValueError("La contraseña debe tener al menos 4 caracteres")
@@ -460,7 +1041,7 @@ class CloudHub:
         clean_bid = (board_id or "").strip()
         if not clean_bid or len(clean_bid) > 40 or "/" in clean_bid or " " in clean_bid:
             raise ValueError("board_id inválido")
-        if clean_bid.lower().startswith(("web:", "dev:", "bot", "sf_")):
+        if clean_bid.lower().startswith(("web:", "dev:", "bot", "sf_", "srv_bot_")):
             raise ValueError("No puedes vincular un ID virtual o de bot")
 
         with self.lock:
@@ -517,6 +1098,8 @@ class CloudHub:
     # ---------- Boards, Lobby & Matches ----------
 
     def register_board(self, board_id: str, player_name: str | None = None, status: str = "online") -> dict:
+        if board_id.startswith("srv_bot_"):
+            return {}
         with self.lock:
             existing = self.boards.get(board_id, {})
             linked = self._find_linked_user_locked(board_id)
@@ -558,10 +1141,21 @@ class CloudHub:
                 if active_g and active_g.get("status") == "active":
                     return {"status": "in_game", "game": self._game_summary(active_g)}
 
+            linked_me = self._find_linked_user_locked(board_id)
+            my_key = board_id.lower() if board_id.startswith("web:") else (linked_me["user_key"] if linked_me else None)
+            if my_key:
+                for qbid in self.queue:
+                    if qbid == board_id:
+                        continue
+                    q_linked = self._find_linked_user_locked(qbid)
+                    q_key = qbid.lower() if qbid.startswith("web:") else (q_linked["user_key"] if q_linked else None)
+                    if q_key == my_key:
+                        raise ValueError("Ya estás en la cola con esta misma cuenta desde otro tablero.")
+
             rec = self.register_board(board_id, player_name=player_name, status="searching")
             if board_id not in self.queue:
                 self.queue.append(board_id)
-            LOG.info("Tablero %s (%s) buscando partida. Cola=%s", board_id, rec["player_name"], self.queue)
+            LOG.info("Tablero %s (%s) buscando partida PvP. Cola=%s", board_id, rec.get("player_name"), self.queue)
 
             if len(self.queue) >= 2:
                 b1 = self.queue.pop(0)
@@ -573,8 +1167,69 @@ class CloudHub:
 
             return {"status": "searching", "queue_size": len(self.queue)}
 
-    def _create_match(self, board_a: str, board_b: str, time_control_sec: int = 600) -> dict:
-        white_id, black_id = (board_a, board_b) if random.random() < 0.5 else (board_b, board_a)
+    def start_bot_match(
+        self,
+        board_id: str,
+        bot_level: str = "medium",
+        player_name: str | None = None,
+        color: str = "random",
+        time_control_sec: int = 600,
+    ) -> dict:
+        clean_bid = (board_id or "").strip()
+        if not clean_bid:
+            raise ValueError("Falta board_id")
+        if clean_bid.startswith("srv_bot_"):
+            raise ValueError("ID reservado para bots del servidor")
+
+        preset = get_bot_preset(bot_level)
+        bot_bid = f"srv_bot_{preset['id']}"
+        pref_color = (color or "random").strip().lower()
+        if pref_color not in ("white", "black", "random"):
+            pref_color = "random"
+
+        with self.lock:
+            existing = self.boards.get(clean_bid)
+            if existing and existing.get("status") == "in_game" and existing.get("game_id"):
+                active_g = self.games.get(existing["game_id"])
+                if active_g and active_g.get("status") == "active":
+                    return {"status": "in_game", "game": self._game_summary(active_g)}
+
+            if clean_bid in self.queue:
+                self.queue.remove(clean_bid)
+            self.register_board(clean_bid, player_name=player_name, status="online")
+
+            if pref_color == "white":
+                white_id, black_id = clean_bid, bot_bid
+            elif pref_color == "black":
+                white_id, black_id = bot_bid, clean_bid
+            else:
+                white_id, black_id = (clean_bid, bot_bid) if random.random() < 0.5 else (bot_bid, clean_bid)
+
+            result = self._create_match(
+                white_id,
+                black_id,
+                time_control_sec=time_control_sec,
+                fixed_colors=True,
+                bot_level=preset["id"],
+            )
+            game_id = result["game"]["game_id"]
+
+        self.bots.schedule_if_needed(game_id)
+        return result
+
+    def _create_match(
+        self,
+        board_a: str,
+        board_b: str,
+        time_control_sec: int = 600,
+        fixed_colors: bool = False,
+        bot_level: str | None = None,
+    ) -> dict:
+        if fixed_colors:
+            white_id, black_id = board_a, board_b
+        else:
+            white_id, black_id = (board_a, board_b) if random.random() < 0.5 else (board_b, board_a)
+
         game_id = f"game-{uuid4().hex[:8]}"
         board = chess.Board()
         now = int(time.time())
@@ -604,6 +1259,7 @@ class CloudHub:
             "black_elo_delta": None,
             "white_is_bot": w_bot,
             "black_is_bot": b_bot,
+            "bot_level": bot_level,
             "rated": rated,
             "elo_applied": False,
             "fen": board.fen(),
@@ -616,6 +1272,7 @@ class CloudHub:
             "result_reason": None,
             "in_check": False,
             "last_move": None,
+            "draw_offer_by": None,
             "last_move_at": now,
             "time_control_sec": time_control_sec,
             "created_at": now,
@@ -623,7 +1280,7 @@ class CloudHub:
         self.games[game_id] = game
 
         for bid in (white_id, black_id):
-            if bid in self.boards:
+            if not bid.startswith("srv_bot_") and bid in self.boards:
                 self.boards[bid]["status"] = "in_game"
                 self.boards[bid]["game_id"] = game_id
                 self.boards[bid]["last_seen"] = now
@@ -633,6 +1290,8 @@ class CloudHub:
             (white_id, "white", black_id, black_name),
             (black_id, "black", white_id, white_name),
         ]:
+            if bid.startswith("srv_bot_"):
+                continue
             payload = {
                 "event_type": "match_assigned",
                 "game_id": game_id,
@@ -640,6 +1299,7 @@ class CloudHub:
                 "your_color": color,
                 "opponent_board_id": opp_id,
                 "opponent_name": opp_name,
+                "bot_level": bot_level,
                 "time_control_sec": time_control_sec,
             }
             self.mqtt.publish(f"magic/v2/board/{bid}/match_start", json.dumps(payload), qos=1)
@@ -699,7 +1359,7 @@ class CloudHub:
 
     def _release_boards_locked(self, game: dict, now: int):
         for bid in (game["white_board_id"], game["black_board_id"]):
-            if bid in self.boards:
+            if bid in self.boards and self.boards[bid].get("game_id") == game["game_id"]:
                 self.boards[bid]["status"] = "online"
                 self.boards[bid]["game_id"] = None
                 self.boards[bid]["last_seen"] = now
@@ -719,6 +1379,7 @@ class CloudHub:
             "black_elo_delta": g.get("black_elo_delta"),
             "white_is_bot": bool(g.get("white_is_bot", False)),
             "black_is_bot": bool(g.get("black_is_bot", False)),
+            "bot_level": g.get("bot_level"),
             "rated": bool(g.get("rated", False)),
             "fen": g["fen"],
             "moves": g["moves"],
@@ -729,6 +1390,7 @@ class CloudHub:
             "result_reason": g.get("result_reason"),
             "in_check": bool(g.get("in_check", False)),
             "last_move": g.get("last_move"),
+            "draw_offer_by": g.get("draw_offer_by"),
             "last_move_at": g.get("last_move_at", g.get("created_at", 0)),
             "time_control_sec": g.get("time_control_sec", 600),
             "created_at": g.get("created_at", 0),
@@ -761,6 +1423,7 @@ class CloudHub:
         game["in_check"] = board.is_check()
         game["last_move"] = uci
         game["last_move_at"] = now
+        game["draw_offer_by"] = None
 
         if sender_board_id in self.boards:
             self.boards[sender_board_id]["last_seen"] = now
@@ -807,11 +1470,13 @@ class CloudHub:
             return bool(u and u["user_key"] == linked["user_key"])
         return True
 
-    def submit_move(self, game_id: str, board_id: str, uci: str, token: str | None = None) -> dict:
+    def submit_move(self, game_id: str, board_id: str, uci: str, token: str | None = None, internal_bot: bool = False) -> dict:
         clean_bid = (board_id or "").strip()
         clean_uci = (uci or "").strip().lower()
         if not clean_bid or not clean_uci:
             raise ValueError("Faltan board_id o uci")
+        if clean_bid.startswith("srv_bot_") and not internal_bot:
+            raise PermissionError("Solo el servidor puede mover por un bot integrado")
 
         with self.lock:
             game = self.games.get(game_id)
@@ -824,7 +1489,7 @@ class CloudHub:
             expected_board = game["white_board_id"] if board.turn == chess.WHITE else game["black_board_id"]
             if clean_bid != expected_board:
                 raise PermissionError(f"No es el turno de {clean_bid} (turno de {expected_board})")
-            if not self._authorize_seat_locked(game, expected_board, token):
+            if not internal_bot and not self._authorize_seat_locked(game, expected_board, token):
                 raise PermissionError("Inicia sesión con la cuenta dueña de este tablero para mover")
 
             try:
@@ -850,10 +1515,14 @@ class CloudHub:
                 payload["game_context"] = {"promoted_to": clean_uci[4]}
 
         self.mqtt.publish(f"magic/v2/games/{game_id}/moves/{clean_bid}/{ply}", json.dumps(payload), qos=1)
+        if detail.get("status") == "active":
+            self.bots.schedule_if_needed(game_id)
         return detail
 
     def resign_game(self, game_id: str, board_id: str, token: str | None = None) -> dict:
         clean_bid = (board_id or "").strip()
+        if clean_bid.startswith("srv_bot_"):
+            raise PermissionError("No puedes rendir un bot del servidor")
         with self.lock:
             game = self.games.get(game_id)
             if not game:
@@ -878,9 +1547,129 @@ class CloudHub:
                 game["result_reason"] = "Abandono"
                 self._apply_elo_locked(game)
 
+            game["draw_offer_by"] = None
+            res_code = game["result"]
+            res_reason = game["result_reason"]
             self._release_boards_locked(game, now)
             self._save()
-            return self._game_detail(game)
+            detail = self._game_detail(game)
+
+        self.mqtt.publish(
+            f"magic/v2/games/{game_id}/events",
+            json.dumps({
+                "event_type": "game_over",
+                "game_id": game_id,
+                "board_id": clean_bid,
+                "result": res_code,
+                "reason": res_reason,
+            }),
+            qos=1,
+        )
+        return detail
+
+    def offer_draw(self, game_id: str, board_id: str, token: str | None = None) -> dict:
+        clean_bid = (board_id or "").strip()
+        if clean_bid.startswith("srv_bot_"):
+            raise PermissionError("Los bots no envían ofertas de tablas")
+        accept_pending = False
+        mqtt_event = None
+        detail = None
+        with self.lock:
+            game = self.games.get(game_id)
+            if not game:
+                raise KeyError("Partida no encontrada")
+            if game["status"] != "active":
+                raise RuntimeError("La partida ya ha terminado")
+            if clean_bid not in (game["white_board_id"], game["black_board_id"]):
+                raise PermissionError("No participas en esta partida")
+            if not self._authorize_seat_locked(game, clean_bid, token):
+                raise PermissionError("Inicia sesión con la cuenta dueña de este tablero")
+            if len(game.get("moves") or []) < 2:
+                raise ValueError("Usa Abortar antes de la segunda jugada")
+
+            opp_bid = game["black_board_id"] if clean_bid == game["white_board_id"] else game["white_board_id"]
+            if game.get("draw_offer_by") == opp_bid:
+                accept_pending = True
+            else:
+                now = int(time.time())
+                if opp_bid.startswith("srv_bot_"):
+                    board = chess.Board(game["fen"])
+                    bot_color = chess.WHITE if opp_bid == game["white_board_id"] else chess.BLACK
+                    eval_stm = _evaluate_board(board)
+                    bot_eval = eval_stm if board.turn == bot_color else -eval_stm
+                    accept = board.is_insufficient_material() or (len(game.get("moves") or []) >= 16 and bot_eval <= 20)
+                    if accept:
+                        game["status"] = "finished"
+                        game["result"] = "1/2-1/2"
+                        game["result_reason"] = "Tablas por acuerdo"
+                        game["draw_offer_by"] = None
+                        game["last_move_at"] = now
+                        self._apply_elo_locked(game)
+                        self._release_boards_locked(game, now)
+                        self._save()
+                        detail = self._game_detail(game)
+                        detail["draw_status"] = "accepted"
+                        mqtt_event = {"event_type": "game_over", "game_id": game_id, "board_id": opp_bid, "result": "1/2-1/2", "reason": "Tablas por acuerdo"}
+                    else:
+                        game["draw_offer_by"] = None
+                        self._save()
+                        detail = self._game_detail(game)
+                        detail["draw_status"] = "declined"
+                        mqtt_event = {"event_type": "draw_declined", "game_id": game_id, "board_id": opp_bid}
+                else:
+                    game["draw_offer_by"] = clean_bid
+                    self._save()
+                    detail = self._game_detail(game)
+                    detail["draw_status"] = "pending"
+                    mqtt_event = {"event_type": "draw_offer", "game_id": game_id, "board_id": clean_bid}
+
+        if accept_pending:
+            return self.respond_draw(game_id, clean_bid, accept=True, token=token)
+        if mqtt_event:
+            self.mqtt.publish(f"magic/v2/games/{game_id}/events", json.dumps(mqtt_event), qos=1)
+        return detail
+
+    def respond_draw(self, game_id: str, board_id: str, accept: bool, token: str | None = None) -> dict:
+        clean_bid = (board_id or "").strip()
+        if clean_bid.startswith("srv_bot_"):
+            raise PermissionError("Acción no válida para bots del servidor")
+        mqtt_event = None
+        with self.lock:
+            game = self.games.get(game_id)
+            if not game:
+                raise KeyError("Partida no encontrada")
+            if game["status"] != "active":
+                raise RuntimeError("La partida ya ha terminado")
+            if clean_bid not in (game["white_board_id"], game["black_board_id"]):
+                raise PermissionError("No participas en esta partida")
+            if not self._authorize_seat_locked(game, clean_bid, token):
+                raise PermissionError("Inicia sesión con la cuenta dueña de este tablero")
+
+            offer_by = game.get("draw_offer_by")
+            if not offer_by:
+                raise ValueError("No hay oferta de tablas activa")
+            if offer_by == clean_bid and accept:
+                raise PermissionError("No puedes aceptar tu propia oferta de tablas")
+
+            now = int(time.time())
+            game["draw_offer_by"] = None
+            if accept:
+                game["status"] = "finished"
+                game["result"] = "1/2-1/2"
+                game["result_reason"] = "Tablas por acuerdo"
+                game["last_move_at"] = now
+                self._apply_elo_locked(game)
+                self._release_boards_locked(game, now)
+                mqtt_event = {"event_type": "game_over", "game_id": game_id, "board_id": clean_bid, "result": "1/2-1/2", "reason": "Tablas por acuerdo"}
+            else:
+                ev = "draw_cancelled" if offer_by == clean_bid else "draw_declined"
+                mqtt_event = {"event_type": ev, "game_id": game_id, "board_id": clean_bid}
+            self._save()
+            detail = self._game_detail(game)
+
+        if mqtt_event:
+            self.mqtt.publish(f"magic/v2/games/{game_id}/events", json.dumps(mqtt_event), qos=1)
+        return detail
 
     def handle_move_event(self, game_id: str, sender_board_id: str, payload: dict):
         uci = (payload.get("uci") or "").strip().lower()
@@ -895,6 +1684,7 @@ class CloudHub:
         if not uci:
             return
 
+        need_bot = False
         with self.lock:
             game = self.games.get(game_id)
             if not game or game["status"] != "active":
@@ -914,8 +1704,12 @@ class CloudHub:
                     LOG.warning("Jugada ilegal %s en %s", uci, game_id)
                     return
                 self._apply_move_locked(game, sender_board_id, uci, board, move)
+                need_bot = (game["status"] == "active")
             except Exception as exc:
                 LOG.warning("UCI inválido %s: %s", uci, exc)
+
+        if need_bot:
+            self.bots.schedule_if_needed(game_id)
 
     def _on_message(self, client, userdata, msg):
         try:
@@ -923,20 +1717,44 @@ class CloudHub:
         except Exception:
             return
 
-        topic = msg.topic
-        parts = topic.split("/")
-        if topic.startswith("magic/v2/lobby/presence/") and len(parts) == 5:
-            bid = parts[4]
-            self.register_board(bid, player_name=data.get("player_name"), status=data.get("status", "online"))
-        elif topic.startswith("magic/v2/lobby/profile/") and len(parts) == 5:
-            bid = parts[4]
-            self.register_board(bid, player_name=data.get("player_name"), status=data.get("status", "online"))
-        elif topic == "magic/v2/lobby/join":
-            bid = data.get("board_id")
-            if bid and not str(bid).startswith("web:"):
-                self.enqueue_match(bid, player_name=data.get("player_name"), time_control_sec=int(data.get("time_control_sec", 600)))
-        elif len(parts) in (6, 7) and parts[0] == "magic" and parts[1] == "v2" and parts[2] == "games" and parts[4] == "moves":
-            self.handle_move_event(parts[3], parts[5], data)
+        try:
+            topic = msg.topic
+            parts = topic.split("/")
+            if topic.startswith("magic/v2/lobby/presence/") and len(parts) == 5:
+                bid = parts[4]
+                self.register_board(bid, player_name=data.get("player_name"), status=data.get("status", "online"))
+            elif topic.startswith("magic/v2/lobby/profile/") and len(parts) == 5:
+                bid = parts[4]
+                self.register_board(bid, player_name=data.get("player_name"), status=data.get("status", "online"))
+            elif topic == "magic/v2/lobby/bot":
+                bid = (data.get("board_id") or "").strip()
+                if bid and not bid.startswith(("web:", "srv_bot_")):
+                    self.start_bot_match(
+                        bid,
+                        bot_level=data.get("bot_level") or data.get("level") or "medium",
+                        player_name=data.get("player_name"),
+                        color=data.get("color") or "random",
+                        time_control_sec=int(data.get("time_control_sec", 600)),
+                    )
+            elif topic == "magic/v2/lobby/join":
+                bid = (data.get("board_id") or "").strip()
+                if bid and not bid.startswith(("web:", "srv_bot_")):
+                    opp = str(data.get("opponent") or "").strip().lower()
+                    bot_level = data.get("bot_level") or data.get("level")
+                    if opp == "bot" or bot_level:
+                        self.start_bot_match(
+                            bid,
+                            bot_level=bot_level or "medium",
+                            player_name=data.get("player_name"),
+                            color=data.get("color") or "random",
+                            time_control_sec=int(data.get("time_control_sec", 600)),
+                        )
+                    else:
+                        self.enqueue_match(bid, player_name=data.get("player_name"), time_control_sec=int(data.get("time_control_sec", 600)))
+            elif len(parts) in (6, 7) and parts[0] == "magic" and parts[1] == "v2" and parts[2] == "games" and parts[4] == "moves":
+                self.handle_move_event(parts[3], parts[5], data)
+        except Exception as exc:
+            LOG.warning("Error procesando mensaje MQTT en %s: %s", msg.topic, exc)
 
 
 hub = CloudHub()
@@ -951,7 +1769,7 @@ async def lifespan(app: FastAPI):
         hub.stop_mqtt()
 
 
-app = FastAPI(title="Magic Chess Cloud Server", version="2.3.0", lifespan=lifespan)
+app = FastAPI(title="Magic Chess Cloud Server", version="2.4.0", lifespan=lifespan)
 
 
 class RegisterRequest(BaseModel):
@@ -979,6 +1797,14 @@ class JoinRequest(BaseModel):
     time_control_sec: int = 600
 
 
+class PlayBotRequest(BaseModel):
+    bot_level: str = "medium"
+    color: str = "random"
+    board_id: str | None = None
+    player_name: str | None = None
+    time_control_sec: int = 600
+
+
 class LeaveRequest(BaseModel):
     board_id: str | None = None
 
@@ -992,12 +1818,29 @@ class ResignRequest(BaseModel):
     board_id: str | None = None
 
 
+
+
+class BotMatchRequest(BaseModel):
+    board_id: str | None = None
+    player_name: str | None = None
+    bot_level: str = "medium"
+    color: str = "random"
+    time_control_sec: int = 600
+
+
+class DrawOfferRequest(BaseModel):
+    board_id: str | None = None
+
+
+class DrawRespondRequest(BaseModel):
+    board_id: str | None = None
+    accept: bool
 DASHBOARD_HTML = r"""<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Magic Chess — Centro de Control y Ranking Elo</title>
+<title>Magic Chess — Bots, Espectador y Ranking Elo</title>
 <style>
   :root {
     --bg: #0b1120;
@@ -1015,6 +1858,8 @@ DASHBOARD_HTML = r"""<!doctype html>
     --sky-bg: rgba(56, 189, 248, 0.14);
     --rose: #f43f5e;
     --rose-bg: rgba(244, 63, 94, 0.16);
+    --purple: #c084fc;
+    --purple-bg: rgba(168, 85, 247, 0.16);
     --sq-light: #e2e8f0;
     --sq-dark: #647c96;
     --sq-hl-light: #fde68a;
@@ -1030,12 +1875,12 @@ DASHBOARD_HTML = r"""<!doctype html>
     color: var(--text);
     min-height: 100vh;
   }
-  .wrap { max-width: 1280px; margin: 0 auto; padding: 18px 20px 40px; }
+  .wrap { max-width: 1300px; margin: 0 auto; padding: 16px 18px 40px; }
 
   header {
     display: flex; align-items: center; justify-content: space-between;
-    gap: 16px; flex-wrap: wrap;
-    padding-bottom: 16px; margin-bottom: 18px;
+    gap: 14px; flex-wrap: wrap;
+    padding-bottom: 14px; margin-bottom: 18px;
     border-bottom: 1px solid var(--border);
   }
   .brand { display: flex; align-items: center; gap: 12px; }
@@ -1045,46 +1890,47 @@ DASHBOARD_HTML = r"""<!doctype html>
     border: 1px solid var(--border-hi);
     display: grid; place-items: center; flex-shrink: 0;
   }
-  .brand h1 { margin: 0; font-size: 1.22rem; letter-spacing: -0.02em; }
-  .brand p { margin: 2px 0 0; font-size: 0.8rem; color: var(--muted); }
-  .kpis { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .brand h1 { margin: 0; font-size: 1.2rem; letter-spacing: -0.02em; }
+  .brand p { margin: 2px 0 0; font-size: 0.79rem; color: var(--muted); }
+  .kpis { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
   .pill {
     display: inline-flex; align-items: center; gap: 7px;
-    padding: 6px 11px; border-radius: 999px;
-    font-size: 0.78rem; font-weight: 600;
+    padding: 5px 10px; border-radius: 999px;
+    font-size: 0.76rem; font-weight: 600;
     background: var(--panel); border: 1px solid var(--border);
     font-variant-numeric: tabular-nums;
   }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; flex-shrink: 0; }
   .dot.ok { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+  .dot.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
   .dot.err { background: var(--rose); box-shadow: 0 0 8px var(--rose); }
   .dot.pulse { animation: pulse 1.6s infinite; }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
-  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 20px; align-items: start; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 410px; gap: 18px; align-items: start; }
   @media (max-width: 1020px) { .layout { grid-template-columns: 1fr; } }
   .stack { display: flex; flex-direction: column; gap: 14px; }
   .card {
     background: var(--panel); border: 1px solid var(--border);
-    border-radius: 14px; padding: 15px;
+    border-radius: 14px; padding: 14px;
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
   }
   .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-  .card-title { margin: 0; font-size: 0.84rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .card-title { margin: 0; font-size: 0.82rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 
-  .stage { display: flex; flex-direction: column; gap: 11px; align-items: center; }
+  .stage { display: flex; flex-direction: column; gap: 10px; align-items: center; }
   .stage-bar {
     width: 100%; max-width: 590px;
     display: flex; align-items: center; justify-content: space-between;
-    gap: 10px; padding: 9px 14px;
+    gap: 10px; padding: 8px 13px;
     background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
   }
   .player-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .color-swatch { width: 14px; height: 14px; border-radius: 4px; flex-shrink: 0; border: 1px solid #475569; }
   .color-swatch.w { background: #f8fafc; }
   .color-swatch.b { background: #0f172a; border-color: #94a3b8; }
-  .player-name { font-weight: 700; font-size: 0.94rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
-  .player-id { font-family: var(--mono); font-size: 0.73rem; color: var(--muted); }
+  .player-name { font-weight: 700; font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
+  .player-id { font-family: var(--mono); font-size: 0.72rem; color: var(--muted); }
   .elo-chip {
     font-family: var(--mono); font-size: 0.72rem; font-weight: 700;
     padding: 1px 6px; border-radius: 6px;
@@ -1104,7 +1950,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   .play-hint {
     width: 100%; max-width: 590px;
     padding: 7px 12px; border-radius: 8px;
-    font-size: 0.79rem; color: var(--muted);
+    font-size: 0.78rem; color: var(--muted);
     background: rgba(13, 21, 38, 0.7); border: 1px solid var(--border);
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   }
@@ -1229,22 +2075,54 @@ DASHBOARD_HTML = r"""<!doctype html>
     padding: 6px 11px; border-radius: 8px;
     border: 1px solid var(--border-hi);
     background: var(--panel-2); color: var(--text);
-    cursor: pointer; transition: background 0.12s, border-color 0.12s;
+    cursor: pointer; transition: background 0.12s, border-color 0.12s, transform 0.08s;
   }
   button:hover:not(:disabled) { background: #23334e; border-color: #4d6b91; }
   button:disabled { opacity: 0.4; cursor: default; }
   button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
   button.primary:hover:not(:disabled) { background: #0369a1; }
+  button.accent { background: linear-gradient(135deg, #7c3aed, #0284c7); border-color: #a78bfa; color: #fff; }
+  button.accent:hover:not(:disabled) { filter: brightness(1.08); }
   button.danger { background: var(--rose-bg); border-color: rgba(244, 63, 94, 0.45); color: #fda4af; }
   button.danger:hover:not(:disabled) { background: rgba(244, 63, 94, 0.28); }
   button.live-btn.active { background: var(--emerald-bg); border-color: var(--emerald); color: #6ee7b7; }
-  button.tab-btn { flex: 1; padding: 6px; font-size: 0.78rem; border-radius: 7px; }
+  button.tab-btn { flex: 1; padding: 7px 8px; font-size: 0.8rem; border-radius: 8px; }
   button.tab-btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+
+  .bot-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px;
+  }
+  .bot-card {
+    text-align: left; padding: 8px 10px; border-radius: 10px;
+    background: #0d1526; border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .bot-card:hover { background: #162238; border-color: var(--border-hi); }
+  .bot-card.selected {
+    background: rgba(124, 58, 237, 0.16);
+    border-color: #a78bfa;
+    box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.4);
+  }
+  .bot-card-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; width: 100%; }
+  .bot-card-name { font-size: 0.8rem; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bot-card-elo { font-family: var(--mono); font-size: 0.72rem; font-weight: 700; color: #d8b4fe; }
+  .bot-card-sub { font-size: 0.69rem; color: var(--muted); font-family: var(--mono); }
+
+  .color-picker { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .color-btn {
+    padding: 6px 8px; font-size: 0.77rem; display: flex; align-items: center; justify-content: center; gap: 6px;
+    background: #0d1526; border: 1px solid var(--border);
+  }
+  .color-btn.active { background: var(--sky-bg); border-color: var(--sky); color: #e0f2fe; }
+  .mini-swatch { width: 11px; height: 11px; border-radius: 3px; border: 1px solid #64748b; display: inline-block; }
+  .mini-swatch.w { background: #f8fafc; }
+  .mini-swatch.b { background: #0f172a; }
+  .mini-swatch.r { background: linear-gradient(135deg, #f8fafc 50%, #0f172a 50%); }
 
   .board-legend {
     width: 100%; max-width: 590px;
-    font-size: 0.73rem; color: var(--muted);
-    display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between;
+    font-size: 0.72rem; color: var(--muted);
+    display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between;
   }
   .toggle-lbl { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 0.77rem; color: var(--text); }
   .toggle-lbl input { width: auto; margin: 0; accent-color: #f43f5e; }
@@ -1258,14 +2136,14 @@ DASHBOARD_HTML = r"""<!doctype html>
   .badge {
     display: inline-flex; align-items: center; gap: 5px;
     padding: 2px 8px; border-radius: 999px;
-    font-size: 0.71rem; font-weight: 700; white-space: nowrap;
+    font-size: 0.7rem; font-weight: 700; white-space: nowrap;
   }
   .badge.live { background: var(--emerald-bg); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35); }
   .badge.fin { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border: 1px solid #334155; }
   .badge.search { background: var(--amber-bg); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
   .badge.online { background: var(--sky-bg); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
   .badge.off { background: rgba(100, 116, 139, 0.15); color: #94a3b8; border: 1px solid #334155; }
-  .badge.bot { background: rgba(168, 85, 247, 0.16); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.35); }
+  .badge.bot { background: var(--purple-bg); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.35); }
 
   .moves-box {
     max-height: 200px; overflow-y: auto;
@@ -1289,7 +2167,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   .lb-rank { color: var(--muted); font-family: var(--mono); width: 24px; }
   .lb-me { background: rgba(56, 189, 248, 0.08); }
 
-  .profile-box { display: flex; flex-direction: column; gap: 10px; }
+  .profile-box { display: flex; flex-direction: column; gap: 9px; }
   .profile-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .profile-stats { display: flex; gap: 8px; flex-wrap: wrap; font-family: var(--mono); font-size: 0.76rem; color: var(--muted); }
   .chip-list { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -1325,16 +2203,17 @@ DASHBOARD_HTML = r"""<!doctype html>
   .board-row-left { min-width: 0; }
   .board-row-name { font-weight: 600; font-size: 0.83rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .board-row-sub { font-family: var(--mono); font-size: 0.71rem; color: var(--muted); }
-  details summary { cursor: pointer; font-size: 0.77rem; color: var(--muted); margin-top: 6px; user-select: none; }
+  details summary { cursor: pointer; font-size: 0.77rem; color: var(--muted); margin-top: 4px; user-select: none; }
   details summary:hover { color: var(--text); }
 
   .form-grid { display: flex; flex-direction: column; gap: 8px; }
   .inline-form { display: flex; gap: 6px; }
-  input {
+  .field-lbl { font-size: 0.72rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  input, select {
     font: inherit; font-size: 0.83rem; padding: 7px 10px; border-radius: 8px;
     border: 1px solid var(--border-hi); background: #0d1526; color: var(--text); width: 100%;
   }
-  input:focus { outline: none; border-color: var(--sky); }
+  input:focus, select:focus { outline: none; border-color: var(--sky); }
   .feedback { font-size: 0.76rem; color: var(--emerald); min-height: 15px; }
   .feedback.err { color: #fda4af; }
   .toast {
@@ -1344,6 +2223,10 @@ DASHBOARD_HTML = r"""<!doctype html>
     opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 60;
   }
   .toast.show { opacity: 1; }
+  @media (max-width: 520px) {
+    .wrap { padding: 12px 10px 32px; }
+    .card { padding: 12px; }
+  }
 </style>
 </head>
 <body>
@@ -1357,11 +2240,12 @@ DASHBOARD_HTML = r"""<!doctype html>
       </div>
       <div>
         <h1>Magic Chess — Servidor Central</h1>
-        <p>Espectador, juego web con flechas/premove y ranking Elo</p>
+        <p>Bots integrados en Azure, juego con tableros ESP32/web y ranking Elo</p>
       </div>
     </div>
     <div class="kpis">
       <span class="pill"><span id="mqtt-dot" class="dot"></span><span id="mqtt-text">MQTT...</span></span>
+      <span class="pill"><span id="sf-dot" class="dot"></span><span id="sf-text">Motor...</span></span>
       <span class="pill">Tableros <strong id="kpi-boards">0</strong></span>
       <span class="pill">En cola <strong id="kpi-queue">0</strong></span>
       <span class="pill">En vivo <strong id="kpi-active">0</strong></span>
@@ -1372,9 +2256,13 @@ DASHBOARD_HTML = r"""<!doctype html>
     <!-- Left: Interactive Board -->
     <section class="card">
       <div class="stage">
-        <div class="status-line">
+        <div class="status-line" style="flex-wrap:wrap">
           <span id="game-badge"><span class="badge off">Sin partida</span></span>
-          <span id="game-meta">—</span>
+          <div class="btn-row" style="margin-left:auto">
+            <span id="game-meta">—</span>
+            <button id="btn-draw" style="display:none;padding:3px 9px;font-size:0.74rem;font-family:var(--sans)">Tablas</button>
+            <button id="btn-resign" class="danger" style="display:none;padding:3px 9px;font-size:0.74rem;font-family:var(--sans)">Rendirse</button>
+          </div>
         </div>
 
         <div id="play-hint" class="play-hint">
@@ -1396,8 +2284,8 @@ DASHBOARD_HTML = r"""<!doctype html>
           <div id="board" class="board-grid" role="img" aria-label="Tablero de ajedrez"></div>
           <svg id="arrows-svg" class="arrows-svg" viewBox="0 0 800 800" aria-hidden="true"></svg>
           <div id="empty-banner" class="empty-banner">
-            <h2>Esperando partidas</h2>
-            <p>Inicia sesión y pulsa <strong>Buscar partida</strong>, o conecta dos tableros/bots por MQTT para ver la partida en directo.</p>
+            <h2>Elige tu partida</h2>
+            <p>Selecciona un bot en <strong>Jugar ahora</strong> (sin necesidad de terminal) o busca rival humano desde web o ESP32.</p>
           </div>
           <div id="promo-overlay" class="promo-overlay" style="display:none">
             <div class="promo-box">
@@ -1430,7 +2318,6 @@ DASHBOARD_HTML = r"""<!doctype html>
             <label class="toggle-lbl" title="Permitir anticipar jugada en el turno rival">
               <input id="chk-premove" type="checkbox" checked> Premove
             </label>
-            <button id="btn-resign" class="danger" style="display:none">Rendirse</button>
             <button id="btn-flip" title="Girar tablero (tecla F)">Girar</button>
             <button id="btn-copy-link" title="Copiar enlace directo">Enlace</button>
             <button id="btn-copy-fen" title="Copiar FEN actual">FEN</button>
@@ -1438,63 +2325,66 @@ DASHBOARD_HTML = r"""<!doctype html>
         </div>
 
         <div class="board-legend">
-          <span><strong>Clic der.</strong> casilla / arrastrar flecha (<code>Shift</code> verde · <code>Ctrl</code> rojo · <code>Alt</code> azul)</span>
-          <span><strong>Clic izq.</strong> limpia anotaciones · <code>Esc</code> cancela premove</span>
+          <span><strong>Clic der.</strong> casilla / flecha (<code>Shift</code> verde · <code>Ctrl</code> rojo · <code>Alt</code> azul)</span>
+          <span><strong>Clic izq.</strong> limpia · <code>Esc</code> cancela premove</span>
         </div>
       </div>
     </section>
 
     <!-- Right: Sidebar -->
     <aside class="stack">
-      <!-- Auth / Account Card -->
+      <!-- Visual Play Center: Bots & PvP -->
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">Cuenta y Partida</h2>
-          <span id="auth-status-chip" class="badge off">Sin sesión</span>
+          <h2 class="card-title">Jugar ahora</h2>
+          <span id="play-engine-chip" class="badge bot">Servidor</span>
         </div>
 
-        <!-- Logged out view -->
-        <div id="auth-logged-out" class="form-grid">
-          <div class="btn-row">
-            <button id="tab-login" class="tab-btn active">Entrar</button>
-            <button id="tab-register" class="tab-btn">Registrarse</button>
-          </div>
-          <input id="auth-user" placeholder="Usuario (ej. Joel)" autocomplete="username">
-          <input id="auth-display" placeholder="Nombre visible (opcional)" style="display:none">
-          <input id="auth-pass" type="password" placeholder="Contraseña" autocomplete="current-password">
-          <button id="btn-auth-submit" class="primary">Iniciar sesión</button>
-          <div id="auth-fb" class="feedback"></div>
+        <div class="btn-row" style="margin-bottom:10px">
+          <button id="ptab-bot" class="tab-btn active">Contra Bot</button>
+          <button id="ptab-human" class="tab-btn">Contra Persona</button>
         </div>
 
-        <!-- Logged in view -->
-        <div id="auth-logged-in" class="profile-box" style="display:none">
-          <div class="profile-top">
-            <div style="min-width:0">
-              <div class="player-name" id="me-name">—</div>
-              <div class="player-id" id="me-handle">—</div>
-            </div>
-            <div class="btn-row">
-              <span class="elo-chip" id="me-elo" style="font-size:0.86rem;padding:4px 9px;color:#fff;background:#0369a1">1200</span>
-              <button id="btn-logout" style="padding:5px 9px;font-size:0.74rem">Salir</button>
-            </div>
-          </div>
-          <div class="profile-stats" id="me-stats">0V · 0E · 0D</div>
-          <div class="btn-row">
-            <button id="btn-me-join" class="primary" style="flex:1">Buscar partida</button>
-            <button id="btn-me-leave" style="display:none">Cancelar cola</button>
-          </div>
-          <div id="me-fb" class="feedback"></div>
-          <details>
-            <summary>Vincular tablero físico ESP32</summary>
-            <div class="form-grid" style="margin-top:8px">
-              <div class="inline-form">
-                <input id="link-bid" placeholder="board_id (ej. board_01)">
-                <button id="btn-link-board">Vincular</button>
-              </div>
-              <div id="linked-boards-list" class="chip-list"></div>
-            </div>
-          </details>
+        <!-- Shared player/board selector -->
+        <div id="play-target-logged" class="form-grid" style="display:none;margin-bottom:10px">
+          <label class="field-lbl" for="play-target-select">Jugar con</label>
+          <select id="play-target-select"></select>
+          <input id="play-custom-bid" placeholder="board_id de tu ESP32 (ej. board_01)" style="display:none">
         </div>
+        <div id="play-target-guest" class="form-grid" style="margin-bottom:10px">
+          <div class="inline-form">
+            <input id="bid" placeholder="board_id (ej. board_01)" value="board_01" style="flex:1">
+            <input id="pname" placeholder="Nombre (opcional)" style="flex:1">
+          </div>
+        </div>
+
+        <!-- Bot panel -->
+        <div id="panel-bot" class="form-grid">
+          <div class="field-lbl">Elige rival (sin terminal)</div>
+          <div id="bot-grid" class="bot-grid">
+            <div class="empty-note" style="grid-column:1/-1">Cargando bots...</div>
+          </div>
+
+          <div class="field-lbl" style="margin-top:2px">Color</div>
+          <div class="color-picker">
+            <button type="button" class="color-btn" data-color="white"><span class="mini-swatch w"></span>Blancas</button>
+            <button type="button" class="color-btn active" data-color="random"><span class="mini-swatch r"></span>Azar</button>
+            <button type="button" class="color-btn" data-color="black"><span class="mini-swatch b"></span>Negras</button>
+          </div>
+
+          <button id="btn-play-bot" class="accent" style="padding:9px 12px;font-size:0.86rem">¡Jugar contra Bot!</button>
+        </div>
+
+        <!-- Human PvP panel -->
+        <div id="panel-human" class="form-grid" style="display:none">
+          <div class="btn-row">
+            <button id="btn-join" class="primary" style="flex:1">Buscar rival</button>
+            <button id="btn-leave" style="display:none">Cancelar cola</button>
+          </div>
+          <button id="btn-save-name" style="font-size:0.76rem">Guardar nombre del board_id</button>
+        </div>
+
+        <div id="play-fb" class="feedback" style="margin-top:6px"></div>
       </div>
 
       <!-- Moves -->
@@ -1546,20 +2436,54 @@ DASHBOARD_HTML = r"""<!doctype html>
         </details>
       </div>
 
-      <!-- Legacy / ESP quick panel -->
+      <!-- Optional Web Account Card -->
       <div class="card">
-        <details>
-          <summary>Modo rápido / Configurar ESP32 sin cuenta</summary>
-          <div class="form-grid" style="margin-top:10px">
-            <input id="bid" placeholder="board_id (ej. board_01)" value="board_01">
-            <input id="pname" placeholder="Nombre (ej. Grupo 2)">
-            <div class="btn-row">
-              <button id="btn-save-name" style="flex:1">Guardar nombre</button>
-              <button id="btn-join" style="flex:1">Buscar partida</button>
+        <div class="card-head">
+          <h2 class="card-title">Cuenta Web (opcional)</h2>
+          <span id="auth-status-chip" class="badge off">Sin sesión</span>
+        </div>
+
+        <div id="auth-logged-out">
+          <details>
+            <summary>Entrar o registrarse (para fijar tu usuario web)</summary>
+            <div class="form-grid" style="margin-top:10px">
+              <div class="btn-row">
+                <button id="tab-login" class="tab-btn active">Entrar</button>
+                <button id="tab-register" class="tab-btn">Registrarse</button>
+              </div>
+              <input id="auth-user" placeholder="Usuario (ej. Joel)" autocomplete="username">
+              <input id="auth-display" placeholder="Nombre visible (opcional)" style="display:none">
+              <input id="auth-pass" type="password" placeholder="Contraseña" autocomplete="current-password">
+              <button id="btn-auth-submit" class="primary">Iniciar sesión</button>
+              <div id="auth-fb" class="feedback"></div>
             </div>
-            <div id="form-fb" class="feedback"></div>
+          </details>
+        </div>
+
+        <div id="auth-logged-in" class="profile-box" style="display:none">
+          <div class="profile-top">
+            <div style="min-width:0">
+              <div class="player-name" id="me-name">—</div>
+              <div class="player-id" id="me-handle">—</div>
+            </div>
+            <div class="btn-row">
+              <span class="elo-chip" id="me-elo" style="font-size:0.84rem;padding:4px 9px;color:#fff;background:#0369a1">1200</span>
+              <button id="btn-logout" style="padding:5px 9px;font-size:0.74rem">Salir</button>
+            </div>
           </div>
-        </details>
+          <div class="profile-stats" id="me-stats">0V · 0E · 0D</div>
+          <details>
+            <summary>Vincular tablero físico ESP32</summary>
+            <div class="form-grid" style="margin-top:8px">
+              <div class="inline-form">
+                <input id="link-bid" placeholder="board_id (ej. board_01)">
+                <button id="btn-link-board">Vincular</button>
+              </div>
+              <div id="linked-boards-list" class="chip-list"></div>
+            </div>
+          </details>
+          <div id="me-fb" class="feedback"></div>
+        </div>
       </div>
     </aside>
   </main>
@@ -1637,7 +2561,12 @@ const S = {
   token: loadPref("mc_auth_token", ""),
   user: null,
   authMode: "login",
+  playTab: "bot",
   guestBoardId: loadPref("mc_board_id", "board_01"),
+  botCatalog: [],
+  stockfishAvailable: false,
+  selectedBotId: loadPref("mc_bot_level", "sf_1000"),
+  botColor: loadPref("mc_bot_color", "random"),
   selectedGameId: new URLSearchParams(location.search).get("game") || null,
   currentGame: null,
   games: [],
@@ -1650,15 +2579,17 @@ const S = {
   liveMode: true,
   premoveEnabled: loadPref("mc_premove_on", "1") !== "0",
   selectedSq: null,
-  premove: null,       // { gameId, uci, from, to }
-  pendingPromo: null,  // { from, to, color, isPremove }
+  premove: null,
+  pendingPromo: null,
   sendingMove: false,
-  arrows: new Map(),     // "e2>e4" -> { from, to, color }
-  highlights: new Map(), // "e4" -> color
-  rightDrag: null,       // { startSq, hoverSq, color }
-  leftDrag: null,        // { startSq, startX, startY, dragging, wasAlreadySelected, piece }
+  arrows: new Map(),
+  highlights: new Map(),
+  rightDrag: null,
+  leftDrag: null,
   lastBoardKey: "",
   lastMovesKey: "",
+  lastBotsKey: "",
+  lastTargetKey: "",
   lastGameLenSeen: {},
   pollBusy: false,
   lastLobbySync: 0,
@@ -1692,9 +2623,71 @@ function authHeaders(extra = {}) {
   if (S.token) h["Authorization"] = "Bearer " + S.token;
   return h;
 }
-function activeBoardId() {
-  return S.user ? S.user.user_key : S.guestBoardId;
+function scrollMoveIntoBox(el) {
+  let box = el.parentElement;
+  while (box && box !== document.body && box !== document.documentElement) {
+    const cs = getComputedStyle(box);
+    if ((cs.overflowY === "auto" || cs.overflowY === "scroll") && box.clientHeight > 0 && box.scrollHeight > box.clientHeight) {
+      const rowIdx = el.parentElement && typeof el.parentElement.rowIndex === "number" ? el.parentElement.rowIndex : "";
+      const plyCnt = S.currentGame && Array.isArray(S.currentGame.moves) ? S.currentGame.moves.length : "";
+      const gid = S.currentGame ? S.currentGame.game_id : "";
+      const key = `${gid}|${rowIdx}|${el.textContent}|${plyCnt}`;
+      if (window._mcScrollKey === key) return;
+      window._mcScrollKey = key;
+      const er = el.getBoundingClientRect();
+      const br = box.getBoundingClientRect();
+      if (er.top < br.top) box.scrollTop -= (br.top - er.top) + 4;
+      else if (er.bottom > br.bottom) box.scrollTop += (er.bottom - br.bottom) + 4;
+      return;
+    }
+    box = box.parentElement;
+  }
 }
+function fmtErr(detail, fallback) {
+  if (!detail) return fallback;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail.map(e => {
+      const loc = Array.isArray(e?.loc) ? e.loc.filter(x => x !== "body").join(".") : "";
+      const m = e?.msg || JSON.stringify(e);
+      return loc ? `${loc}: ${m}` : m;
+    }).join(" | ") || fallback;
+  }
+  try { return JSON.stringify(detail); } catch (_) { return fallback; }
+}
+function setPlayFeedback(msg, isErr = false) {
+  const el = $("play-fb");
+  el.textContent = fmtErr(msg, "");
+  el.className = "feedback" + (isErr ? " err" : "");
+}
+function setAuthFeedback(msg, isErr = false) {
+  const el = $("auth-fb");
+  el.textContent = msg;
+  el.className = "feedback" + (isErr ? " err" : "");
+}
+function setMeFeedback(msg, isErr = false) {
+  const el = $("me-fb");
+  el.textContent = msg;
+  el.className = "feedback" + (isErr ? " err" : "");
+}
+
+function selectedTargetIdentity() {
+  if (S.user) {
+    const sel = $("play-target-select").value || "web";
+    if (sel === "web") return { board_id: S.user.user_key, player_name: S.user.display_name, isCustom: false };
+    if (sel === "custom") {
+      const cb = $("play-custom-bid").value.trim();
+      return { board_id: cb, player_name: null, isCustom: true };
+    }
+    return { board_id: sel, player_name: S.user.display_name, isCustom: false };
+  }
+  return {
+    board_id: $("bid").value.trim(),
+    player_name: $("pname").value.trim() || null,
+    isCustom: false,
+  };
+}
+
 function parseFen(fen) {
   const rows = [];
   const placement = (fen || START_FEN).split(" ")[0];
@@ -1734,9 +2727,7 @@ function clearAnnotations() {
 
 function getViewedState() {
   const g = S.currentGame;
-  if (!g) {
-    return { fen: START_FEN, lastMove: "", inCheck: false, totalPlies: 0, ply: 0, turn: "white" };
-  }
+  if (!g) return { fen: START_FEN, lastMove: "", inCheck: false, totalPlies: 0, ply: 0, turn: "white" };
   const moves = Array.isArray(g.moves) ? g.moves : [];
   const fens = Array.isArray(g.fens) && g.fens.length === moves.length + 1 ? g.fens : null;
   const totalPlies = moves.length;
@@ -1745,9 +2736,8 @@ function getViewedState() {
   const turn = fen.split(" ")[1] === "b" ? "black" : "white";
   const lastMove = ply > 0 ? moves[ply - 1] : "";
   let inCheck = false;
-  if (ply === totalPlies) {
-    inCheck = Boolean(g.in_check);
-  } else if (ply > 0 && Array.isArray(g.san_moves) && g.san_moves[ply - 1]) {
+  if (ply === totalPlies) inCheck = Boolean(g.in_check);
+  else if (ply > 0 && Array.isArray(g.san_moves) && g.san_moves[ply - 1]) {
     const sm = g.san_moves[ply - 1];
     inCheck = sm.endsWith("+") || sm.endsWith("#");
   }
@@ -1757,13 +2747,14 @@ function getViewedState() {
 function myRoleInGame(g) {
   if (!g) return null;
   if (S.user) {
-    if (g.white_account_id === S.user.user_key || g.white_board_id === S.user.user_key) return "white";
-    if (g.black_account_id === S.user.user_key || g.black_board_id === S.user.user_key) return "black";
-    return null;
+    const linked = Array.isArray(S.user.linked_boards) ? S.user.linked_boards : [];
+    if (g.white_account_id === S.user.user_key || g.white_board_id === S.user.user_key || linked.includes(g.white_board_id)) return "white";
+    if (g.black_account_id === S.user.user_key || g.black_board_id === S.user.user_key || linked.includes(g.black_board_id)) return "black";
   }
-  if (!S.guestBoardId) return null;
-  if (g.white_board_id === S.guestBoardId) return "white";
-  if (g.black_board_id === S.guestBoardId) return "black";
+  if (S.guestBoardId) {
+    if (g.white_board_id === S.guestBoardId && !g.white_board_id.startsWith("web:")) return "white";
+    if (g.black_board_id === S.guestBoardId && !g.black_board_id.startsWith("web:")) return "black";
+  }
   return null;
 }
 function mySeatBoardId(g) {
@@ -1810,19 +2801,14 @@ function premoveTargetsFor(sq, fen, role) {
   const t = piece.toLowerCase();
   const castling = (fen.split(" ")[2] || "-");
   const add = (r, c) => {
-    if (r >= 0 && r <= 7 && c >= 0 && c <= 7 && !(r === r0 && c === c0)) {
-      out.add(FILES[c] + (8 - r));
-    }
+    if (r >= 0 && r <= 7 && c >= 0 && c <= 7 && !(r === r0 && c === c0)) out.add(FILES[c] + (8 - r));
   };
-
   if (t === "p") {
     const dir = role === "white" ? -1 : 1;
     add(r0 + dir, c0);
     add(r0 + dir, c0 - 1);
     add(r0 + dir, c0 + 1);
-    if ((role === "white" && r0 === 6) || (role === "black" && r0 === 1)) {
-      add(r0 + 2 * dir, c0);
-    }
+    if ((role === "white" && r0 === 6) || (role === "black" && r0 === 1)) add(r0 + 2 * dir, c0);
   } else if (t === "n") {
     [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]].forEach(([dr, dc]) => add(r0 + dr, c0 + dc));
   } else if (t === "b" || t === "r" || t === "q") {
@@ -1835,9 +2821,7 @@ function premoveTargetsFor(sq, fen, role) {
       }
     }
   } else if (t === "k") {
-    for (let dr = -1; dr <= 1; dr++) {
-      for (let dc = -1; dc <= 1; dc++) add(r0 + dr, c0 + dc);
-    }
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) add(r0 + dr, c0 + dc);
     if (role === "white" && sq === "e1") {
       if (castling.includes("K")) out.add("g1");
       if (castling.includes("Q")) out.add("c1");
@@ -1852,24 +2836,19 @@ function premoveTargetsFor(sq, fen, role) {
 function activeTargetsFor(sq) {
   const mode = interactionMode();
   if (mode === "move") return legalTargetsFor(sq);
-  if (mode === "premove") {
-    const g = S.currentGame;
-    return premoveTargetsFor(sq, getViewedState().fen, myRoleInGame(g));
-  }
+  if (mode === "premove") return premoveTargetsFor(sq, getViewedState().fen, myRoleInGame(S.currentGame));
   return new Set();
 }
 
-// ---------- SVG Arrow Rendering ----------
+// ---------- Arrows SVG ----------
 
 function buildArrowMarkup(fromSq, toSq, strokeColor, opacity = 0.86, width = 18) {
   const p1 = sqToVisCenter(fromSq);
   const p2 = sqToVisCenter(toSq);
-  const dx = p2.x - p1.x;
-  const dy = p2.y - p1.y;
+  const dx = p2.x - p1.x, dy = p2.y - p1.y;
   const adx = Math.abs(dx), ady = Math.abs(dy);
   const isKnight = (adx === 100 && ady === 200) || (adx === 200 && ady === 100);
-  const headLen = width * 2.05;
-  const headHalf = width * 1.25;
+  const headLen = width * 2.05, headHalf = width * 1.25;
 
   if (isKnight) {
     const mid = adx > ady ? { x: p2.x, y: p1.y } : { x: p1.x, y: p2.y };
@@ -1914,10 +2893,7 @@ function renderArrows() {
 
 function renderPromo() {
   const overlay = $("promo-overlay");
-  if (!S.pendingPromo) {
-    overlay.style.display = "none";
-    return;
-  }
+  if (!S.pendingPromo) { overlay.style.display = "none"; return; }
   const isW = S.pendingPromo.color === "white";
   $("promo-title").textContent = S.pendingPromo.isPremove ? "Coronación (Premove)" : "Elige pieza de coronación";
   const labels = { q: "Dama", r: "Torre", b: "Alfil", n: "Caballo" };
@@ -1937,6 +2913,72 @@ function formatNameBar(name, elo, delta, isBot) {
     html += `<span class="elo-delta ${delta > 0 ? "pos" : "neg"}">${delta > 0 ? "+" : ""}${delta}</span>`;
   }
   return html;
+}
+
+function renderPlayPanel() {
+  $("play-target-logged").style.display = S.user ? "flex" : "none";
+  $("play-target-guest").style.display = S.user ? "none" : "flex";
+
+  if (S.user) {
+    const linked = Array.isArray(S.user.linked_boards) ? S.user.linked_boards : [];
+    const targetKey = `${S.user.user_key}|${linked.join(",")}`;
+    if (targetKey !== S.lastTargetKey) {
+      S.lastTargetKey = targetKey;
+      const prev = $("play-target-select").value;
+      let opts = `<option value="web">Navegador (@${esc(S.user.username)})</option>`;
+      for (const b of linked) opts += `<option value="${esc(b)}">Tablero ESP32: ${esc(b)}</option>`;
+      opts += `<option value="custom">Otro board_id (ESP32 sin vincular)</option>`;
+      $("play-target-select").innerHTML = opts;
+      if (prev && [...$("play-target-select").options].some(o => o.value === prev)) {
+        $("play-target-select").value = prev;
+      }
+      $("play-custom-bid").style.display = $("play-target-select").value === "custom" ? "block" : "none";
+    }
+  } else {
+    S.lastTargetKey = "";
+  }
+
+  // Bot catalog cards
+  const bots = S.botCatalog || [];
+  if (bots.length && !bots.some(b => b.id === S.selectedBotId)) {
+    S.selectedBotId = S.stockfishAvailable && bots.some(b => b.id === "sf_1000") ? "sf_1000" : "medium";
+  }
+  const bKey = `${S.stockfishAvailable}|${S.selectedBotId}|${bots.map(b => b.id + ":" + b.effective_engine).join(",")}`;
+  if (bKey !== S.lastBotsKey) {
+    S.lastBotsKey = bKey;
+    if (!bots.length) {
+      $("bot-grid").innerHTML = `<div class="empty-note" style="grid-column:1/-1">Cargando bots...</div>`;
+    } else {
+      $("bot-grid").innerHTML = bots.map(b => {
+        const sel = b.id === S.selectedBotId ? " selected" : "";
+        return `<button type="button" class="bot-card${sel}" data-bot-id="${esc(b.id)}">
+          <div class="bot-card-top">
+            <span class="bot-card-name">${esc(b.name)}</span>
+            <span class="bot-card-elo">${b.elo}</span>
+          </div>
+          <span class="bot-card-sub">${esc(b.desc)}</span>
+        </button>`;
+      }).join("");
+    }
+  }
+
+  const selBot = bots.find(b => b.id === S.selectedBotId);
+  $("btn-play-bot").textContent = selBot ? `¡Jugar contra ${selBot.name}!` : "¡Jugar contra Bot!";
+
+  document.querySelectorAll(".color-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.color === S.botColor);
+  });
+
+  $("play-engine-chip").textContent = S.stockfishAvailable ? "Stockfish ON" : "Motor Python";
+  $("play-engine-chip").className = S.stockfishAvailable ? "badge live" : "badge search";
+
+  // Queue state for human tab
+  const ident = selectedTargetIdentity();
+  const myBoard = ident.board_id ? S.boards.find(b => b.board_id === ident.board_id) : null;
+  const searching = myBoard && myBoard.status === "searching";
+  const inGame = myBoard && myBoard.status === "in_game" && S.games.some(g => g.status === "active" && g.game_id === myBoard.game_id);
+  $("btn-leave").style.display = searching ? "inline-block" : "none";
+  $("btn-join").textContent = inGame ? "Ir a partida activa" : (searching ? "En cola..." : "Buscar rival");
 }
 
 function renderBoard() {
@@ -2013,8 +3055,9 @@ function renderBoard() {
     $("bot-name").textContent = "Blancas"; $("bot-id").textContent = "—";
     $("top-turn").style.display = "none"; $("bot-turn").style.display = "none";
     $("btn-resign").style.display = "none";
+    $("btn-draw").style.display = "none";
     hint.className = "play-hint";
-    hint.innerHTML = `<span>Tu sesión actual: <code>${esc(S.user ? S.user.display_name : S.guestBoardId)}</code></span>`;
+    hint.innerHTML = `<span>Elige un bot o busca rival en <strong>Jugar ahora</strong>.</span>`;
   } else {
     const isActive = g.status === "active";
     if (isActive) {
@@ -2047,14 +3090,23 @@ function renderBoard() {
 
     $("top-turn").style.display = topHasTurn ? "inline-flex" : "none";
     $("bot-turn").style.display = botHasTurn ? "inline-flex" : "none";
-    $("top-turn").textContent = st.inCheck ? "JAQUE" : (topIsMine ? "Tu turno" : "Turno");
-    $("bot-turn").textContent = st.inCheck ? "JAQUE" : (botIsMine ? "Tu turno" : "Turno");
+    $("top-turn").textContent = st.inCheck ? "JAQUE" : (topIsMine ? "Tu turno" : "Pensando");
+    $("bot-turn").textContent = st.inCheck ? "JAQUE" : (botIsMine ? "Tu turno" : "Pensando");
     $("top-turn").className = "turn-chip" + (st.inCheck ? " check" : (topIsMine ? " mine" : ""));
     $("bot-turn").className = "turn-chip" + (st.inCheck ? " check" : (botIsMine ? " mine" : ""));
 
-    const canResign = isActive && Boolean(role);
-    $("btn-resign").style.display = canResign ? "inline-block" : "none";
+    const seatBid = mySeatBoardId(g);
+    const canAct = isActive && Boolean(role);
+    const drawOfferBy = g.draw_offer_by || null;
+    const drawOfferedByOpp = canAct && Boolean(drawOfferBy) && drawOfferBy !== seatBid;
+    const drawOfferedByMe = canAct && drawOfferBy === seatBid;
+
+    $("btn-resign").style.display = canAct ? "inline-block" : "none";
     $("btn-resign").textContent = st.totalPlies < 2 ? "Abortar" : "Rendirse";
+
+    const showDrawBtn = canAct && st.totalPlies >= 2 && !drawOfferedByOpp;
+    $("btn-draw").style.display = showDrawBtn ? "inline-block" : "none";
+    $("btn-draw").textContent = drawOfferedByMe ? "Cancelar tablas" : "Tablas";
 
     if (!isActive) {
       hint.className = "play-hint";
@@ -2062,23 +3114,22 @@ function renderBoard() {
     } else if (st.ply < st.totalPlies) {
       hint.className = "play-hint";
       hint.innerHTML = `<span>Viendo historial (${st.ply}/${st.totalPlies}). Pulsa <strong>En directo</strong> para volver.</span>`;
+    } else if (drawOfferedByOpp) {
+      hint.className = "play-hint my-turn";
+      hint.innerHTML = `<span>Tu rival ofrece tablas${role === st.turn ? " (es tu turno)" : ""}.</span><span class="btn-row"><button id="btn-accept-draw" class="primary" style="padding:2px 8px;font-size:0.72rem">Aceptar</button><button id="btn-decline-draw" style="padding:2px 8px;font-size:0.72rem">Rechazar</button></span>`;
     } else if (role === st.turn) {
       hint.className = "play-hint my-turn";
-      hint.innerHTML = `<span>Tu turno (${role === "white" ? "blancas" : "negras"}): clic o arrastra una pieza para mover.</span>`;
+      hint.innerHTML = `<span>Tu turno (${role === "white" ? "blancas" : "negras"}): clic o arrastra una pieza.</span>`;
     } else if (role && S.premove && S.premove.gameId === g.game_id) {
       hint.className = "play-hint premove-set";
-      hint.innerHTML = `<span>Premove listo: <code>${esc(S.premove.from)} → ${esc(S.premove.to)}${S.premove.uci[4] ? "=" + S.premove.uci[4].toUpperCase() : ""}</code></span><button id="btn-cancel-pm" style="padding:2px 8px;font-size:0.72rem">Cancelar</button>`;
-      $("btn-cancel-pm")?.addEventListener("click", () => {
-        S.premove = null;
-        renderBoard();
-      });
+      hint.innerHTML = `<span>Premove: <code>${esc(S.premove.from)} → ${esc(S.premove.to)}${S.premove.uci[4] ? "=" + S.premove.uci[4].toUpperCase() : ""}</code></span><button id="btn-cancel-pm" style="padding:2px 8px;font-size:0.72rem">Cancelar</button>`;
     } else if (role) {
       const opp = role === "white" ? g.black_name : g.white_name;
       hint.className = "play-hint";
-      hint.innerHTML = `<span>Esperando a <strong>${esc(opp)}</strong>${S.premoveEnabled ? " · puedes dejar premove listo." : "..."}</span>`;
+      hint.innerHTML = `<span>Esperando a <strong>${esc(opp)}</strong>${S.premoveEnabled ? " · puedes dejar premove." : "..."}</span>`;
     } else {
       hint.className = "play-hint";
-      hint.innerHTML = `<span>Modo espectador · usa clic derecho para flechas/casillas.</span>`;
+      hint.innerHTML = `<span>Modo espectador · clic derecho para flechas y casillas.</span>`;
     }
   }
 
@@ -2120,7 +3171,7 @@ function renderMoves() {
   }
   box.innerHTML = html;
   const active = box.querySelector(".move-cell.active");
-  if (active) active.scrollIntoView({ block: "nearest" });
+  if (active) scrollMoveIntoBox(active);
 }
 
 function renderAuth() {
@@ -2128,10 +3179,11 @@ function renderAuth() {
   const inEl = $("auth-logged-in");
   const chip = $("auth-status-chip");
   if (!S.user) {
-    outEl.style.display = "flex";
+    outEl.style.display = "block";
     inEl.style.display = "none";
     chip.className = "badge off";
     chip.textContent = "Sin sesión";
+    renderPlayPanel();
     return;
   }
   outEl.style.display = "none";
@@ -2148,13 +3200,7 @@ function renderAuth() {
     ? linked.map(b => `<span class="board-chip">${esc(b)}<button data-unlink="${esc(b)}" title="Desvincular">×</button></span>`).join("")
     : `<span class="player-id">Ningún tablero físico vinculado.</span>`;
 
-  const myBoard = S.boards.find(b => b.board_id === S.user.user_key);
-  const searching = myBoard && myBoard.status === "searching";
-  const inGame = myBoard && myBoard.status === "in_game" && S.games.some(g => g.status === "active" && g.game_id === myBoard.game_id);
-  $("btn-me-leave").style.display = searching ? "inline-block" : "none";
-  $("btn-me-join").textContent = inGame ? "Ir a mi partida" : (searching ? "En cola..." : "Buscar partida");
-  if (searching) setMeFeedback("Buscando rival en la cola...");
-  else if (inGame) setMeFeedback(`En partida (${myBoard.game_id}).`);
+  renderPlayPanel();
 }
 
 function renderLeaderboard() {
@@ -2167,7 +3213,9 @@ function renderLeaderboard() {
       <thead><tr><th>#</th><th>Jugador</th><th class="num">Elo</th><th class="num">V/E/D</th></tr></thead>
       <tbody>${players.map((p, idx) => {
         const isMe = S.user && S.user.user_key === p.user_key;
-        const tag = p.auth_type === "web" ? `<span class="badge online" style="padding:0 5px;font-size:0.62rem">WEB</span>` : `<span class="badge off" style="padding:0 5px;font-size:0.62rem">ESP</span>`;
+        const tag = p.auth_type === "web"
+          ? `<span class="badge online" style="padding:0 5px;font-size:0.62rem">WEB</span>`
+          : `<span class="badge off" style="padding:0 5px;font-size:0.62rem">ESP</span>`;
         return `<tr class="${isMe ? "lb-me" : ""}">
           <td class="lb-rank">${idx + 1}</td>
           <td>${esc(p.display_name)} ${tag}</td>
@@ -2257,24 +3305,14 @@ function renderLobby() {
   renderAuth();
 }
 
-// ---------- API Sync & Move Execution ----------
+// ---------- API Sync ----------
 
 async function loadMe() {
-  if (!S.token) {
-    S.user = null;
-    renderAuth();
-    return;
-  }
+  if (!S.token) { S.user = null; renderAuth(); return; }
   try {
     const r = await fetch("/api/auth/me", { headers: authHeaders() });
-    if (r.ok) {
-      const d = await r.json();
-      S.user = d.user;
-    } else if (r.status === 401) {
-      S.token = "";
-      S.user = null;
-      savePref("mc_auth_token", "");
-    }
+    if (r.ok) { const d = await r.json(); S.user = d.user; }
+    else if (r.status === 401) { S.token = ""; S.user = null; savePref("mc_auth_token", ""); }
   } catch (_) {}
   renderAuth();
 }
@@ -2282,16 +3320,14 @@ async function loadMe() {
 async function fetchGameDetail(forceLive = false) {
   if (!S.selectedGameId) {
     S.currentGame = null;
-    renderBoard();
-    renderMoves();
+    renderBoard(); renderMoves();
     return;
   }
   try {
     const r = await fetch("/api/games/" + encodeURIComponent(S.selectedGameId));
     if (!r.ok) {
       S.currentGame = null;
-      renderBoard();
-      renderMoves();
+      renderBoard(); renderMoves();
       return;
     }
     const g = await r.json();
@@ -2301,20 +3337,12 @@ async function fetchGameDetail(forceLive = false) {
     S.lastGameLenSeen[g.game_id] = newLen;
     S.currentGame = g;
 
-    if (gameAdvanced && S.liveMode) {
-      S.arrows.clear();
-      S.highlights.clear();
-    }
-    if (g.status !== "active" && S.premove && S.premove.gameId === g.game_id) {
-      S.premove = null;
-    }
+    if (gameAdvanced && S.liveMode) { S.arrows.clear(); S.highlights.clear(); }
+    if (g.status !== "active" && S.premove && S.premove.gameId === g.game_id) S.premove = null;
 
     if (S.autoFlippedGameId !== g.game_id) {
       const role = myRoleInGame(g);
-      if (role) {
-        S.flipped = (role === "black");
-        S.autoFlippedGameId = g.game_id;
-      }
+      if (role) { S.flipped = (role === "black"); S.autoFlippedGameId = g.game_id; }
     }
 
     if (forceLive || S.liveMode || typeof prevSeen !== "number") {
@@ -2324,19 +3352,14 @@ async function fetchGameDetail(forceLive = false) {
     renderBoard();
     renderMoves();
 
-    // Auto-execute queued premove when turn switches to us
     if (S.premove && S.premove.gameId === g.game_id && g.status === "active" && !S.sendingMove) {
       const role = myRoleInGame(g);
       if (role && role === g.turn) {
         const pm = S.premove;
         S.premove = null;
         const legal = Array.isArray(g.legal_moves) ? g.legal_moves : [];
-        if (legal.includes(pm.uci)) {
-          await submitMove(pm.uci, true);
-        } else {
-          toast("Premove cancelado (ya no es legal)");
-          renderBoard();
-        }
+        if (legal.includes(pm.uci)) await submitMove(pm.uci, true);
+        else { toast("Premove cancelado (ya no es legal)"); renderBoard(); }
       }
     }
   } catch (_) {}
@@ -2356,10 +3379,7 @@ async function submitMove(uci, isPremove = false) {
       body: JSON.stringify({ board_id: seatBid, uci }),
     });
     const d = await r.json();
-    if (!r.ok) {
-      toast(d.detail || "No se pudo realizar la jugada");
-      return;
-    }
+    if (!r.ok) { toast(fmtErr(d.detail, "No se pudo realizar la jugada")); return; }
     S.selectedSq = null;
     S.arrows.clear();
     S.highlights.clear();
@@ -2370,9 +3390,7 @@ async function submitMove(uci, isPremove = false) {
     renderBoard();
     renderMoves();
     if (isPremove) toast("Premove jugado");
-    if (d.status === "finished") {
-      setTimeout(refreshAll, 250);
-    }
+    if (d.status === "finished") setTimeout(refreshAll, 250);
   } catch (_) {
     toast("Error de red al enviar la jugada");
   } finally {
@@ -2385,31 +3403,33 @@ async function refreshAll() {
   try {
     const reqs = [fetch("/api/health"), fetch("/api/lobby"), fetch("/api/leaderboard")];
     if (S.token) reqs.push(fetch("/api/auth/me", { headers: authHeaders() }));
-    const res = await Promise.all(reqs);
-    const [hr, lr, lbr, mer] = res;
+    const [hr, lr, lbr, mer] = await Promise.all(reqs);
+
     if (hr.ok) {
       const h = await hr.json();
       $("mqtt-dot").className = "dot " + (h.mqtt_connected ? "ok" : "err");
       $("mqtt-text").textContent = h.mqtt_connected ? `MQTT TLS · ${h.mqtt_port || 8883}` : "MQTT desconectado";
+      S.stockfishAvailable = Boolean(h.stockfish_available);
+      $("sf-dot").className = "dot " + (S.stockfishAvailable ? "ok" : "warn");
+      $("sf-text").textContent = S.stockfishAvailable ? "Stockfish ON" : "Solo Python";
       $("kpi-boards").textContent = h.boards_count ?? 0;
       $("kpi-queue").textContent = h.queue_size ?? 0;
       $("kpi-active").textContent = h.active_games ?? 0;
     }
-    if (mer && mer.ok) {
-      const md = await mer.json();
-      S.user = md.user;
-    } else if (mer && mer.status === 401) {
-      S.token = ""; S.user = null; savePref("mc_auth_token", "");
-    }
-    if (lbr.ok) {
-      S.leaderboard = await lbr.json();
-      renderLeaderboard();
-    }
+    if (mer && mer.ok) { const md = await mer.json(); S.user = md.user; }
+    else if (mer && mer.status === 401) { S.token = ""; S.user = null; savePref("mc_auth_token", ""); }
+
+    if (lbr.ok) { S.leaderboard = await lbr.json(); renderLeaderboard(); }
+
     if (lr.ok) {
       const l = await lr.json();
       S.boards = Array.isArray(l.boards) ? l.boards : [];
       S.games = Array.isArray(l.games) ? l.games : [];
       S.serverTime = l.server_time || Math.floor(Date.now() / 1000);
+      if (l.bots && Array.isArray(l.bots.bots)) {
+        S.stockfishAvailable = Boolean(l.bots.stockfish_available);
+        S.botCatalog = l.bots.bots;
+      }
 
       const exists = S.selectedGameId && S.games.some(g => g.game_id === S.selectedGameId);
       if (!S.selectedGameId || (!exists && !S.currentGame)) {
@@ -2433,11 +3453,8 @@ async function pollTick() {
   S.pollBusy = true;
   try {
     const now = Date.now();
-    if (now - S.lastLobbySync >= 2500) {
-      await refreshAll();
-    } else if (S.currentGame && S.currentGame.status === "active") {
-      await fetchGameDetail(false);
-    }
+    if (now - S.lastLobbySync >= 2500) await refreshAll();
+    else if (S.currentGame && S.currentGame.status === "active") await fetchGameDetail(false);
   } finally {
     S.pollBusy = false;
   }
@@ -2495,10 +3512,7 @@ function attemptMoveOrPremove(fromSq, toSq) {
   if (mode === "move") {
     const legal = Array.isArray(g.legal_moves) ? g.legal_moves : [];
     const matches = legal.filter(m => m.slice(0, 2) === fromSq && m.slice(2, 4) === toSq);
-    if (matches.length === 1) {
-      submitMove(matches[0], false);
-      return true;
-    }
+    if (matches.length === 1) { submitMove(matches[0], false); return true; }
     if (matches.length > 1) {
       S.pendingPromo = { from: fromSq, to: toSq, color: role, isPremove: false };
       renderPromo();
@@ -2523,7 +3537,7 @@ function attemptMoveOrPremove(fromSq, toSq) {
   return false;
 }
 
-// ---------- Mouse Interactions: Move, Premove, Drag, Right-Click Arrows/Highlights ----------
+// ---------- Mouse & Board Events ----------
 
 const boardEl = $("board");
 const ghostEl = $("drag-ghost");
@@ -2561,12 +3575,9 @@ boardEl.addEventListener("mousedown", e => {
 
     if (isMine) {
       S.leftDrag = {
-        startSq: sq,
-        piece,
-        startX: e.clientX,
-        startY: e.clientY,
-        dragging: false,
-        wasAlreadySelected: S.selectedSq === sq,
+        startSq: sq, piece,
+        startX: e.clientX, startY: e.clientY,
+        dragging: false, wasAlreadySelected: S.selectedSq === sq,
       };
       S.selectedSq = sq;
       renderBoard();
@@ -2635,15 +3646,12 @@ window.addEventListener("mouseup", e => {
     if (ld.dragging) {
       const el = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".sq");
       const dropSq = el ? el.dataset.sq : null;
-      if (dropSq && dropSq !== ld.startSq) {
-        if (!attemptMoveOrPremove(ld.startSq, dropSq)) {
-          S.selectedSq = null;
-        }
+      if (dropSq && dropSq !== ld.startSq && !attemptMoveOrPremove(ld.startSq, dropSq)) {
+        S.selectedSq = null;
       }
       renderBoard();
     } else {
-      if (ld.wasAlreadySelected) S.selectedSq = null;
-      else S.selectedSq = ld.startSq;
+      S.selectedSq = ld.wasAlreadySelected ? null : ld.startSq;
       renderBoard();
     }
   }
@@ -2657,33 +3665,177 @@ window.addEventListener("blur", () => {
   renderBoard();
 });
 
+$("play-hint").addEventListener("click", e => {
+  if (e.target.id === "btn-cancel-pm") { S.premove = null; renderBoard(); }
+  else if (e.target.id === "btn-accept-draw") respondDraw(true);
+  else if (e.target.id === "btn-decline-draw") respondDraw(false);
+});
+
 $("promo-choices").addEventListener("click", e => {
   const btn = e.target.closest("[data-uci]");
   if (!btn || !S.pendingPromo) return;
   const uci = btn.dataset.uci;
   if (S.pendingPromo.isPremove && S.currentGame) {
-    S.premove = {
-      gameId: S.currentGame.game_id,
-      uci,
-      from: S.pendingPromo.from,
-      to: S.pendingPromo.to,
-    };
-    S.pendingPromo = null;
-    S.selectedSq = null;
-    renderPromo();
-    renderBoard();
+    S.premove = { gameId: S.currentGame.game_id, uci, from: S.pendingPromo.from, to: S.pendingPromo.to };
+    S.pendingPromo = null; S.selectedSq = null;
+    renderPromo(); renderBoard();
   } else {
     submitMove(uci, false);
   }
 });
 $("promo-cancel").addEventListener("click", () => {
-  S.pendingPromo = null;
-  S.selectedSq = null;
-  renderPromo();
-  renderBoard();
+  S.pendingPromo = null; S.selectedSq = null;
+  renderPromo(); renderBoard();
 });
 
-// ---------- Controls & Auth Handlers ----------
+// ---------- Play Panel Events ----------
+
+$("ptab-bot").addEventListener("click", () => {
+  S.playTab = "bot";
+  $("ptab-bot").classList.add("active");
+  $("ptab-human").classList.remove("active");
+  $("panel-bot").style.display = "flex";
+  $("panel-human").style.display = "none";
+  setPlayFeedback("");
+});
+$("ptab-human").addEventListener("click", () => {
+  S.playTab = "human";
+  $("ptab-human").classList.add("active");
+  $("ptab-bot").classList.remove("active");
+  $("panel-human").style.display = "flex";
+  $("panel-bot").style.display = "none";
+  setPlayFeedback("");
+});
+
+$("play-target-select").addEventListener("change", () => {
+  $("play-custom-bid").style.display = $("play-target-select").value === "custom" ? "block" : "none";
+  renderPlayPanel();
+});
+
+$("bot-grid").addEventListener("click", e => {
+  const card = e.target.closest("[data-bot-id]");
+  if (!card) return;
+  S.selectedBotId = card.dataset.botId;
+  savePref("mc_bot_level", S.selectedBotId);
+  renderPlayPanel();
+});
+
+document.querySelectorAll(".color-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    S.botColor = btn.dataset.color;
+    savePref("mc_bot_color", S.botColor);
+    renderPlayPanel();
+  });
+});
+
+$("btn-play-bot").addEventListener("click", async () => {
+  const ident = selectedTargetIdentity();
+  if (!ident.board_id) return setPlayFeedback("Indica un board_id (ej. board_01).", true);
+  if (!S.user || ident.isCustom) {
+    S.guestBoardId = ident.board_id;
+    savePref("mc_board_id", ident.board_id);
+  }
+  $("btn-play-bot").disabled = true;
+  try {
+    const r = await fetch("/api/lobby/bot", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        board_id: ident.board_id.startsWith("web:") ? null : ident.board_id,
+        player_name: ident.player_name,
+        bot_level: S.selectedBotId,
+        color: S.botColor,
+      }),
+    });
+    const d = await r.json();
+    if (!r.ok) return setPlayFeedback(fmtErr(d.detail, "No se pudo iniciar la partida contra el bot."), true);
+    if (d.game?.game_id) {
+      S.autoFlippedGameId = null;
+      setPlayFeedback(d.status === "in_game" ? `Ya tienes la partida activa ${d.game.game_id}.` : `Partida creada: ${d.game.white_name} vs ${d.game.black_name}`);
+      selectGame(d.game.game_id, true);
+    }
+    refreshAll();
+  } catch (_) {
+    setPlayFeedback("Error de conexión con el servidor.", true);
+  } finally {
+    $("btn-play-bot").disabled = false;
+  }
+});
+
+$("btn-join").addEventListener("click", async () => {
+  const ident = selectedTargetIdentity();
+  if (!ident.board_id) return setPlayFeedback("Indica un board_id.", true);
+  if (!S.user || ident.isCustom) {
+    S.guestBoardId = ident.board_id;
+    savePref("mc_board_id", ident.board_id);
+  }
+  try {
+    const r = await fetch("/api/lobby/join", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        board_id: ident.board_id.startsWith("web:") ? null : ident.board_id,
+        player_name: ident.player_name,
+      }),
+    });
+    const d = await r.json();
+    if (!r.ok) return setPlayFeedback(fmtErr(d.detail, "Error al buscar rival."), true);
+    if ((d.status === "matched" || d.status === "in_game") && d.game?.game_id) {
+      S.autoFlippedGameId = null;
+      setPlayFeedback(`Emparejado en ${d.game.game_id}.`);
+      selectGame(d.game.game_id, true);
+    } else {
+      setPlayFeedback(`Buscando rival... (${d.queue_size || 1} en cola)`);
+    }
+    refreshAll();
+  } catch (_) {
+    setPlayFeedback("Error al buscar rival.", true);
+  }
+});
+
+$("btn-leave").addEventListener("click", async () => {
+  const ident = selectedTargetIdentity();
+  try {
+    await fetch("/api/lobby/leave", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ board_id: ident.board_id && !ident.board_id.startsWith("web:") ? ident.board_id : null }),
+    });
+    setPlayFeedback("Saliste de la cola.");
+    refreshAll();
+  } catch (_) {}
+});
+
+$("bid").addEventListener("input", () => {
+  S.guestBoardId = $("bid").value.trim();
+  savePref("mc_board_id", S.guestBoardId);
+  S.selectedSq = null; S.premove = null;
+  renderPlayPanel();
+  renderBoard();
+});
+$("pname").addEventListener("input", () => savePref("mc_player_name", $("pname").value.trim()));
+
+$("btn-save-name").addEventListener("click", async () => {
+  const ident = selectedTargetIdentity();
+  const b = ident.board_id, p = ident.player_name || $("pname").value.trim();
+  if (!b || !p) return setPlayFeedback("Indica board_id y nombre.", true);
+  if (b.startsWith("web:")) return setPlayFeedback("Tu nombre web viene de la cuenta.", true);
+  try {
+    const r = await fetch("/api/boards/" + encodeURIComponent(b) + "/profile", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ player_name: p }),
+    });
+    const d = await r.json();
+    if (!r.ok) return setPlayFeedback(fmtErr(d.detail, "Error guardando nombre."), true);
+    setPlayFeedback(`Guardado ${b} como "${p}".`);
+    refreshAll();
+  } catch (_) {
+    setPlayFeedback("Error guardando nombre.", true);
+  }
+});
+
+// ---------- Controls & Auth Events ----------
 
 $("chk-premove").addEventListener("change", e => {
   S.premoveEnabled = Boolean(e.target.checked);
@@ -2692,6 +3844,59 @@ $("chk-premove").addEventListener("change", e => {
   renderBoard();
 });
 
+async function offerDraw() {
+  const g = S.currentGame;
+  const seatBid = mySeatBoardId(g);
+  if (!g || !seatBid) return;
+  if (g.draw_offer_by === seatBid) return respondDraw(false);
+  try {
+    const r = await fetch("/api/games/" + encodeURIComponent(g.game_id) + "/draw/offer", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ board_id: seatBid }),
+    });
+    const d = await r.json();
+    if (!r.ok) return toast(fmtErr(d.detail, "No se pudo ofrecer tablas"));
+    S.currentGame = d;
+    if (d.draw_status === "accepted") {
+      S.premove = null;
+      toast("Tablas acordadas");
+      setTimeout(refreshAll, 200);
+    } else if (d.draw_status === "declined") {
+      toast("El rival rechazó las tablas");
+    } else {
+      toast("Oferta de tablas enviada");
+    }
+    renderBoard();
+  } catch (_) {
+    toast("Error de red");
+  }
+}
+
+async function respondDraw(accept) {
+  const g = S.currentGame;
+  const seatBid = mySeatBoardId(g);
+  if (!g || !seatBid) return;
+  const wasMine = g.draw_offer_by === seatBid;
+  try {
+    const r = await fetch("/api/games/" + encodeURIComponent(g.game_id) + "/draw/respond", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ board_id: seatBid, accept }),
+    });
+    const d = await r.json();
+    if (!r.ok) return toast(fmtErr(d.detail, "No se pudo responder a tablas"));
+    S.currentGame = d;
+    if (accept) S.premove = null;
+    toast(accept ? "Tablas acordadas" : (wasMine ? "Oferta de tablas cancelada" : "Oferta de tablas rechazada"));
+    renderBoard();
+    if (d.status === "finished") setTimeout(refreshAll, 200);
+  } catch (_) {
+    toast("Error de red");
+  }
+}
+
+$("btn-draw").addEventListener("click", offerDraw);
 $("btn-resign").addEventListener("click", async () => {
   const g = S.currentGame;
   const seatBid = mySeatBoardId(g);
@@ -2705,9 +3910,8 @@ $("btn-resign").addEventListener("click", async () => {
       body: JSON.stringify({ board_id: seatBid }),
     });
     const d = await r.json();
-    if (!r.ok) return toast(d.detail || "No se pudo finalizar");
-    S.premove = null;
-    S.currentGame = d;
+    if (!r.ok) return toast(fmtErr(d.detail, "No se pudo finalizar"));
+    S.premove = null; S.currentGame = d;
     toast(isAbort ? "Partida abortada" : "Te has rendido");
     refreshAll();
   } catch (_) {
@@ -2732,43 +3936,23 @@ $("btn-refresh").addEventListener("click", refreshAll);
 $("btn-copy-link").addEventListener("click", () => {
   if (!S.selectedGameId) return;
   const url = `${location.origin}/?game=${encodeURIComponent(S.selectedGameId)}`;
-  navigator.clipboard?.writeText(url).then(() => toast("Enlace de partida copiado")).catch(() => toast(url));
+  navigator.clipboard?.writeText(url).then(() => toast("Enlace copiado")).catch(() => toast(url));
 });
 $("btn-copy-fen").addEventListener("click", () => {
   navigator.clipboard?.writeText(getViewedState().fen).then(() => toast("FEN copiado")).catch(() => toast("No se pudo copiar FEN"));
 });
 
 document.addEventListener("keydown", e => {
-  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
   if (e.key === "ArrowLeft") stepPly(-1);
   else if (e.key === "ArrowRight") stepPly(1);
   else if (e.key.toLowerCase() === "f") { S.flipped = !S.flipped; renderBoard(); }
   else if (e.key === "Escape") {
-    S.premove = null;
-    S.pendingPromo = null;
-    S.selectedSq = null;
-    S.arrows.clear();
-    S.highlights.clear();
-    renderPromo();
-    renderBoard();
+    S.premove = null; S.pendingPromo = null; S.selectedSq = null;
+    S.arrows.clear(); S.highlights.clear();
+    renderPromo(); renderBoard();
   }
 });
-
-function setAuthFeedback(msg, isErr = false) {
-  const el = $("auth-fb");
-  el.textContent = msg;
-  el.className = "feedback" + (isErr ? " err" : "");
-}
-function setMeFeedback(msg, isErr = false) {
-  const el = $("me-fb");
-  el.textContent = msg;
-  el.className = "feedback" + (isErr ? " err" : "");
-}
-function setFeedback(msg, isErr = false) {
-  const el = $("form-fb");
-  el.textContent = msg;
-  el.className = "feedback" + (isErr ? " err" : "");
-}
 
 $("tab-login").addEventListener("click", () => {
   S.authMode = "login";
@@ -2801,10 +3985,8 @@ async function handleAuthSubmit() {
       body: JSON.stringify(body),
     });
     const d = await r.json();
-    if (!r.ok) return setAuthFeedback(d.detail || "Error de autenticación", true);
-    S.token = d.token;
-    S.user = d.user;
-    S.autoFlippedGameId = null;
+    if (!r.ok) return setAuthFeedback(fmtErr(d.detail, "Error de autenticación"), true);
+    S.token = d.token; S.user = d.user; S.autoFlippedGameId = null;
     savePref("mc_auth_token", S.token);
     $("auth-pass").value = "";
     setAuthFeedback("");
@@ -2819,52 +4001,12 @@ $("btn-auth-submit").addEventListener("click", handleAuthSubmit);
 $("auth-pass").addEventListener("keydown", e => { if (e.key === "Enter") handleAuthSubmit(); });
 
 $("btn-logout").addEventListener("click", async () => {
-  if (S.token) {
-    try { await fetch("/api/auth/logout", { method: "POST", headers: authHeaders() }); } catch (_) {}
-  }
-  S.token = "";
-  S.user = null;
-  S.premove = null;
-  S.selectedSq = null;
-  S.autoFlippedGameId = null;
+  if (S.token) { try { await fetch("/api/auth/logout", { method: "POST", headers: authHeaders() }); } catch (_) {} }
+  S.token = ""; S.user = null; S.premove = null; S.selectedSq = null; S.autoFlippedGameId = null;
   savePref("mc_auth_token", "");
   setMeFeedback("");
   renderAuth();
   renderBoard();
-});
-
-$("btn-me-join").addEventListener("click", async () => {
-  if (!S.user) return;
-  try {
-    const r = await fetch("/api/lobby/join", {
-      method: "POST",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({}),
-    });
-    const d = await r.json();
-    if (!r.ok) return setMeFeedback(d.detail || "Error al buscar partida", true);
-    if ((d.status === "matched" || d.status === "in_game") && d.game?.game_id) {
-      setMeFeedback(`Emparejado en ${d.game.game_id}.`);
-      selectGame(d.game.game_id, true);
-    } else {
-      setMeFeedback(`Buscando rival... (${d.queue_size || 1} en cola)`);
-    }
-    refreshAll();
-  } catch (_) {
-    setMeFeedback("Error de conexión", true);
-  }
-});
-
-$("btn-me-leave").addEventListener("click", async () => {
-  try {
-    await fetch("/api/lobby/leave", {
-      method: "POST",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({}),
-    });
-    setMeFeedback("Saliste de la cola.");
-    refreshAll();
-  } catch (_) {}
 });
 
 $("btn-link-board").addEventListener("click", async () => {
@@ -2877,10 +4019,10 @@ $("btn-link-board").addEventListener("click", async () => {
       body: JSON.stringify({ board_id: b }),
     });
     const d = await r.json();
-    if (!r.ok) return setMeFeedback(d.detail || "No se pudo vincular", true);
+    if (!r.ok) return setMeFeedback(fmtErr(d.detail, "No se pudo vincular"), true);
     S.user = d.user;
     $("link-bid").value = "";
-    setMeFeedback(`Tablero ${b} vinculado a tu cuenta.`);
+    setMeFeedback(`Tablero ${b} vinculado.`);
     renderAuth();
     refreshAll();
   } catch (_) {
@@ -2899,66 +4041,8 @@ $("linked-boards-list").addEventListener("click", async e => {
       body: JSON.stringify({ board_id: b }),
     });
     const d = await r.json();
-    if (r.ok) {
-      S.user = d.user;
-      setMeFeedback(`Desvinculado ${b}.`);
-      renderAuth();
-      refreshAll();
-    }
+    if (r.ok) { S.user = d.user; setMeFeedback(`Desvinculado ${b}.`); renderAuth(); refreshAll(); }
   } catch (_) {}
-});
-
-// Guest / ESP quick controls
-$("bid").addEventListener("input", () => {
-  S.guestBoardId = $("bid").value.trim();
-  savePref("mc_board_id", S.guestBoardId);
-  S.selectedSq = null;
-  S.premove = null;
-  renderBoard();
-});
-$("pname").addEventListener("input", () => savePref("mc_player_name", $("pname").value.trim()));
-
-$("btn-save-name").addEventListener("click", async () => {
-  const b = $("bid").value.trim(), p = $("pname").value.trim();
-  if (!b || !p) return setFeedback("Indica board_id y nombre.", true);
-  try {
-    const r = await fetch("/api/boards/" + encodeURIComponent(b) + "/profile", {
-      method: "POST",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ player_name: p }),
-    });
-    const d = await r.json();
-    if (!r.ok) return setFeedback(d.detail || "Error guardando nombre.", true);
-    setFeedback(`Guardado como "${p}".`);
-    refreshAll();
-  } catch (_) {
-    setFeedback("Error guardando nombre.", true);
-  }
-});
-
-$("btn-join").addEventListener("click", async () => {
-  const b = $("bid").value.trim(), p = $("pname").value.trim();
-  if (!b) return setFeedback("Indica un board_id.", true);
-  S.guestBoardId = b;
-  savePref("mc_board_id", b);
-  try {
-    const r = await fetch("/api/lobby/join", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ board_id: b, player_name: p || null }),
-    });
-    const d = await r.json();
-    if (!r.ok) return setFeedback(d.detail || "Error al buscar partida.", true);
-    if ((d.status === "matched" || d.status === "in_game") && d.game?.game_id) {
-      setFeedback(`Emparejado en ${d.game.game_id}.`);
-      selectGame(d.game.game_id, true);
-    } else {
-      setFeedback(`Buscando rival... (${d.queue_size || 1} en cola)`);
-    }
-    refreshAll();
-  } catch (_) {
-    setFeedback("Error al buscar partida.", true);
-  }
 });
 
 (async () => {
@@ -2984,12 +4068,18 @@ def health():
             "status": "ok",
             "mqtt_connected": hub.mqtt_connected,
             "mqtt_port": MQTT_PORT,
+            "stockfish_available": bool(hub.bots.sf_path),
             "boards_count": len(hub.boards),
             "users_count": sum(1 for u in hub.users.values() if u.get("auth_type") in ("web", "device")),
             "queue_size": len(hub.queue),
             "active_games": sum(1 for g in hub.games.values() if g["status"] == "active"),
             "server_time": int(time.time()),
         }
+
+
+@app.get("/api/bots")
+def list_bots():
+    return hub.bots.catalog()
 
 
 @app.get("/api/lobby")
@@ -3004,6 +4094,7 @@ def lobby():
             "boards": list(hub.boards.values()),
             "queue": list(hub.queue),
             "games": [hub._game_summary(g) for g in ordered],
+            "bots": hub.bots.catalog(),
             "server_time": int(time.time()),
         }
 
@@ -3080,7 +4171,12 @@ def update_profile(board_id: str, req: ProfileUpdate, authorization: str | None 
             if not u or u["user_key"] != linked["user_key"]:
                 raise HTTPException(status_code=403, detail="Este tablero está vinculado a una cuenta registrada")
     rec = hub.register_board(board_id, player_name=req.player_name, status="online")
-    hub.mqtt.publish(f"magic/v2/lobby/presence/{board_id}", json.dumps({"event_type": "presence", **rec}), qos=1, retain=True)
+    hub.mqtt.publish(
+        f"magic/v2/lobby/presence/{board_id}",
+        json.dumps({"event_type": "presence", **rec}),
+        qos=1,
+        retain=True,
+    )
     return rec
 
 
@@ -3090,17 +4186,72 @@ def join_lobby(req: JoinRequest, authorization: str | None = Header(default=None
     user = hub.get_user_by_token(token)
     bid = (req.board_id or "").strip()
 
-    if not bid:
-        if not user:
-            raise HTTPException(status_code=400, detail="Indica board_id o inicia sesión")
-        return hub.enqueue_match(user["user_key"], player_name=user["display_name"], time_control_sec=req.time_control_sec)
+    try:
+        if not bid:
+            if not user:
+                raise HTTPException(status_code=400, detail="Indica board_id o inicia sesión")
+            return hub.enqueue_match(user["user_key"], player_name=user["display_name"], time_control_sec=req.time_control_sec)
 
-    if bid.startswith("web:"):
-        if not user or user["user_key"] != bid.lower():
-            raise HTTPException(status_code=401, detail="Sesión requerida para buscar partida con esta cuenta web")
-        return hub.enqueue_match(user["user_key"], player_name=user["display_name"], time_control_sec=req.time_control_sec)
+        if bid.startswith("srv_bot_"):
+            raise HTTPException(status_code=400, detail="board_id reservado")
+        if bid.startswith("web:"):
+            if not user or user["user_key"] != bid.lower():
+                raise HTTPException(status_code=401, detail="Sesión requerida para buscar partida con esta cuenta web")
+            return hub.enqueue_match(user["user_key"], player_name=user["display_name"], time_control_sec=req.time_control_sec)
 
-    return hub.enqueue_match(bid, player_name=req.player_name, time_control_sec=req.time_control_sec)
+        with hub.lock:
+            linked = hub._find_linked_user_locked(bid)
+            if linked and (not user or user["user_key"] != linked["user_key"]):
+                raise HTTPException(status_code=403, detail="Este tablero está vinculado a una cuenta registrada")
+        return hub.enqueue_match(bid, player_name=req.player_name, time_control_sec=req.time_control_sec)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/lobby/bot")
+def play_vs_bot(req: BotMatchRequest, authorization: str | None = Header(default=None)):
+    token = extract_bearer_token(authorization)
+    user = hub.get_user_by_token(token)
+    bid = (req.board_id or "").strip()
+
+    try:
+        if not bid:
+            if not user:
+                raise HTTPException(status_code=400, detail="Indica board_id o inicia sesión")
+            return hub.start_bot_match(
+                user["user_key"],
+                player_name=user["display_name"],
+                bot_level=req.bot_level,
+                color=req.color,
+                time_control_sec=req.time_control_sec,
+            )
+
+        if bid.startswith("srv_bot_"):
+            raise HTTPException(status_code=400, detail="board_id reservado")
+        if bid.startswith("web:"):
+            if not user or user["user_key"] != bid.lower():
+                raise HTTPException(status_code=401, detail="Sesión requerida para jugar con esta cuenta web")
+            return hub.start_bot_match(
+                user["user_key"],
+                player_name=user["display_name"],
+                bot_level=req.bot_level,
+                color=req.color,
+                time_control_sec=req.time_control_sec,
+            )
+
+        with hub.lock:
+            linked = hub._find_linked_user_locked(bid)
+            if linked and (not user or user["user_key"] != linked["user_key"]):
+                raise HTTPException(status_code=403, detail="Este tablero está vinculado a una cuenta registrada")
+        return hub.start_bot_match(
+            bid,
+            player_name=req.player_name,
+            bot_level=req.bot_level,
+            color=req.color,
+            time_control_sec=req.time_control_sec,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/lobby/leave")
@@ -3152,6 +4303,40 @@ def post_resign(game_id: str, req: ResignRequest, authorization: str | None = He
         raise HTTPException(status_code=403, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/games/{game_id}/draw/offer")
+def post_draw_offer(game_id: str, req: DrawOfferRequest, authorization: str | None = Header(default=None)):
+    token = extract_bearer_token(authorization)
+    user = hub.get_user_by_token(token)
+    bid = (req.board_id or "").strip() or (user["user_key"] if user else "")
+    try:
+        return hub.offer_draw(game_id, bid, token=token)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/games/{game_id}/draw/respond")
+def post_draw_respond(game_id: str, req: DrawRespondRequest, authorization: str | None = Header(default=None)):
+    token = extract_bearer_token(authorization)
+    user = hub.get_user_by_token(token)
+    bid = (req.board_id or "").strip() or (user["user_key"] if user else "")
+    try:
+        return hub.respond_draw(game_id, bid, accept=req.accept, token=token)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 if __name__ == "__main__":
