@@ -1,8 +1,8 @@
 """One locally selected USB microphone; serialized access, no recording without explicit request."""
-import threading,time
+import threading
 import serial
 from serial.tools import list_ports
-from record_nrf import capture
+from record_nrf import capture,wait_ready
 class SerialMic:
     def __init__(self):self.lock=threading.Lock();self.port=None
     def ports(self):return [{'device':x.device,'description':x.description} for x in list_ports.comports()]
@@ -13,7 +13,7 @@ class SerialMic:
             self._close()
             try:
                 self.port=serial.Serial(device,115200,timeout=.25,write_timeout=2)
-                time.sleep(2);self.port.reset_input_buffer()
+                wait_ready(self.port)
             except Exception:
                 self._close();raise
     def _close(self):

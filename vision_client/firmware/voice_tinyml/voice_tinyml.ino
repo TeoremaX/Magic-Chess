@@ -12,6 +12,7 @@
   #define MC_MODEL 0
 #endif
 constexpr size_t N=24000;
+int16_t audioBlock[DEFAULT_PDM_BUFFER_SIZE/sizeof(int16_t)];
 const char* labels[]={"alfa","bravo","charlie","delta","eco","foxtrot","golf","hotel",
                       "uno","dos","tres","cuatro","cinco","seis","siete","ocho",
                       "confirmar","cancelar","ruido","desconocido"};
@@ -25,15 +26,13 @@ volatile uint32_t samplesReceived=0;
 bool micOK=false,bleOK=false,wasConnected=false,requestActive=false,fromBLE=false;
 uint32_t currentId=0,started=0,lastStatus=0;
 void onAudio(){
-  int16_t block[256];
-  while(PDM.available()>0){
-    int n=PDM.read(block,min((int)sizeof(block),PDM.available()))/2;
-    if(n<=0)break;
-    samplesReceived+=n;
-    if(recordingNow){
-      for(int i=0;i<n&&captured<N;i++)recording[captured++]=block[i];
-      if(captured>=N)recordingNow=false;
-    }
+  const int bytes=PDM.read(audioBlock,sizeof(audioBlock));
+  if(bytes<=0)return;
+  const int n=bytes/sizeof(int16_t);
+  samplesReceived+=n;
+  if(recordingNow){
+    for(int i=0;i<n&&captured<N;i++)recording[captured++]=audioBlock[i];
+    if(captured>=N)recordingNow=false;
   }
 }
 void put16(uint8_t* p,uint16_t v){p[0]=v&255;p[1]=v>>8;}
@@ -84,14 +83,24 @@ void finishCapture(){
 }
 void setup(){
   Serial.begin(115200); // Never while(!Serial): the battery has no USB data connection.
+  pinMode(LED_BUILTIN,OUTPUT);
+  // Preserve the known-working Sense PDM startup and gain before starting BLE.
+  for(int i=0;i<10;i++){
+    digitalWrite(LED_BUILTIN,LOW);
+    if(Serial)Serial.println("NRF52840 OK | preparando PDM");
+    delay(500);digitalWrite(LED_BUILTIN,HIGH);delay(500);
+  }
+  if(Serial)Serial.println("Iniciando PDM...");
+  PDM.onReceive(onAudio);micOK=PDM.begin(1,16000);
+  if(micOK)PDM.setGain(13);
   bleOK=BLE.begin();
   if(bleOK){
     BLE.setLocalName("MCVoice");BLE.setAdvertisedService(voiceService);
     voiceService.addCharacteristic(commandChar);voiceService.addCharacteristic(resultChar);
     BLE.addService(voiceService);
   }
-  PDM.onReceive(onAudio);micOK=PDM.begin(1,16000);
   if(bleOK){report(0,0);BLE.advertise();}
+  digitalWrite(LED_BUILTIN,micOK&&bleOK?HIGH:LOW);
   status();
 }
 void loop(){
@@ -114,6 +123,9 @@ void loop(){
     else if(c=='r'&&!requestActive)startCapture(false,0);
   }
   if(requestActive && (!recordingNow || millis()-started>=4000))finishCapture();
-  if(!requestActive && Serial && millis()-lastStatus>=1500){lastStatus=millis();status();}
+  if(!requestActive && millis()-lastStatus>=1500){
+    lastStatus=millis();status();
+    if(micOK && samplesReceived && bleOK)digitalWrite(LED_BUILTIN,!digitalRead(LED_BUILTIN));
+  }
   delay(2);
 }

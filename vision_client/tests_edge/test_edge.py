@@ -41,6 +41,17 @@ class EdgeTests(unittest.TestCase):
         p=Mock();p.readline.side_effect=[b'PDM OK\n',b'MCWAV 48000\r\n'];p.read.side_effect=[b'\x00'*22000,b'\x00'*26000]
         self.assertEqual(validate_wav(capture(p)),b'\x00'*48000)
         p.write.assert_called_once_with(b'r')
+    def test_serial_readiness(self):
+        from record_nrf import wait_ready
+        from unittest.mock import Mock,patch
+        p=Mock();p.readline.side_effect=[b'NRF52840 OK\n',b'PDM OK | muestras=0 | formato=MCWAV\n',b'PDM OK | muestras=256 | formato=MCWAV\n']
+        wait_ready(p)
+        p.write.assert_called_once_with(b's')
+        p=Mock();p.readline.return_value=b'PDM ERROR | muestras=0 | formato=MCWAV'
+        with self.assertRaises(RuntimeError):wait_ready(p)
+        p=Mock();p.readline.return_value=b'PDM OK | Muestras: 256 | Pico: 33'
+        with patch('record_nrf.time.monotonic',side_effect=[0,0,20]):
+            with self.assertRaisesRegex(RuntimeError,'MCWAV'):wait_ready(p)
     def test_voice(self):
         v=VoiceCommand()
         self.assertEqual(v.feed('eco',.4),('repetir',None))

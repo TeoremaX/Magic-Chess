@@ -4,7 +4,7 @@ Práctica II (Edge Computing). Se puede entregar el dataset etiquetado aunque a�
 ## 1. Comprobar hardware
 La Seeed Studio XIAO nRF52840 **Sense** incluye micrófono digital PDM. La versión normal no. Selecciona la placa Sense en el core Seeed nRF52 mbed-enabled Boards compatible con PDM; comprueba el empaquetado y el ejemplo PDM de la práctica de clase si hay diferencias de core. Si tienes solo una placa y la usas en la pantalla, no puedes darle al mismo tiempo dos firmwares separados. Para la recogida de voz, detén puente pantalla, desmonta si es necesario con alimentación apagada, sube el firmware de grabación y restaura el de display al acabar. Si tienes segunda Sense, úsala en USB para voz y mantén la pantalla BLE. El micro integrado no requiere conexiones.
 
-Abre `../firmware/voice_pdm_test/voice_pdm_test.ino` en Arduino IDE, selecciona XIAO nRF52840 Sense, puerto real y carga. Monitor en 115200: debe repetir PDM OK con muestras acumuladas y pico cada 1,5 s. Envía s para solicitar estado en cualquier momento. Comprueba que las muestras aumentan aproximadamente 16000/s y que el pico cambia al hablar. Si no aparece nada, comprueba que has cargado (no solo compilado) y que el monitor usa el puerto nuevo tras reiniciar. No envíes r manualmente si quieres usar el grabador: la respuesta incluye 48000 bytes binarios. Cierra el monitor. Si aparece PDM ERROR, comprueba Sense y el core; no sigas hasta resolverlo.
+Abre `../firmware/voice_pdm_test/voice_pdm_test.ino` en Arduino IDE, selecciona XIAO nRF52840 Sense, puerto real y carga. Monitor en 115200: diez segundos de arranque con LED parpadeando, luego debe repetir PDM OK con muestras acumuladas, pico y formato=MCWAV cada 1,5 s. Se conserva la lectura de un buffer PDM completo por callback y la ganancia 13 del diagnóstico que funcionó en el Sense. Envía s para solicitar estado en cualquier momento. Comprueba que las muestras aumentan aproximadamente 16000/s y que el pico cambia al hablar. Si no aparece nada, comprueba que has cargado (no solo compilado) y que el monitor usa el puerto nuevo tras reiniciar. No envíes r manualmente si quieres usar el grabador: la respuesta incluye 48000 bytes binarios. Cierra el monitor. Si aparece PDM ERROR, comprueba Sense y el core; no sigas hasta resolverlo.
 
 ## 2. Grabador
 Desde esta carpeta (`Magic-Chess/vision_client/edge_voice`) con entorno virtual de setup ya preparado:
@@ -13,7 +13,7 @@ Desde esta carpeta (`Magic-Chess/vision_client/edge_voice`) con entorno virtual 
 ..\server\.venv\Scripts\python.exe -m serial.tools.list_ports -v
 ..\server\.venv\Scripts\python.exe -m uvicorn dataset_server:app --host 127.0.0.1 --port 8002
 ```
-Abre http://127.0.0.1:8002. Elige fuente XIAO nRF52840 Sense · USB, busca puertos, elige el puerto del Sense y pulsa Conectar. Selecciona participante P01...P06, marca consentimiento individual y elige una clase. Tras cuenta atrás, di una sola palabra cuando ponga "Habla ahora". Escucha, descarta si se corta/satura, y guarda cuando esté bien. Cada WAV PCM16 mono tiene 16 kHz, 1,5 s y 24 000 muestras. Si no funciona, desconecta el capturador, verifica cable USB de datos, puerto y firmware, cierra otros programas serie. Alternativa CLI (cierra primero servidor de dataset o desconecta en interfaz):
+Abre http://127.0.0.1:8002. Elige fuente XIAO nRF52840 Sense · USB, busca puertos, elige el puerto del Sense y pulsa Conectar. El botón espera hasta 18 segundos a que haya muestras reales y al identificador MCWAV del grabador; no basta con que Windows detecte el puerto. Selecciona participante P01...P06, marca consentimiento individual y elige una clase. Tras cuenta atrás, di una sola palabra cuando ponga "Habla ahora". Escucha, descarta si se corta/satura, y guarda cuando esté bien. Cada WAV PCM16 mono tiene 16 kHz, 1,5 s y 24 000 muestras. Si no funciona, desconecta el capturador, verifica cable USB de datos, puerto y firmware, cierra otros programas serie. Alternativa CLI (cierra primero servidor de dataset o desconecta en interfaz):
 ```powershell
 ..\server\.venv\Scripts\python.exe record_nrf.py --port COM6 --speaker P01 --label alfa --count 10
 ```
@@ -62,7 +62,7 @@ En results/ aparecen model_report.json, confusion_train.csv, confusion_validatio
 Cierra el grabador o desconecta su puerto. Instala ArduinoBLE desde el gestor de bibliotecas de Arduino IDE y utiliza Seeed nRF52 mbed-enabled Boards. Sube ../firmware/voice_tinyml/voice_tinyml.ino y cierra Arduino Serial Monitor. Si aún no tienes voice_model.h, el sketch permite comprobar PDM y BLE sin clasificar. No exige una conexión USB serie para arrancar.
 
 ### Prueba inalámbrica antes de entrenar
-Desconecta el Sense del PC y aliméntalo desde el USB-C de una batería portátil estándar de 5 V (modo de bajo consumo, si se apaga). Activa Bluetooth en Windows. Desde edge_voice:
+Desconecta el Sense del PC y aliméntalo desde el USB-C de una batería portátil estándar de 5 V (modo de bajo consumo, si se apaga). Espera al menos diez segundos tras alimentarlo (arranque PDM antes de BLE). Activa Bluetooth en Windows. Desde edge_voice:
 
 ```powershell
 ..\server\.venv\Scripts\python.exe voice_ble_console.py --no-server
