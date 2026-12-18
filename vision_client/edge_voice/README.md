@@ -18,30 +18,44 @@ Abre http://127.0.0.1:8002. Elige fuente XIAO nRF52840 Sense · USB, busca puert
 ..\server\.venv\Scripts\python.exe record_nrf.py --port COM6 --speaker P01 --label alfa --count 10
 ```
 (COM6 es solo ejemplo; sustituye por el puerto actual.)
-Los ficheros están en dataset/ y manifest.csv. Fuente PC y fuente nRF contabilizadas por separado. Puedes trasladar el dataset que ya tienes (con su manifest.csv y subcarpetas) a esta carpeta si no hay uno aquí. No se necesita el proyecto antiguo para usarlo; no sobrescribas muestras existentes y no subas audios a GitHub.
+## Recuperar los audios anteriores sin perderlos
+Para que Git no publique voces privadas, dataset/ no está versionado. Un nuevo checkout empieza vacío; ni Git ni setup borran el dataset antiguo. Cierra el grabador y ejecuta desde esta carpeta:
+```powershell
+..\server\.venv\Scripts\python.exe import_dataset.py --scan
+```
+Si no aparece tu directorio, localiza manifest.csv buscando en Documentos. Usa la ruta real de la carpeta que contiene manifest.csv y sus WAV:
+```powershell
+$old = "$HOME\Documents\magic_chess_vision_v0_3\edge_voice\dataset"
+..\server\.venv\Scripts\python.exe import_dataset.py --from "$old" --dry-run
+..\server\.venv\Scripts\python.exe import_dataset.py --from "$old"
+```
+El importador copia, no mueve ni borra, conserva fuente, ID, etiqueta, partición y fecha, y no vuelve a importar los mismos PCM. Los audios idénticos con metadatos incompatibles se omiten avisando; no se modifican los originales. Si un manifest antiguo no especifica source se interpreta como PC. Es necesario usar los consentimientos de los participantes. Los audios originales y transformados no se suben a GitHub.
+El grabador muestra recuentos totales PC/Sense y el mínimo de Sense. Las muestras que superen la cuota se conservan y se entrenan.
 
-## 3. Plan de adquisición
-| Grupo | Clases | Muestras por clase/persona | Total por persona |
+## 3. Plan reducido de adquisición
+| Grupo | Clases | P01/P02 por persona | P05/P06 por persona |
 | --- | --- | ---: | ---: |
-| Columna | alfa, bravo, charlie, delta, eco, foxtrot, golf, hotel | 10 | 80 |
-| Fila | uno, dos, tres, cuatro, cinco, seis, siete, ocho | 10 | 80 |
-| Acciones | confirmar, cancelar | 10 | 20 |
-| Negativas | ruido, desconocido | 20 | 40 |
-| Total | 20 | | 220 |
+| Columna | alfa, bravo, charlie, delta, eco, foxtrot, golf, hotel | 6 cada una | 3 cada una |
+| Fila | uno, dos, tres, cuatro, cinco, seis, siete, ocho | 6 cada una | 3 cada una |
+| Acciones | confirmar, cancelar | 6 cada una | 3 cada una |
+| Negativas | ruido, desconocido | 10 cada una | 5 cada una |
+| Total | 20 | 128 | 64 |
 
-Seis hablantes: P01–P04 entrenamiento, P05 validación, P06 prueba. 880/220/220 y total 1320 WAV, unos 64 MB PCM. Si tienes poco tiempo, primer piloto con alfa, uno, confirmar, cancelar, ruido, desconocido: 80 por persona, 480 WAV. El piloto no puede reconstruir cualquier jugada; valida micrófono y clasificación. Si los participantes no se consiguen, documenta el tamaño real y evita contar grabaciones de una misma persona como personas distintas. No confundir partición aleatoria de audios con generalización a nuevos hablantes.
+**384 grabaciones reales**: 256 entrenamiento, 64 validación, 64 test. P01/P02 y P05/P06 deben ser cuatro hablantes distintos. La interfaz elige automáticamente los dos IDs de entrenamiento P01–P04 con más progreso para no repetir datos antiguos; los restantes son adicionales y todos sus audios se aprovechan. En entrenamiento, de cada clase se recomienda al menos 2 muestras Sense (3 en negativas), el resto puede ser PC. En validación y test, todas las propuestas cuentan como Sense. Mínimo recomendado de Sense en el plan: 212. El resto (172) puede venir de grabaciones PC anteriores. Si ya hay más originales se conservan; no se exige volver a grabarlos. Los objetivos son orientativos, no una garantía de precisión.
+Piloto de 6 clases: alfa, uno, confirmar, cancelar, ruido, desconocido. 44 por P01/P02, 22 por P05/P06, 132 reales en total. El piloto no interpreta movimientos completos; permite comprobar el pipeline y micrófono. Si hay pocos hablantes, documenta las limitaciones sin mezclar particiones.
 
 Graba en condiciones parecidas al uso final (15–35 cm del micrófono, volumen natural), algunas muestras a distinta distancia/ángulo y con ruido ambiente moderado. No hables durante los primeros instantes; deja breve silencio antes y después, evitando cortar la palabra. Ruido: silencio, ventilador, piezas, teclado sin hablar. Desconocido: palabras que no pertenecen a las otras 18 clases. Evita información personal y grabar a terceros sin permiso. Usa etiquetas correctas; no copies un audio para multiplicar el dataset.
 
 ## 4. Entrenamiento local
-Con datos registrados en las tres particiones para cada clase:
+Con clases presentes en las tres particiones, y al menos dos originales por clase de entrenamiento:
 ```powershell
-..\server\.venv\Scripts\python.exe train_voice.py --pilot --source nrf52840
+..\server\.venv\Scripts\python.exe train_voice.py --pilot
 # Cuando tengas las 20 clases:
-..\server\.venv\Scripts\python.exe train_voice.py --source nrf52840
+..\server\.venv\Scripts\python.exe train_voice.py
 ```
-Si grabas solo con el PC, usa --source pc, o mezcla fuentes omitiendo --source (explica diferencias). No afirmes que el modelo generaliza al Sense si solo se evalúa con el PC.
-La entrada: 48 ventanas × 24 bandas log-mel. Red MLP 1152→64→32→20 (6 salidas en piloto), ReLU, pesos cuantizados int8 y activaciones float32. Es inferencia TinyML en C++, no ejecución de TensorFlow en la placa. Reporta la matriz de confusión, precisión, balanced accuracy, cobertura con umbral 0,80 y tiempos reales de inferencia. Ajusta el umbral solo con validación y usa test una vez al final. No hay accuracy real todavía. 
+Por defecto usa PC + Sense en entrenamiento y exclusivamente Sense en validación y test. Para una prueba preliminar, si tienes datos de las tres particiones pero solo PC, usa --source pc. Para entrenamiento solo Sense, usa --source nrf52840. --eval-source mixed permite evaluación combinada, no equivale a medir exclusivamente el dispositivo.
+Extrae 48 ventanas × 24 bandas log-mel y promedia grupos de tres ventanas para obtener una entrada de 384 características. Compara MLP 384→32→16→20 y 384→48→24→20 (6 salidas en piloto); ReLU, pesos cuantizados int8 y activaciones float32. Ajuste por validación de la red cuantizada, parada temprana y selección del umbral de rechazo entre 0,80 y 0,95. Data augmentation solo de entrenamiento (velocidad, desplazamiento, volumen, ruido de la partición de entrenamiento); --augment 4 por defecto busca equilibrar clases conservando todos los originales. Los aumentos no se guardan ni cuentan como WAV nuevos y no se aplican a validación/test. 
+Reporta la matriz de confusión, precisión, balanced accuracy, cobertura de comandos y activaciones falsas en ruido/desconocido. El conjunto de test se evalúa al final; no lo uses para seleccionar parámetros. Con pocas muestras las métricas son inciertas: si el reporte avisa que no alcanza el objetivo de rechazo o falla una clase, graba ejemplos reales nuevos de esa clase. Es inferencia TinyML en C++, no ejecución de TensorFlow en la placa. No hay accuracy real todavía.
 En results/ aparecen model_report.json, confusion_train.csv, confusion_validation.csv, confusion_test.csv y voice_model.npz. El entrenamiento genera ../firmware/voice_tinyml/voice_model.h; no existe hasta entrenar.
 
 ## 5. Inferencia en la placa

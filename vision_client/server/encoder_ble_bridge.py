@@ -29,12 +29,18 @@ async def run(a):
             try:
                 dev=await find(ENCODER_NAME,ENCODER_SVC,a.address)
                 async with BleakClient(dev,timeout=15) as client:
-                    feedback=Feedback();last_led=None;led_at=0
+                    feedback=Feedback();last_led=None;led_at=0;sequence=EncoderSequence()
                     def received(_,data):
                         e=decode_event(data)
                         if not e:return
+                        accepted,gap=sequence.accept(e)
+                        if not accepted:return
+                        if gap:
+                            print(f'BLE: faltan {gap} eventos; comprueba el menu antes de confirmar',flush=True)
+                            if e['event_type']=='confirm':
+                                print('Confirmacion descartada tras salto; verifica pantalla y vuelve a pulsar',flush=True);return
                         if not online.is_set():print('Sin MQTT; vuelve a pulsar cuando conecte',flush=True);return
-                        e['board_id']=board
+                        e['board_id']=board;e['bridge_event_time']=time.time()
                         info=m.publish(f'magic/{board}/vision/button',json.dumps(e),qos=1,retain=False)
                         print(e if not info.rc else 'Error MQTT: vuelve a pulsar',flush=True)
                     await client.start_notify(ENCODER_TX,received)

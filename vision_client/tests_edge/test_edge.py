@@ -4,8 +4,8 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'server'),str(ROOT/'edge_voice')]
 import numpy as np
 from ble_protocol import decode_event,display_chunks
-from dataset_store import save,rows,counts,counts_by_source,wav_bytes,validate_wav,LABELS,SPEAKERS,target
-from features import extract
+from dataset_store import save,rows,counts,counts_by_source,wav_bytes,validate_wav,LABELS,SPEAKERS,target,CORE_SPEAKERS,nrf_target
+from features import extract,INPUT
 from voice_command import VoiceCommand
 from train_voice import quantize,infer_q,export_header
 
@@ -25,7 +25,8 @@ class EdgeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); raw=wav_bytes(b'\x00'*48000)
             self.assertEqual(len(validate_wav(raw)),48000)
-            self.assertEqual(sum(target(l) for l in LABELS)*len(SPEAKERS),1320)
+            self.assertEqual(sum(target(l,p) for p in CORE_SPEAKERS for l in LABELS),384)
+            self.assertEqual(nrf_target("alfa","P05"),3)
             for p in ['P01','P05','P06']:save(raw,p,'alfa','pc',root)
             self.assertEqual([r['split'] for r in rows(root)],['train','validation','test'])
             self.assertEqual(counts(root)['P01']['alfa'],1)
@@ -54,14 +55,14 @@ class EdgeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d); src=ROOT/'firmware'/'voice_tinyml'
             for name in ['voice_features.h','voice_inference.h']:shutil.copy(src/name,d)
-            q=quantize([rng.normal(0,.01,(1152,64)),rng.normal(0,.1,(64,32)),rng.normal(0,.1,(32,6))])
+            q=quantize([rng.normal(0,.01,(INPUT,64)),rng.normal(0,.1,(64,32)),rng.normal(0,.1,(32,6))])
             bs=[np.zeros(n,np.float32) for n in [64,32,6]]
-            mean=np.zeros(1152,np.float32);inv=np.ones(1152,np.float32)
+            mean=np.zeros(INPUT,np.float32);inv=np.ones(INPUT,np.float32)
             export_header(d/'voice_model.h',list('abcdef'),mean,inv,q,bs)
-            (d/'check.cpp').write_text('#include "voice_inference.h"\n#include <cstdio>\nint main(){static int16_t pcm[24000];static float f[1152];if(fread(pcm,2,24000,stdin)!=24000)return 2;vc::features(pcm,f);fwrite(f,4,1152,stdout);float c;int i=predict_voice(pcm,c);fwrite(&i,4,1,stdout);fwrite(&c,4,1,stdout);}')
+            (d/'check.cpp').write_text('#include "voice_inference.h"\n#include <cstdio>\nint main(){static int16_t pcm[24000];static float f[vc::INPUT];if(fread(pcm,2,24000,stdin)!=24000)return 2;vc::features(pcm,f);fwrite(f,4,vc::INPUT,stdout);float c;int i=predict_voice(pcm,c);fwrite(&i,4,1,stdout);fwrite(&c,4,1,stdout);}')
             exe=d/'check';subprocess.run(['g++','-O2','-std=c++17',str(d/'check.cpp'),'-o',str(exe)],check=True)
             out=subprocess.check_output([str(exe)],input=pcm.astype('<i2').tobytes())
-            fc=np.frombuffer(out[:4608],dtype='<f4');idx,confidence=struct.unpack('<if',out[4608:])
+            fc=np.frombuffer(out[:INPUT*4],dtype='<f4');idx,confidence=struct.unpack('<if',out[INPUT*4:])
             error=float(np.max(np.abs(f-fc)));print('max feature error:',error)
             self.assertLess(error,.002)
             p=infer_q(f[None,:],mean,inv,q,bs)[0]

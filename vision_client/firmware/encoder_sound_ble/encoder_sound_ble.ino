@@ -13,7 +13,7 @@ constexpr uint16_t DEFAULT_BASE_HZ = 3000; // Change after SOUND|sweep, then upl
 uint16_t baseHz = DEFAULT_BASE_HZ;
 int rawSW, stableSW;
 unsigned long changeAt = 0;
-uint32_t boot, seq = 0;
+uint32_t boot, seq = 0, bleSendFailures = 0;
 // GPIO A/B captured independently of BLE notifications and tone updates.
 EncoderDecoder encoder;
 portMUX_TYPE encoderMux=portMUX_INITIALIZER_UNLOCKED;
@@ -67,8 +67,8 @@ void encoderCommand(const String& s){
   uint32_t edges=encoder.edges,bad=encoder.illegal,clicks=encoder.clicks,lost=dropped;
   int threshold=encoder.edgesPerClick,dir=encoder.direction;
   portEXIT_CRITICAL(&encoderMux);
-  Serial.printf("ENC A=%d B=%d edges=%lu invalid=%lu clicks=%lu lost=%lu threshold=%d direction=%d\n",
-       digitalRead(PIN_A),digitalRead(PIN_B),(unsigned long)edges,(unsigned long)bad,(unsigned long)clicks,(unsigned long)lost,threshold,dir);
+  Serial.printf("ENC A=%d B=%d edges=%lu invalid=%lu clicks=%lu lost=%lu threshold=%d direction=%d ble_fail=%lu\n",
+       digitalRead(PIN_A),digitalRead(PIN_B),(unsigned long)edges,(unsigned long)bad,(unsigned long)clicks,(unsigned long)lost,threshold,dir,(unsigned long)bleSendFailures);
 }
 
 struct Note { uint16_t value, ms; };
@@ -186,14 +186,16 @@ void setupBLE(){
   adv->start();
 }
 void sendEvent(const char* type, int delta = 0) {
-  const uint32_t id=++seq;
-  Serial.printf("{\"event_type\":\"%s\",\"id\":\"%08lx-%lu\",\"delta\":%d}\n",
+  if (++seq==0)++seq;
+  const uint32_t id=seq;
+  if(tx && bleServer && bleServer->getConnectedCount()){
+    uint8_t data[12]={'M','C',(uint8_t)(strcmp(type,"confirm")==0?1:2),(uint8_t)(int8_t)delta};
+    for(int i=0;i<4;i++){data[4+i]=(uint8_t)(boot>>(8*i));data[8+i]=(uint8_t)(id>>(8*i));}
+    if(!tx->notify(data,sizeof(data)))++bleSendFailures; // no retry of old physical presses
+  }
+  // USB diagnostics are independent of the live BLE transmission.
+  if(Serial)Serial.printf("{\"event_type\":\"%s\",\"id\":\"%08lx-%lu\",\"delta\":%d}\n",
     type, (unsigned long)boot, (unsigned long)id, delta);
-  if(!tx || !bleServer || !bleServer->getConnectedCount())return;
-  uint8_t data[12]={'M','C',(uint8_t)(strcmp(type,"confirm")==0?1:2),(uint8_t)(int8_t)delta};
-  for(int i=0;i<4;i++){data[4+i]=(uint8_t)(boot>>(8*i));data[8+i]=(uint8_t)(id>>(8*i));}
-  tx->setValue(data,sizeof(data));
-  tx->notify(); // No replay of a physical button press after a disconnect.
 }
 
 void setup() {

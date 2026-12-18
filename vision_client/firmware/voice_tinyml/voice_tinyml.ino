@@ -4,7 +4,7 @@
 #error "Primero entrena con edge_voice/train_voice.py para generar voice_model.h"
 #endif
 #include "voice_inference.h"
-constexpr float MIN_CONFIDENCE=.80f; // Provisional; calibrate on validation data.
+constexpr float MIN_CONFIDENCE=VC_MIN_CONFIDENCE; // Calibrated on validation, never test.
 int16_t recording[vc::N];
 volatile size_t captured=0;
 volatile bool recordingNow=false;

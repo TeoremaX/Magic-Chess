@@ -4,6 +4,7 @@ import json,logging,os,threading
 from hardware_menu import Menu,signature,block_reason
 from promotion import NAMES
 from game_controls import perform,options
+from ble_protocol import live_input
 LOG=logging.getLogger('vision.menu')
 
 def run_reset(core,menu,request,origin):
@@ -36,6 +37,7 @@ def run_game_action(core,menu,action,origin):
 
 def handle(core,menu,d):
     if not isinstance(d,dict) or d.get('board_id')!=core.BOARD_ID or not isinstance(d.get('id'),str) or not d['id']:return
+    if not live_input(d):return
     typ,delta=d.get('event_type'),d.get('delta')
     if (typ,delta) not in (('confirm',0),('rotate',1),('rotate',-1)):return
     task=None;target=None

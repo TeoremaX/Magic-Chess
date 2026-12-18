@@ -15,7 +15,25 @@ SPEAKERS={f'P{i:02}': ('train' if i<=4 else 'validation' if i==5 else 'test') fo
 FIELDS=['path','label','speaker','split','source','sample_rate','samples','created_utc']
 LOCK=threading.RLock()
 
-def target(label):return 20 if label in ('ruido','desconocido') else 10
+# The original six speaker IDs/splits are retained. The target is a quota,
+# not a maximum; existing recordings and P03/P04 are never discarded.
+CORE_SPEAKERS=('P01','P02','P05','P06')
+NEGATIVES=('ruido','desconocido')
+def target(label,speaker='P01'):
+    return (10 if label in NEGATIVES else 6) if SPEAKERS[speaker]=='train' else (5 if label in NEGATIVES else 3)
+def nrf_target(label,speaker):
+    return min(target(label,speaker), 3 if label in NEGATIVES else 2) if SPEAKERS[speaker]=='train' else target(label,speaker)
+def plan(root=DATA):
+    total=counts(root);nrf=counts_by_source('nrf52840',root)
+    def earned(p,l):
+        required=nrf_target(l,p);credit=min(required,nrf[p][l])
+        return credit+min(target(l,p)-required,total[p][l]-credit)
+    # Prefer the two existing train speakers closest to their recommended quota.
+    # Preserve IDs and include every other train speaker when fitting the model.
+    ranked=sorted((p for p in SPEAKERS if SPEAKERS[p]=='train'),key=lambda p:(-sum(earned(p,l) for l in LABELS),p))
+    return dict(core=ranked[:2]+['P05','P06'],targets={p:{l:target(l,p) for l in LABELS} for p in SPEAKERS},
+                nrf_targets={p:{l:nrf_target(l,p) for l in LABELS} for p in SPEAKERS})
+
 
 def validate_wav(raw):
     if len(raw)>60000:raise ValueError('Archivo demasiado grande')
@@ -33,14 +51,14 @@ def rows(root=DATA):
     if not p.exists():return []
     with p.open(encoding='utf-8',newline='') as f:return list(csv.DictReader(f))
 
-def save(raw,speaker,label,source='pc',root=DATA):
+def save(raw,speaker,label,source='pc',root=DATA,created_utc=None):
     if speaker not in SPEAKERS or label not in LABELS or source not in ('pc','nrf52840'):
         raise ValueError('Participante, clase o fuente no validos')
     validate_wav(raw)
     split=SPEAKERS[speaker];rel=Path(split)/label/f'{speaker}_{uuid.uuid4().hex[:12]}.wav'
     path=root/rel
     row=dict(path=rel.as_posix(),label=label,speaker=speaker,split=split,source=source,
-             sample_rate=RATE,samples=SAMPLES,created_utc=datetime.now(timezone.utc).isoformat())
+             sample_rate=RATE,samples=SAMPLES,created_utc=created_utc or datetime.now(timezone.utc).isoformat())
     with LOCK:
         path.parent.mkdir(parents=True,exist_ok=True)
         path.write_bytes(raw)

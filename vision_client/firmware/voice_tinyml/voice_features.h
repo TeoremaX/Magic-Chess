@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 namespace vc {
-constexpr int N=24000,RATE=16000,FFT=512,FRAMES=48,MELS=24,HOP=(N-FFT)/(FRAMES-1),INPUT=FRAMES*MELS;
+constexpr int N=24000,RATE=16000,FFT=512,FRAMES=48,MELS=24,HOP=(N-FFT)/(FRAMES-1),POOL=3,INPUT=(FRAMES/POOL)*MELS;
 constexpr float PI=3.14159265358979323846f;
 inline void fft(float* r,float* im){
   for(int i=1,j=0;i<FFT;i++){int bit=FFT>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;if(i<j){float t=r[i];r[i]=r[j];r[j]=t;t=im[i];im[i]=im[j];im[j]=t;}}
@@ -27,6 +27,7 @@ inline void features(const int16_t* pcm,float* out){
     for(int m=0;m<MELS+2;m++)edges[m]=700*(powf(10,(low+(high-low)*m/(MELS+1))/2595)-1);
     init=true;
   }
+  for(int i=0;i<INPUT;i++)out[i]=0;
   for(int frame=0;frame<FRAMES;frame++){
     float mean=0;const int16_t* p=pcm+frame*HOP;
     for(int i=0;i<FFT;i++)mean+=float(p[i])/32768.0f;
@@ -40,7 +41,7 @@ inline void features(const int16_t* pcm,float* out){
         float f=float(k)*RATE/FFT, l=(f-a)/(b-a),r=(c-f)/(c-b),w=l<r?l:r;
         if(w>0)sum+=power[k]*w;
       }
-      out[frame*MELS+m]=log10f(1e-8f+sum);
+      out[(frame/POOL)*MELS+m]+=log10f(1e-8f+sum)/POOL;
     }
   }
 }

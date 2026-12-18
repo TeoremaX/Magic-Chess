@@ -5,7 +5,8 @@ NFFT=512
 FRAMES=48
 MELS=24
 HOP=(SAMPLES-NFFT)//(FRAMES-1)
-INPUT=FRAMES*MELS
+POOL=3
+INPUT=(FRAMES//POOL)*MELS
 HANN=.5-.5*np.cos(2*np.pi*np.arange(NFFT)/(NFFT-1))
 mel=lambda hz:2595*np.log10(1+hz/700)
 hz=lambda m:700*(10**(m/2595)-1)
@@ -18,4 +19,4 @@ def extract(pcm):
     frames=np.stack([x[i*HOP:i*HOP+NFFT] for i in range(FRAMES)])
     frames=(frames-frames.mean(axis=1,keepdims=True))*HANN
     power=np.abs(np.fft.rfft(frames,axis=1))**2/(NFFT*NFFT)
-    return np.log10(1e-8+power@FILTER.T).reshape(-1).astype(np.float32)
+    return np.log10(1e-8+power@FILTER.T).reshape(FRAMES//POOL,POOL,MELS).mean(axis=1).reshape(-1).astype(np.float32)
