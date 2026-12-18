@@ -1,0 +1,86 @@
+# Magic Chess — recogida de dataset y TinyML
+Práctica II (Edge Computing). Se puede entregar el dataset etiquetado aunque aún no se implemente el modelo. Objetivo adicional: una palabra cada vez, reconstruir coordenadas de una jugada y consultar si es legal; todavía no ejecutar motores, modificar historial, ni actuar sobre partidas online a partir de voz.
+
+## 1. Comprobar hardware
+La Seeed Studio XIAO nRF52840 **Sense** incluye micrófono digital PDM. La versión normal no. Selecciona la placa Sense en el core Seeed nRF52 mbed-enabled Boards compatible con PDM; comprueba el empaquetado y el ejemplo PDM de la práctica de clase si hay diferencias de core. Si tienes solo una placa y la usas en la pantalla, no puedes darle al mismo tiempo dos firmwares separados. Para la recogida de voz, detén puente pantalla, desmonta si es necesario con alimentación apagada, sube el firmware de grabación y restaura el de display al acabar. Si tienes segunda Sense, úsala en USB para voz y mantén la pantalla BLE. El micro integrado no requiere conexiones.
+
+Abre `../firmware/voice_pdm_test/voice_pdm_test.ino` en Arduino IDE, selecciona XIAO nRF52840 Sense, puerto real y carga. Monitor en 115200: debe repetir PDM OK con muestras acumuladas y pico cada 1,5 s. Envía s para solicitar estado en cualquier momento. Comprueba que las muestras aumentan aproximadamente 16000/s y que el pico cambia al hablar. Si no aparece nada, comprueba que has cargado (no solo compilado) y que el monitor usa el puerto nuevo tras reiniciar. No envíes r manualmente si quieres usar el grabador: la respuesta incluye 48000 bytes binarios. Cierra el monitor. Si aparece PDM ERROR, comprueba Sense y el core; no sigas hasta resolverlo.
+
+## 2. Grabador
+Desde esta carpeta (`Magic-Chess/vision_client/edge_voice`) con entorno virtual de setup ya preparado:
+```powershell
+..\server\.venv\Scripts\python.exe -m pip install -r requirements_voice.txt
+..\server\.venv\Scripts\python.exe -m serial.tools.list_ports -v
+..\server\.venv\Scripts\python.exe -m uvicorn dataset_server:app --host 127.0.0.1 --port 8002
+```
+Abre http://127.0.0.1:8002. Elige fuente XIAO nRF52840 Sense · USB, busca puertos, elige el puerto del Sense y pulsa Conectar. Selecciona participante P01...P06, marca consentimiento individual y elige una clase. Tras cuenta atrás, di una sola palabra cuando ponga "Habla ahora". Escucha, descarta si se corta/satura, y guarda cuando esté bien. Cada WAV PCM16 mono tiene 16 kHz, 1,5 s y 24 000 muestras. Si no funciona, desconecta el capturador, verifica cable USB de datos, puerto y firmware, cierra otros programas serie. Alternativa CLI (cierra primero servidor de dataset o desconecta en interfaz):
+```powershell
+..\server\.venv\Scripts\python.exe record_nrf.py --port COM6 --speaker P01 --label alfa --count 10
+```
+(COM6 es solo ejemplo; sustituye por el puerto actual.)
+## Recuperar los audios anteriores sin perderlos
+Para que Git no publique voces privadas, dataset/ no está versionado. Un nuevo checkout empieza vacío; ni Git ni setup borran el dataset antiguo. Cierra el grabador y ejecuta desde esta carpeta:
+```powershell
+..\server\.venv\Scripts\python.exe import_dataset.py --scan
+```
+Si no aparece tu directorio, localiza manifest.csv buscando en Documentos. Usa la ruta real de la carpeta que contiene manifest.csv y sus WAV:
+```powershell
+$old = "$HOME\Documents\magic_chess_vision_v0_3\edge_voice\dataset"
+..\server\.venv\Scripts\python.exe import_dataset.py --from "$old" --dry-run
+..\server\.venv\Scripts\python.exe import_dataset.py --from "$old"
+```
+El importador copia, no mueve ni borra, conserva fuente, ID, etiqueta, partición y fecha, y no vuelve a importar los mismos PCM. Los audios idénticos con metadatos incompatibles se omiten avisando; no se modifican los originales. Si un manifest antiguo no especifica source se interpreta como PC. Es necesario usar los consentimientos de los participantes. Los audios originales y transformados no se suben a GitHub.
+El grabador muestra recuentos totales PC/Sense y el mínimo de Sense. Las muestras que superen la cuota se conservan y se entrenan.
+
+## 3. Plan reducido de adquisición
+| Grupo | Clases | P01/P02 por persona | P05/P06 por persona |
+| --- | --- | ---: | ---: |
+| Columna | alfa, bravo, charlie, delta, eco, foxtrot, golf, hotel | 6 cada una | 3 cada una |
+| Fila | uno, dos, tres, cuatro, cinco, seis, siete, ocho | 6 cada una | 3 cada una |
+| Acciones | confirmar, cancelar | 6 cada una | 3 cada una |
+| Negativas | ruido, desconocido | 10 cada una | 5 cada una |
+| Total | 20 | 128 | 64 |
+
+**384 grabaciones reales**: 256 entrenamiento, 64 validación, 64 test. P01/P02 y P05/P06 deben ser cuatro hablantes distintos. La interfaz elige automáticamente los dos IDs de entrenamiento P01–P04 con más progreso para no repetir datos antiguos; los restantes son adicionales y todos sus audios se aprovechan. En entrenamiento, de cada clase se recomienda al menos 2 muestras Sense (3 en negativas), el resto puede ser PC. En validación y test, todas las propuestas cuentan como Sense. Mínimo recomendado de Sense en el plan: 212. El resto (172) puede venir de grabaciones PC anteriores. Si ya hay más originales se conservan; no se exige volver a grabarlos. Los objetivos son orientativos, no una garantía de precisión.
+Piloto de 6 clases: alfa, uno, confirmar, cancelar, ruido, desconocido. 44 por P01/P02, 22 por P05/P06, 132 reales en total. El piloto no interpreta movimientos completos; permite comprobar el pipeline y micrófono. Si hay pocos hablantes, documenta las limitaciones sin mezclar particiones.
+
+Graba en condiciones parecidas al uso final (15–35 cm del micrófono, volumen natural), algunas muestras a distinta distancia/ángulo y con ruido ambiente moderado. No hables durante los primeros instantes; deja breve silencio antes y después, evitando cortar la palabra. Ruido: silencio, ventilador, piezas, teclado sin hablar. Desconocido: palabras que no pertenecen a las otras 18 clases. Evita información personal y grabar a terceros sin permiso. Usa etiquetas correctas; no copies un audio para multiplicar el dataset.
+
+## 4. Entrenamiento local
+Con clases presentes en las tres particiones, y al menos dos originales por clase de entrenamiento:
+```powershell
+..\server\.venv\Scripts\python.exe train_voice.py --pilot
+# Cuando tengas las 20 clases:
+..\server\.venv\Scripts\python.exe train_voice.py
+```
+Por defecto usa PC + Sense en entrenamiento y exclusivamente Sense en validación y test. Para una prueba preliminar, si tienes datos de las tres particiones pero solo PC, usa --source pc. Para entrenamiento solo Sense, usa --source nrf52840. --eval-source mixed permite evaluación combinada, no equivale a medir exclusivamente el dispositivo.
+Extrae 48 ventanas × 24 bandas log-mel y promedia grupos de tres ventanas para obtener una entrada de 384 características. Compara MLP 384→32→16→20 y 384→48→24→20 (6 salidas en piloto); ReLU, pesos cuantizados int8 y activaciones float32. Ajuste por validación de la red cuantizada, parada temprana y selección del umbral de rechazo entre 0,80 y 0,95. Data augmentation solo de entrenamiento (velocidad, desplazamiento, volumen, ruido de la partición de entrenamiento); --augment 4 por defecto busca equilibrar clases conservando todos los originales. Los aumentos no se guardan ni cuentan como WAV nuevos y no se aplican a validación/test. 
+Reporta la matriz de confusión, precisión, balanced accuracy, cobertura de comandos y activaciones falsas en ruido/desconocido. El conjunto de test se evalúa al final; no lo uses para seleccionar parámetros. Con pocas muestras las métricas son inciertas: si el reporte avisa que no alcanza el objetivo de rechazo o falla una clase, graba ejemplos reales nuevos de esa clase. Es inferencia TinyML en C++, no ejecución de TensorFlow en la placa. No hay accuracy real todavía.
+En results/ aparecen model_report.json, confusion_train.csv, confusion_validation.csv, confusion_test.csv y voice_model.npz. El entrenamiento genera ../firmware/voice_tinyml/voice_model.h; no existe hasta entrenar.
+
+## 5. Inferencia en la placa
+Cierra el grabador o desconecta su puerto. Instala ArduinoBLE desde el gestor de bibliotecas de Arduino IDE y utiliza Seeed nRF52 mbed-enabled Boards. Sube ../firmware/voice_tinyml/voice_tinyml.ino y cierra Arduino Serial Monitor. Si aún no tienes voice_model.h, el sketch permite comprobar PDM y BLE sin clasificar. No exige una conexión USB serie para arrancar.
+
+### Prueba inalámbrica antes de entrenar
+Desconecta el Sense del PC y aliméntalo desde el USB-C de una batería portátil estándar de 5 V (modo de bajo consumo, si se apaga). Activa Bluetooth en Windows. Desde edge_voice:
+
+```powershell
+..\server\.venv\Scripts\python.exe voice_ble_console.py --no-server
+```
+
+Aparecerá MCVoice, estado PDM y modelo sin entrenar si aún no has generado el modelo. Pulsa Enter y di una palabra cuando indique Habla AHORA; devuelve 24000 muestras, RMS y pico. Compara silencio y voz. Escribe q para salir. No usa WiFi, MQTT ni el servidor Azure. Si hay varios MCVoice, puedes fijar la dirección en Ajustes o usar --address. Cierra otros clientes que estuvieran conectados al Sense.
+
+### Después de entrenar
+Vuelve a cargar voice_tinyml.ino con el encabezado generado. El mismo comando BLE devuelve la clase, confianza y tiempo de inferencia; el procesamiento de audio ocurre en el Sense, solo se envía el resultado. Todavía se activa desde la consola, no automáticamente desde el encoder. Omite --no-server para verificar una propuesta contra la posición local.
+
+Alternativa USB para depuración del modelo entrenado:
+```powershell
+..\server\.venv\Scripts\python.exe voice_console.py --port COM6 --no-server
+```
+Pulsa Enter, di la palabra, mira VOICE|clase|confianza|ms. Con modelo completo repite con una palabra por grabación: eco, dos, eco, cuatro, confirmar. Sale propuesta e2e4. Cancelar borra entrada. Si confianza baja o palabra desconocida, repite. Para consultar legalidad con servidor local de visión arrancado, omite --no-server. No realiza todavía movimientos ni actualiza la partida. Para usar voz y display simultáneamente, recomendamos dos placas; no se ha probado aún la coexistencia PDM y BLE/pantalla en una sola.
+
+## 6. Entrega
+```powershell
+..\server\.venv\Scripts\python.exe export_dataset.py
+```
+El ZIP dataset_magic_chess.zip contiene el manifest y los WAV reales. Entrégalo por el canal académico privado junto a memoria, código, reportes y vídeo. No publiques voces de participantes ni credenciales en el repositorio público.

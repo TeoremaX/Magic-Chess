@@ -4,16 +4,72 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <string.h>
+#include "encoder_decoder.h"
 
 // XIAO ESP32-C6, Arduino-ESP32 3.x, USB CDC on boot.
 // Use the existing protected piezo connection. No voltage increase in software.
 constexpr int PIN_A = D8, PIN_B = D9, PIN_SW = D10, BUZZ = D3;
 constexpr uint16_t DEFAULT_BASE_HZ = 3000; // Change after SOUND|sweep, then upload again.
 uint16_t baseHz = DEFAULT_BASE_HZ;
-int prevAB, steps = 0, rawSW, stableSW;
+int rawSW, stableSW;
 unsigned long changeAt = 0;
-uint32_t boot, seq = 0;
-const int8_t quadrature[16] = {0,-1,1,0,1,0,0,-1,-1,0,0,1,0,1,-1,0};
+uint32_t boot, seq = 0, bleSendFailures = 0;
+// GPIO A/B captured independently of BLE notifications and tone updates.
+EncoderDecoder encoder;
+portMUX_TYPE encoderMux=portMUX_INITIALIZER_UNLOCKED;
+constexpr uint8_t QUEUE_SIZE=64;
+volatile int8_t clickQueue[QUEUE_SIZE];
+volatile uint8_t clickHead=0,clickTail=0;
+volatile uint32_t dropped=0;
+void ARDUINO_ISR_ATTR encoderEdge(){
+  portENTER_CRITICAL_ISR(&encoderMux);
+  int8_t delta=encoder.update((digitalRead(PIN_A)<<1)|digitalRead(PIN_B));
+  if(delta){
+    uint8_t next=(clickHead+1)%QUEUE_SIZE;
+    if(next==clickTail)++dropped;
+    else {clickQueue[clickHead]=delta;clickHead=next;}
+  }
+  portEXIT_CRITICAL_ISR(&encoderMux);
+}
+int nextClick(){
+  portENTER_CRITICAL(&encoderMux);
+  int d=0;
+  if(clickTail!=clickHead){d=clickQueue[clickTail];clickTail=(clickTail+1)%QUEUE_SIZE;}
+  portEXIT_CRITICAL(&encoderMux);
+  return d;
+}
+#ifdef LED_BUILTIN
+constexpr int STATUS_LED=LED_BUILTIN;
+#else
+constexpr int STATUS_LED=-1;
+#endif
+// Seeed XIAO ESP32-C6 user LED. Optional; no external pin is used.
+static_assert(STATUS_LED<0 || (STATUS_LED!=PIN_A && STATUS_LED!=PIN_B && STATUS_LED!=PIN_SW && STATUS_LED!=BUZZ), "LED pin conflicts");
+constexpr bool LED_ACTIVE_LOW=true;
+String ledState="idle";
+unsigned long ledReceived=0;
+void updateLED(bool connected){
+  if(STATUS_LED<0)return;
+  unsigned long t=millis();
+  bool fresh=connected && (t-ledReceived<6500);
+  bool on=!fresh ? (t%1600<120) : ledState=="ready" ? true :
+    ledState=="error" ? (t%400<200) : ledState=="waiting" ? (t%1400<180) : false;
+  digitalWrite(STATUS_LED, on==LED_ACTIVE_LOW?LOW:HIGH);
+}
+void encoderCommand(const String& s){
+  bool setting=s=="ENC|2"||s=="ENC|4"||s=="ENC|reverse";
+  portENTER_CRITICAL(&encoderMux);
+  if(setting){
+    if(s=="ENC|reverse")encoder.direction=-encoder.direction;
+    else encoder.edgesPerClick=(uint8_t)(s[4]-'0');
+    encoder.partial=0;clickHead=clickTail=0;
+  }
+  uint32_t edges=encoder.edges,bad=encoder.illegal,clicks=encoder.clicks,lost=dropped;
+  int threshold=encoder.edgesPerClick,dir=encoder.direction;
+  portEXIT_CRITICAL(&encoderMux);
+  Serial.printf("ENC A=%d B=%d edges=%lu invalid=%lu clicks=%lu lost=%lu threshold=%d direction=%d ble_fail=%lu\n",
+       digitalRead(PIN_A),digitalRead(PIN_B),(unsigned long)edges,(unsigned long)bad,(unsigned long)clicks,(unsigned long)lost,threshold,dir,(unsigned long)bleSendFailures);
+}
 
 struct Note { uint16_t value, ms; };
 // Values are percentages of the selected resonant frequency, unless rawHz is true.
@@ -70,6 +126,10 @@ bool readHz(const String& arg, uint16_t &hz) {
 }
 
 void sound(const String& s) {
+  if(s.startsWith("ENC|")){encoderCommand(s);return;}
+  if(s=="LED|ready"||s=="LED|waiting"||s=="LED|error"||s=="LED|idle"){
+    ledState=s.substring(4);ledReceived=millis();return;
+  }
   if      (s == "SOUND|ok")     play(ok);
   else if (s == "SOUND|reject") play(reject);
   else if (s == "SOUND|rival")  play(rival);
@@ -126,20 +186,25 @@ void setupBLE(){
   adv->start();
 }
 void sendEvent(const char* type, int delta = 0) {
-  const uint32_t id=++seq;
-  Serial.printf("{\"event_type\":\"%s\",\"id\":\"%08lx-%lu\",\"delta\":%d}\n",
+  if (++seq==0)++seq;
+  const uint32_t id=seq;
+  if(tx && bleServer && bleServer->getConnectedCount()){
+    uint8_t data[12]={'M','C',(uint8_t)(strcmp(type,"confirm")==0?1:2),(uint8_t)(int8_t)delta};
+    for(int i=0;i<4;i++){data[4+i]=(uint8_t)(boot>>(8*i));data[8+i]=(uint8_t)(id>>(8*i));}
+    if(!tx->notify(data,sizeof(data)))++bleSendFailures; // no retry of old physical presses
+  }
+  // USB diagnostics are independent of the live BLE transmission.
+  if(Serial)Serial.printf("{\"event_type\":\"%s\",\"id\":\"%08lx-%lu\",\"delta\":%d}\n",
     type, (unsigned long)boot, (unsigned long)id, delta);
-  if(!tx || !bleServer || !bleServer->getConnectedCount())return;
-  uint8_t data[12]={'M','C',(uint8_t)(strcmp(type,"confirm")==0?1:2),(uint8_t)(int8_t)delta};
-  for(int i=0;i<4;i++){data[4+i]=(uint8_t)(boot>>(8*i));data[8+i]=(uint8_t)(id>>(8*i));}
-  tx->setValue(data,sizeof(data));
-  tx->notify(); // No replay of a physical button press after a disconnect.
 }
 
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_A, INPUT_PULLUP); pinMode(PIN_B, INPUT_PULLUP); pinMode(PIN_SW, INPUT_PULLUP);
-  prevAB = (digitalRead(PIN_A) << 1) | digitalRead(PIN_B);
+  encoder.last=(digitalRead(PIN_A)<<1)|digitalRead(PIN_B);
+  attachInterrupt(digitalPinToInterrupt(PIN_A),encoderEdge,CHANGE);
+  attachInterrupt(digitalPinToInterrupt(PIN_B),encoderEdge,CHANGE);
+  if(STATUS_LED>=0){pinMode(STATUS_LED,OUTPUT);digitalWrite(STATUS_LED,LED_ACTIVE_LOW?HIGH:LOW);}
   rawSW = stableSW = digitalRead(PIN_SW);
   boot = esp_random();
   pinMode(BUZZ, OUTPUT); digitalWrite(BUZZ, LOW);
@@ -151,12 +216,9 @@ void setup() {
 
 void loop() {
   unsigned long now = millis();
-  int ab = (digitalRead(PIN_A) << 1) | digitalRead(PIN_B);
-  if (ab != prevAB) {
-    steps += quadrature[(prevAB << 2) | ab]; prevAB = ab;
-    if (steps >= 4) { sendEvent("rotate", 1); steps = 0; }
-    else if (steps <= -4) { sendEvent("rotate", -1); steps = 0; }
-  }
+  // Drain a bounded number per loop; preserve physical event order.
+  for(int i=0;i<4;i++){int d=nextClick();if(!d)break;sendEvent("rotate",d);}
+  updateLED(bleServer && bleServer->getConnectedCount());
   int sw = digitalRead(PIN_SW);
   if (sw != rawSW) { rawSW = sw; changeAt = now; }
   if (rawSW != stableSW && now - changeAt >= 40) {

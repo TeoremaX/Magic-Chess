@@ -1,0 +1,93 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Magic Chess · Dataset de voz</title>
+<style>
+:root{color-scheme:dark;--bg:#181c1d;--panel:#24292a;--text:#e9ede9;--muted:#a6b0ac;--accent:#a8cd83;--line:#3a4242}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}main{max-width:1070px;margin:auto;padding:28px 20px}header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:24px}h1{font-size:clamp(23px,3vw,34px);line-height:1.15;letter-spacing:-.04em;margin:0}h2{font-size:18px;margin:0 0 12px}p{margin:6px 0}.muted{color:var(--muted);font-size:13px}.grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:18px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;min-width:0}label{display:grid;gap:7px;color:var(--muted);font-size:13px;margin:10px 0}select,button{font:inherit;border:1px solid #495151;padding:12px;border-radius:8px;color:var(--text);background:#303737;min-height:44px;max-width:100%}select{width:100%}button{cursor:pointer;font-weight:650}button:disabled{opacity:.4;cursor:default}.primary{background:var(--accent);color:#182119;border:0}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row button{flex:1 1 92px}.prompt{margin:20px 0;text-align:center;padding:25px 10px;background:#1a1f20;border-radius:12px}.word{font-size:clamp(28px,6vw,48px);font-weight:750;color:var(--accent);letter-spacing:-.04em;overflow-wrap:anywhere}progress{width:100%;height:9px;accent-color:var(--accent)}.classes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.class{font-size:13px;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:10px}.class.selected{border-color:var(--accent);background:#3a4934}.class.finished{color:var(--accent)}audio{width:100%;height:38px;margin:14px 0 8px}#status{min-height:44px;color:#c7e0b0;overflow-wrap:anywhere}.error{color:#f3a5a0!important}.pill{font-size:13px;border:1px solid var(--line);padding:7px 12px;border-radius:99px;color:var(--accent)}.consent{display:flex;align-items:flex-start;gap:9px;margin:15px 0}.consent input{margin-top:5px;accent-color:var(--accent)}@media(max-width:720px){.grid{grid-template-columns:1fr}main{padding:14px}.panel{padding:14px}.classes{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<main><header><div><h1>Magic Chess <span style="color:var(--muted);font-weight:400">/ Voz</span></h1><p class="muted">Recogida de muestras para TinyML · grabaciones locales</p></div><div class="pill" id="total">0 / 384</div></header>
+<div class="grid"><section class="panel"><h2>Grabar muestra</h2><label>Participante anónimo<select id="speaker"></select></label><p class="muted" id="split"></p><label>Fuente de audio<select id="source"><option value="pc">Micrófono del ordenador</option><option value="nrf52840">XIAO nRF52840 Sense · USB</option></select></label><div id="pc-mic"><label>Micrófono<select id="mic"><option value="">Predeterminado</option></select></label></div><div id="nrf-controls" hidden><label>Puerto USB<select id="nrf-port"><option value="">Busca tu placa</option></select></label><div class="row"><button id="scan-nrf">Buscar puertos</button><button id="connect-nrf">Conectar</button><button id="disconnect-nrf">Desconectar</button></div><p class="muted" id="nrf-status">Sube el firmware PDM y cierra el monitor serie.</p></div><label class="consent"><input type="checkbox" id="consent" disabled> El participante acepta grabar su voz para esta práctica.</label>
+<div class="prompt"><p class="muted">Clase seleccionada</p><div class="word" id="word">alfa</div><p id="tip" class="muted">Pronuncia la palabra una vez.</p><progress id="captureProgress" max="1.5" value="0"></progress></div>
+<div class="row"><button id="record" disabled class="primary">Grabar · 1,5 s</button><button id="discard" disabled>Descartar</button></div><audio id="audio" controls></audio><div class="row"><button id="save" disabled class="primary">Guardar muestra</button><button id="next" disabled>Siguiente clase</button></div><p id="status" role="status">Selecciona un participante y una clase.</p><p class="muted">Escucha la muestra antes de guardarla. No guardes grabaciones cortadas, saturadas o con una palabra distinta.</p>
+</section><section class="panel"><h2>Progreso del participante</h2><progress id="progress" max="128" value="0"></progress><p id="count" class="muted">0 / 128</p><div id="classes" class="classes"></div><p id="sources" class="muted"></p><p class="muted">Entrenamiento: 6 por palabra y 10 por clase negativa (al menos 2/3 en el Sense). Validación y prueba: 3 por palabra y 5 negativas, todas del Sense. Se priorizan dos participantes de entrenamiento con más progreso; los demás se aprovechan.</p></section></div></main>
+<script type="module">
+const $=id=>document.getElementById(id);let cfg,label='alfa',busy=false,pending=null,url=null,nrfConnected=null,pendingSource='pc';
+const speaker=()=>$('speaker').value;
+async function api(path,opts){const r=await fetch(path,opts);const x=await r.json();if(!r.ok)throw Error(x.detail||r.status);return x}
+function status(s,bad=false){$('status').textContent=s;$('status').classList.toggle('error',bad)}
+function clear(){pending=null;if(url)URL.revokeObjectURL(url);url=null;$('audio').removeAttribute('src');$('audio').load();$('captureProgress').value=0}
+function render(){
+  if(!cfg)return;
+  const p=speaker(),useNrf=$('source').value==='nrf52840',counts=cfg.counts[p],nr=cfg.nrf_counts[p],targets=cfg.targets[p],nt=cfg.nrf_targets[p];$('pc-mic').hidden=useNrf;$('nrf-controls').hidden=!useNrf;
+  function earned(p,l){const t=cfg.targets[p][l],n=cfg.nrf_targets[p][l],r=cfg.nrf_counts[p][l],total=cfg.counts[p][l];return Math.min(n,r)+Math.min(t-n,total-Math.min(n,r));}
+  $('split').textContent='Conjunto: '+({train:'entrenamiento',validation:'validación',test:'prueba'}[cfg.speakers[p]])+(cfg.core.includes(p)?'':' · participante adicional');
+  $('word').textContent=label;$('tip').textContent=label==='ruido'?'No hables. Graba silencio, ventilador, piezas o ruido ambiente.':label==='desconocido'?'Di una palabra distinta del vocabulario (varía cada vez).':'Pronuncia la palabra una vez, con naturalidad.';
+  const sum=cfg.labels.reduce((a,l)=>a+earned(p,l),0),goal=cfg.labels.reduce((a,l)=>a+targets[l],0);$('count').textContent=sum+' / '+goal;$('progress').max=goal;$('progress').value=sum;
+  const totalGoal=cfg.core.reduce((a,p)=>a+cfg.labels.reduce((s,l)=>s+cfg.targets[p][l],0),0);
+  $('total').textContent=cfg.core.reduce((a,p)=>a+cfg.labels.reduce((s,l)=>s+earned(p,l),0),0)+' / '+totalGoal;
+  const all=Object.values(cfg.counts).reduce((a,c)=>a+Object.values(c).reduce((s,n)=>s+n,0),0);
+  $('sources').textContent='Audios reales conservados: '+all+' en total · '+p+': '+Object.values(cfg.pc_counts[p]).reduce((a,n)=>a+n,0)+' PC, '+Object.values(nr).reduce((a,n)=>a+n,0)+' Sense. Cada clase muestra total y mínimo Sense.';
+  $('classes').replaceChildren(...cfg.labels.map(l=>{const b=document.createElement('button');b.className='class'+(l===label?' selected':'')+(earned(p,l)>=targets[l]?' finished':'');b.disabled=busy;b.textContent=l+' '+counts[l]+'/'+targets[l]+' · Sense '+nr[l]+'/'+nt[l];b.onclick=()=>{clear();label=l;render()};return b}));
+  for(const id of ['speaker','mic','consent','next','source','nrf-port','scan-nrf','connect-nrf','disconnect-nrf'])$(id).disabled=busy;
+  $('record').disabled=busy||!$('consent').checked||(useNrf&&!nrfConnected);$('save').disabled=busy||!pending||!$('consent').checked;$('discard').disabled=busy||!pending;
+}
+function makeWav(samples,sr){
+  const n=24000,b=new ArrayBuffer(44+n*2),v=new DataView(b);const s=(o,t)=>[...t].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+  s(0,'RIFF');v.setUint32(4,36+n*2,true);s(8,'WAVE');s(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);s(36,'data');v.setUint32(40,n*2,true);
+  let peak=0,rms=0;const ratio=sr/16000;
+  for(let i=0;i<n;i++){let x=0;const start=i*ratio,end=(i+1)*ratio;if(ratio>=1){for(let j=Math.floor(start);j<Math.ceil(end);j++){let weight=Math.max(0,Math.min(end,j+1)-Math.max(start,j));x+=(samples[j]||0)*weight/ratio}}else{let j=Math.floor(start),t=start-j;x=(samples[j]||0)*(1-t)+(samples[j+1]||0)*t}x=Math.max(-1,Math.min(1,x));peak=Math.max(peak,Math.abs(x));rms+=x*x;v.setInt16(44+2*i,Math.round(x*32767),true);}
+  return {blob:new Blob([b],{type:'audio/wav'}),peak,rms:Math.sqrt(rms/n)};
+}
+async function recordNRF(){
+  if(!nrfConnected)return;
+  clear();busy=true;render();
+  try{
+    for(let i=3;i>0;i--){status('Prepara la palabra · '+i);await new Promise(r=>setTimeout(r,1000))}
+    status('¡Habla ahora! Una sola palabra.');
+    const r=await fetch('/api/nrf/capture',{method:'POST'});
+    if(!r.ok){const j=await r.json();throw Error(j.detail||'Error en USB')}
+    pending=await r.blob();pendingSource='nrf52840';url=URL.createObjectURL(pending);$('audio').src=url;
+    const v=new DataView(await pending.arrayBuffer());let peak=0,rms=0;
+    for(let i=44;i+1<v.byteLength;i+=2){const x=v.getInt16(i,true)/32768;peak=Math.max(peak,Math.abs(x));rms+=x*x;}
+    rms=Math.sqrt(rms/24000);
+    $('captureProgress').value=1.5;
+    const warning=peak>.97?'Posible saturación.':rms<.005&&label!=='ruido'?'Nivel muy bajo.':'';
+    status((warning?warning+' ':'')+'Grabado con nRF52840. Escucha y guarda si es correcto.',!!warning);
+  }catch(e){status(e.message,true)}
+  finally{busy=false;render()}
+}
+async function record(){
+  if($('source').value==='nrf52840')return recordNRF();
+  clear();busy=true;render();let stream,ctx,source,node,zero;
+  try{
+    status('Preparando micrófono…');
+    const device=$('mic').value;
+    stream=await navigator.mediaDevices.getUserMedia({audio:{deviceId:device?{exact:device}:undefined,channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    ctx=new AudioContext();await ctx.resume();
+    source=ctx.createMediaStreamSource(stream);node=ctx.createScriptProcessor(1024,1,1);zero=ctx.createGain();zero.gain.value=0;
+    const goal=Math.round(ctx.sampleRate*1.5),buffer=new Float32Array(goal);let used=0;
+    status('¡Habla ahora!');
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Tiempo agotado al grabar')),5000);
+      node.onaudioprocess=e=>{const data=e.inputBuffer.getChannelData(0);const take=Math.min(data.length,goal-used);buffer.set(data.subarray(0,take),used);used+=take;$('captureProgress').value=used/ctx.sampleRate;if(used>=goal){clearTimeout(timer);node.onaudioprocess=null;resolve()}};
+      source.connect(node);node.connect(zero);zero.connect(ctx.destination);
+    });
+    const wav=makeWav(buffer,ctx.sampleRate);pending=wav.blob;pendingSource='pc';url=URL.createObjectURL(pending);$('audio').src=url;
+    status(wav.peak>.97?'Posible saturación. Escucha y repite si distorsiona.':wav.rms<.005&&label!=='ruido'?'Nivel muy bajo. Comprueba el micrófono y escucha.':'Escucha la muestra y guárdala si es correcta.',wav.peak>.97||wav.rms<.005&&label!=='ruido');
+    const devices=await navigator.mediaDevices.enumerateDevices();const current=stream.getAudioTracks()[0].getSettings().deviceId;
+    $('mic').replaceChildren(new Option('Predeterminado',''),...devices.filter(d=>d.kind==='audioinput').map(d=>new Option(d.label||'Micrófono',d.deviceId)));if(current)$('mic').value=current;
+  }catch(e){status(e.message,true)}
+  finally{if(node)node.disconnect();if(source)source.disconnect();if(zero)zero.disconnect();if(stream)stream.getTracks().forEach(t=>t.stop());if(ctx)await ctx.close();busy=false;render()}
+}
+$('record').onclick=record;$('discard').onclick=()=>{clear();status('Muestra descartada.');render()};
+$('speaker').onchange=()=>{clear();$('consent').checked=false;label=cfg.labels.find(l=>cfg.counts[speaker()][l]<cfg.targets[speaker()][l]||cfg.nrf_counts[speaker()][l]<cfg.nrf_targets[speaker()][l])||'alfa';render()};
+$('consent').onchange=render;$('next').onclick=()=>{clear();const i=cfg.labels.indexOf(label);label=cfg.labels[(i+1)%cfg.labels.length];render()};
+$('save').onclick=async()=>{if(!pending)return;busy=true;render();try{const r=await api('/api/record?'+new URLSearchParams({speaker:speaker(),label,source:pendingSource}),{method:'POST',headers:{'Content-Type':'audio/wav'},body:pending});cfg.counts=r.counts;cfg.nrf_counts=r.nrf_counts;cfg.pc_counts=r.pc_counts;cfg.core=r.core;clear();status('Guardado. '+label+': '+cfg.counts[speaker()][label]+' totales · '+cfg.nrf_counts[speaker()][label]+' Sense');}catch(e){status(e.message,true)}finally{busy=false;render()}};
+async function serialAction(fn){
+  if(busy)return;busy=true;render();
+  try{await fn()}catch(e){status(e.message,true)}finally{busy=false;render()}
+}
+async function scan(){const r=await api('/api/nrf/ports');nrfConnected=r.connected;$('nrf-port').replaceChildren(new Option('Selecciona puerto',''),...r.ports.map(p=>new Option(p.device+' · '+p.description,p.device)));if(nrfConnected)$('nrf-port').value=nrfConnected;$('nrf-status').textContent=nrfConnected?'Conectado: '+nrfConnected:'Elige el puerto del Sense.'}
+$('source').onchange=()=>{clear();render();if($('source').value==='nrf52840')serialAction(scan)};
+$('scan-nrf').onclick=()=>serialAction(scan);
+$('connect-nrf').onclick=()=>serialAction(async()=>{if(!$('nrf-port').value)throw Error('Selecciona un puerto');const r=await api('/api/nrf/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device:$('nrf-port').value})});nrfConnected=r.connected;$('nrf-status').textContent='Conectado: '+nrfConnected});
+$('disconnect-nrf').onclick=()=>serialAction(async()=>{await api('/api/nrf/disconnect',{method:'POST'});nrfConnected=null;$('nrf-status').textContent='Desconectado'});
+try{cfg=await api('/api/config');$('speaker').replaceChildren(...Object.keys(cfg.speakers).map(p=>new Option(p,p)));render()}catch(e){status('No se pudo cargar: '+e.message,true)}
+</script></html>

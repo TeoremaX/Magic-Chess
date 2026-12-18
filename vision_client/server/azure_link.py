@@ -5,14 +5,11 @@ import requests
 import paho.mqtt.client as mqtt
 from interop import identifier
 LOG=logging.getLogger('vision.azure')
-HTTPS='https://magicchess-joel.duckdns.org'
+from server_config import base_url,https_verify,profile,certificate
 BOT_LEVELS=('random','easy','medium','hard','sf_1000','sf_1400','sf_1600','sf_1800','sf_2200','sf_max')
 
 def configured(board):
-    host=os.getenv('VISION_REMOTE_HOST','158.158.16.159')
-    port=int(os.getenv('VISION_REMOTE_PORT','8883'))
-    ca=Path(os.getenv('VISION_REMOTE_CA','certs/ca.crt'))
-    if not ca.is_absolute(): ca=Path(__file__).parent/ca
+    p=profile(check_certs=True);host=p['VISION_REMOTE_HOST'];port=int(p['VISION_REMOTE_PORT']);ca=Path(certificate(p['VISION_REMOTE_CA']))
     user=os.getenv('VISION_REMOTE_USER',board)
     pw=os.getenv('VISION_REMOTE_PASSWORD','')
     if not pw or user!=board or not ca.is_file() or os.getenv('VISION_REMOTE_TLS','1')!='1':
@@ -20,7 +17,9 @@ def configured(board):
     return host,port,ca,user,pw
 
 def get_json(path):
-    r=requests.get(HTTPS+path,timeout=(4,6));r.raise_for_status();return r.json()
+    r=requests.get(base_url()+path,timeout=(4,6),verify=https_verify(),allow_redirects=False)
+    if not 200<=r.status_code<300:raise requests.HTTPError('Servidor HTTPS: HTTP '+str(r.status_code))
+    return r.json()
 
 def assignment(game,board):
     gid=identifier(game['game_id'])

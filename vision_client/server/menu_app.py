@@ -3,6 +3,8 @@ Start instead of stockfish_auto:create_app; does not modify app.py."""
 import json,logging,os,threading
 from hardware_menu import Menu,signature,block_reason
 from promotion import NAMES
+from game_controls import perform,options
+from ble_protocol import live_input
 LOG=logging.getLogger('vision.menu')
 
 def run_reset(core,menu,request,origin):
@@ -24,16 +26,26 @@ def run_reset(core,menu,request,origin):
             menu.fail('Revisa ID y configuracion')
             menu.origin=signature(core.status())
 
+def run_game_action(core,menu,action,origin):
+    try:
+        perform(core,action,origin)
+        with core.lock:menu.close();core.page=0
+    except Exception as exc:
+        with core.lock:
+            menu.fail(str(getattr(exc,'detail',exc)))
+            menu.origin=signature(core.status())
+
 def handle(core,menu,d):
     if not isinstance(d,dict) or d.get('board_id')!=core.BOARD_ID or not isinstance(d.get('id'),str) or not d['id']:return
+    if not live_input(d):return
     typ,delta=d.get('event_type'),d.get('delta')
     if (typ,delta) not in (('confirm',0),('rotate',1),('rotate',-1)):return
-    task=None
+    task=None;target=None
     with core.lock:
         if d['id'] in core.seen_ids:return
         core.seen_ids.append(d['id'])
         s=core.status()
-        if core.switching:return
+        if core.switching or getattr(core,"action_busy",False):return
         promo=s.get('promotion')
         if promo:
             if menu.phase!='closed':menu.close()
@@ -52,8 +64,9 @@ def handle(core,menu,d):
             if hasattr(core,'confirm_with_feedback'):core.confirm_with_feedback('encoder')
             else:core.confirm()
         elif action=='page':core.page=data
-        elif action=='reset':task=data
-    if task:threading.Thread(target=run_reset,args=(core,menu,*task),daemon=True).start()
+        elif action=='reset':task=data;target=run_reset
+        elif action=='game_action':task=data;target=run_game_action
+    if task:threading.Thread(target=target,args=(core,menu,*task),daemon=True).start()
 
 def start_mqtt(core,menu):
     if os.getenv('VISION_MQTT_ENABLED','0')!='1':return
@@ -80,6 +93,8 @@ def create_app():
     app=stable_factory()
     from settings_api import register
     register(core)
+    from game_controls import register as register_controls
+    register_controls(core)
     menu=Menu()
     original_status=core.status
     def status():
@@ -92,6 +107,7 @@ def create_app():
                 s['hardware_menu']=dict(title='CORONACION',pos=p['base'],selected=NAMES[opts[i]].upper(),prev=NAMES[opts[(i-1)%4]],next=NAMES[opts[(i+1)%4]],detail='Coloca '+NAMES[opts[i]],hint='PULSA PARA CONFIRMAR' if ready else ('GIRA PARA ELEGIR' if not p['fixed'] and not p.get('selected') else 'ESPERA LECTURA'),accent='G' if ready else 'Y')
             else:s['hardware_menu']=menu.view()
             s['switching']=core.switching
+            s['game_actions']=options(s)
             return s
     core.status=status
     core.mqtt_start=lambda:start_mqtt(core,menu)

@@ -19,11 +19,20 @@ async def run(a):
                 await send_display(client,DISPLAY_RX,'MC2|CONFIRMA|BLANCAS|N|g1f3|PROPUESTA|2|0|LOCAL|OK|OK|--|0')
                 await asyncio.sleep(1)
         else:
-            def received(_,data):print('Evento:',decode_event(data),flush=True)
+            sequence=EncoderSequence();stats={'left':0,'right':0,'confirm':0,'missing':0,'duplicate':0}
+            def received(_,data):
+                e=decode_event(data)
+                if not e:return
+                ok,gap=sequence.accept(e)
+                if not ok:stats['duplicate']+=1;return
+                stats['missing']+=gap
+                stats['confirm' if e['event_type']=='confirm' else 'right' if e['delta']==1 else 'left']+=1
+                print('Evento:',e,'| perdidos:',gap,flush=True)
             await client.start_notify(ENCODER_TX,received)
             await send_sound(client,ENCODER_RX,'demo')
-            print('Gira y pulsa durante 20 segundos.',flush=True)
-            await asyncio.sleep(20)
+            print('Gira y pulsa durante 30 segundos.',flush=True)
+            await asyncio.sleep(30)
+            print("Resumen:",stats,flush=True)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('role',choices=['scan','display','encoder']);p.add_argument('--address')
     try:asyncio.run(run(p.parse_args()))

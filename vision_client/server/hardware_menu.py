@@ -2,6 +2,7 @@
 Only the official core reset endpoint may create a game."""
 from dataclasses import dataclass
 import os,re
+from game_controls import LABELS
 ITEMS=('VOLVER','DOS JUGADORES','STOCKFISH','AZURE PERSONA','AZURE BOT','LICHESS')
 DETAILS=('Continua la partida','Partida local','Juega con blancas','Emparejamiento online','Bot en el servidor','Board API personal')
 MODES=(None,'local','engine','azure','azure_bot','lichess')
@@ -43,10 +44,13 @@ class Menu:
     origin:tuple|None=None
     error:str=''
     target:dict|None=None
+    actions:tuple=()
+    def items(self):return ITEMS+tuple(LABELS[a] for a in self.actions)
+    def details(self):return DETAILS+tuple('Accion sobre partida' for _ in self.actions)
     def open(self,s):
-        self.phase='browse';self.idx=0;self.yes=False;self.origin=signature(s);self.error='';self.target=None
+        self.phase='browse';self.idx=0;self.yes=False;self.origin=signature(s);self.error='';self.target=None;self.actions=tuple(s.get('game_actions',()))
     def close(self):
-        self.phase='closed';self.idx=0;self.origin=None;self.yes=False;self.error='';self.target=None
+        self.phase='closed';self.idx=0;self.origin=None;self.yes=False;self.error='';self.target=None;self.actions=()
     def fail(self,msg):
         self.phase='error';self.error=ascii_line(msg,27)
     def event(self,typ,delta,s,env=None):
@@ -67,9 +71,14 @@ class Menu:
             if typ=='confirm':self.phase='browse'
             return 'handled',None
         if self.phase=='browse':
-            if typ=='rotate':self.idx=(self.idx+delta)%len(ITEMS)
+            if typ=='rotate':self.idx=(self.idx+delta)%len(self.items())
             elif typ=='confirm':
                 if self.idx==0:self.close();return 'page',0
+                if self.idx>=len(ITEMS):
+                    a=self.actions[self.idx-len(ITEMS)]
+                    if a not in s.get('game_actions',[]):self.fail('Accion no disponible')
+                    else:self.target={'action':a};self.phase='confirm';self.yes=False
+                    return 'handled',None
                 why=block_reason(s)
                 if why:self.fail(why)
                 else:
@@ -81,6 +90,13 @@ class Menu:
             elif typ=='confirm':
                 if not self.yes:self.phase='browse'
                 else:
+                    if self.target and 'action' in self.target:
+                        a=self.target['action']
+                        if a not in s.get('game_actions',[]):self.fail('Accion no disponible')
+                        else:
+                            self.phase='busy'
+                            return 'game_action',(a,self.origin)
+                        return 'handled',None
                     why=block_reason(s)
                     if why:self.fail(why)
                     else:
@@ -91,9 +107,12 @@ class Menu:
     def view(self):
         if self.phase=='closed':return None
         if self.phase=='browse':
-            return dict(title='MODO DE JUEGO',pos=f'{self.idx+1}/{len(ITEMS)}',prev=ITEMS[(self.idx-1)%len(ITEMS)],selected=ITEMS[self.idx],next=ITEMS[(self.idx+1)%len(ITEMS)],detail=DETAILS[self.idx],hint='GIRA Y PULSA',accent='B')
+            items=self.items();n=len(items)
+            return dict(title='MENU DE PARTIDA',pos=f'{self.idx+1}/{n}',prev=items[(self.idx-1)%n],selected=items[self.idx],next=items[(self.idx+1)%n],detail=self.details()[self.idx],hint='GIRA Y PULSA',accent='B')
         if self.phase=='confirm':
             m=self.target or {}
+            if 'action' in m:
+                return dict(title='ACCION PARTIDA',pos=LABELS[m['action']],prev='',selected='EJECUTAR' if self.yes else 'CANCELAR',next='Cancelar' if self.yes else 'Ejecutar',detail='Requiere confirmacion',hint='Pulsa para confirmar',accent='G' if self.yes else 'Y')
             detail=('Blancas' if m.get('color')=='white' else 'Negras')+' '+m.get('game','') if m.get('mode') in ('remote','lichess') else 'Coloca las 32 piezas'
             return dict(title='NUEVA PARTIDA',pos=ITEMS[self.idx],prev='',selected='INICIAR' if self.yes else 'CANCELAR',next='Cancelar' if self.yes else 'Iniciar',detail=detail,hint='Pulsa para confirmar',accent='G' if self.yes else 'Y')
         if self.phase=='busy':

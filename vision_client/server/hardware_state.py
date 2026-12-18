@@ -78,3 +78,10 @@ class Feedback:
         if s.get('fault') and s.get('fault')!=old.get('fault'): return 'reject'
         if s.get('expected') and s.get('expected')!=old.get('expected'): return 'rival'
         return None
+
+def led_state(s):
+    if s.get('fault') or (s.get('action_feedback') or {}).get('ok') is False:return 'error'
+    if s.get('outcome'):return 'idle'
+    if s.get('ready'):return 'ready'
+    if s.get('sending') or s.get('expected') or not s.get('camera_connected'):return 'waiting'
+    return 'idle'

@@ -2,7 +2,7 @@
 
 **Magic Chess** es un prototipo de tablero de ajedrez físico inteligente y autónomo diseñado bajo una arquitectura modular distribuida. El sistema combina sensórica magnética de efecto Hall, actuación cartesiana con efector final impreso en 3D, interfaz circular embarcada y un núcleo de reglas en Python capaz de conectar partidas locales, motores de inteligencia artificial y tableros remotos o plataformas online (como Lichess) mediante un contrato estandarizado **MQTT JSON v2.0**.
 
----
+
 
 ## 1. Objetivos y Visión del Proyecto
 

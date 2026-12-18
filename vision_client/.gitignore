@@ -21,3 +21,9 @@ web/public/litert/
 .pytest_cache/
 server/.env.*
 !server/.env.example
+edge_voice/dataset/
+edge_voice/results/
+edge_voice/dataset_magic_chess.zip
+firmware/voice_tinyml/voice_model.h
+tools/
+*.part
