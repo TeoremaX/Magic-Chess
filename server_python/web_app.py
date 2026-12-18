@@ -38,7 +38,7 @@ class ExternalMoveRequest(BaseModel):
     uci: str
 
 
-def create_app(session, engine_action=None):
+def create_app(session, engine_action=None, azure_adapter=None):
     app = FastAPI(title="Magic Chess", version="0.1.0")
     token = os.getenv("MAGIC_ADMIN_TOKEN", "")
 
@@ -106,5 +106,38 @@ def create_app(session, engine_action=None):
             return engine_action()
         except (SessionError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+    class ProfileRequest(BaseModel):
+        player_name: str
+
+    @app.get("/api/profile")
+    def get_profile():
+        from server_python.azure_adapter import load_player_name
+        name = azure_adapter.player_name if azure_adapter else load_player_name(session.settings.board_id)
+        return {
+            "board_id": session.settings.board_id,
+            "player_name": name,
+            "online_status": azure_adapter.status if azure_adapter else "disabled",
+            "match_id": azure_adapter.match_id if azure_adapter else None,
+            "opponent_name": azure_adapter.opponent_name if azure_adapter else None,
+        }
+
+    @app.post("/api/profile")
+    def set_profile(req: ProfileRequest):
+        from server_python.azure_adapter import save_player_name
+        try:
+            name = azure_adapter.set_player_name(req.player_name) if azure_adapter else save_player_name(req.player_name)
+            return {"ok": True, "board_id": session.settings.board_id, "player_name": name}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/lobby/find")
+    def lobby_find():
+        if azure_adapter is None:
+            raise HTTPException(status_code=503, detail="Servidor central desactivado")
+        with session.lock:
+            if not session.history:
+                session.mode = "remote"
+        azure_adapter.find_match()
+        return {"ok": True, "status": "searching", "player_name": azure_adapter.player_name}
 
     return app

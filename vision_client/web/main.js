@@ -1,0 +1,113 @@
+import {createRecorder,loadModel,makePgn,readPosition,START_FEN} from '@chesscam/recorder';
+import './style.css';
+const $=id=>document.getElementById(id), video=$('video');
+let state=null,model=null,recorder=null,stream=null,game=null,lastFrame=0,roi=null,busy=false,running=false,sequence=0,connected=false;
+let anchor='', generation=0, frameNumber=0, snapshot='', modelFailure=false;
+// ChessCam 0.5.0 constants: square order a1..h8; labels black, white, empty.
+const labels='bknpqrBKNPQR.';
+function confidentSnapshot(update){
+ if(!Array.isArray(update)||update.length!==64)return '';
+ return update.map(row=>{if(!row||row.length!==13||!Array.from(row).every(Number.isFinite))return '?';
+   const sorted=Array.from(row).map((p,i)=>[p,i]).sort((a,b)=>b[0]-a[0]);
+   return sorted[0][0]>=0.75&&sorted[0][0]-sorted[1][0]>=0.20?labels[sorted[0][1]]:'?';}).join('');
+}
+const historyAnchor=s=>JSON.stringify([s.revision,s.fen,s.moves]);
+const client_id=crypto.randomUUID();
+function error(e){console.error('[Magic Chess]',e);$('error-detail').textContent=String(e.message||e);if($('settings-dialog').open)$('settings-result').textContent=String(e.message||e)}
+function clearError(){$('error-detail').textContent=''}
+function withTimeout(promise,ms,message){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),ms)})]).finally(()=>clearTimeout(timer))}
+async function api(path,body){const res=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',headers:{'X-Magic-Token':$('token').value,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});const data=await res.json();if(!res.ok)throw Error(data.detail||res.status);return data}
+let boardKey='', historyKey='';
+function draw(fen,last=''){
+ const key=fen.split(' ')[0]+' '+(last||'');if(key===boardKey)return;boardKey=key;
+ const squares=fen.split(' ')[0].replace(/[1-8]/g,n=>'.'.repeat(+n)).replaceAll('/','');
+ const frag=document.createDocumentFragment(), highlighted=last?[last.slice(0,2),last.slice(2,4)]:[];
+ [...squares].forEach((p,i)=>{const file='abcdefgh'[i%8],rank=8-Math.floor(i/8),name=file+rank;
+ const s=document.createElement('div');s.className=`square ${((i%8)+Math.floor(i/8))%2?'dark':'light'}${highlighted.includes(name)?' last-move':''}`;
+ s.setAttribute('aria-label',name+(p==='.'?' vacía':' '+p));
+ if(p!=='.'){const img=document.createElement('img');img.className='piece';img.src=`/pieces/${p===p.toUpperCase()?'w':'b'}${p.toLowerCase()}.svg`;img.alt='';img.draggable=false;s.append(img)}
+ if(i%8===0){const c=document.createElement('span');c.className='coord rank';c.textContent=rank;s.append(c)}
+ if(i>=56){const c=document.createElement('span');c.className='coord file';c.textContent=file;s.append(c)}frag.append(s)});$('board').replaceChildren(frag);
+}
+function showHistory(san,moves){const el=$('history'),key=san||'';if(historyKey===key&&el.children.length)return;historyKey=key;el.replaceChildren();if(!key){const empty=document.createElement('div');empty.className='history-empty';empty.textContent='Sin jugadas';el.append(empty);return}const entries=key.match(/\d+\.(?:\.\.)?[^]*?(?=\s+\d+\.(?:\.\.)?|$)/g)||[];let count=0;for(const entry of entries){const match=entry.match(/^(\d+)\.(?:\.\.)?\s*(.*)$/);if(!match)continue;const row=document.createElement('div');row.className='move-row';const number=document.createElement('span');number.className='move-number';number.textContent=match[1]+'.';row.append(number);const parts=match[2].trim().split(/\s+/);for(let i=0;i<2;i++){const cell=document.createElement('span');cell.textContent=parts[i]||'';if(parts[i]&&++count===moves.length)cell.className='move-last';row.append(cell)}el.append(row)}el.scrollTop=el.scrollHeight;}
+const modeNames={local:'Dos jugadores',engine:'Contra Stockfish',remote:'MQTT directo · legado',azure:'Magic Chess Online',lichess:'Lichess · beta'};
+function matchFields(){
+ const m=$('mode').value;$('match-settings').hidden=!['remote','lichess'].includes(m);$('peer-label').hidden=m!=='remote';
+ $('azure-settings').hidden=m!=='azure';$('lichess-picker').hidden=m!=='lichess';
+ $('match-hint').textContent=m==='lichess'?'Crea o acepta primero una partida estándar en Lichess. Puedes seleccionarla aquí.':'Coordina el ID, el rival y los colores antes de empezar (modo legado).';
+ const bot=$('azure-kind').value==='bot';$('azure-level-label').hidden=!bot;$('azure-color-label').hidden=!bot;
+}
+const promoNames={q:'Dama',r:'Torre',b:'Alfil',n:'Caballo'};
+let promoKey='';
+function showPromotion(s){
+ const p=s.promotion;$('promotion-panel').hidden=!p;if(!p){promoKey='';return}
+ $('promotion-info').textContent=p.fixed?'Reproduce la coronación rival: '+promoNames[p.selected]:p.selected?'Has elegido '+promoNames[p.selected]+'. Colócala físicamente y confirma cuando esté lista.':'Elige qué pieza quieres colocar en '+p.base.slice(2)+'.';
+ const key=JSON.stringify([p,s.turn]);if(key===promoKey)return;promoKey=key;
+ $('promotion-options').replaceChildren(...p.options.map(piece=>{const b=document.createElement('button');b.type='button';b.disabled=p.fixed;b.classList.toggle('chosen',p.selected===piece);b.setAttribute('aria-pressed',String(p.selected===piece));const i=document.createElement('img');i.src='/pieces/'+(s.turn==='white'?'w':'b')+piece+'.svg';i.alt='';b.append(i,document.createTextNode(promoNames[piece]));b.onclick=async()=>{if(busy)return;busy=true;try{render(await api('promotion',{piece,revision:p.revision}))}catch(e){error(e)}finally{busy=false}};return b}));
+}
+function onlineActions(s){
+ const active=s.mode==='azure'&&!s.outcome;$('azure-actions').hidden=!active;
+ $('azure-cancel').hidden=!!s.match?.game;
+ for(const id of ['azure-resign','azure-offer','azure-accept','azure-decline']){$(id).hidden=!s.match?.game;$(id).disabled=!s.azure_connected||s.sending}
+}
+function render(s){state=s;if(running&&recorder&&anchor!==historyAnchor(s)){startRecorder(s)}draw(s.fen,s.last);$('connection').textContent='Servidor conectado';$('connection').classList.add('online');$('turn').textContent=s.outcome?'Resultado: '+s.outcome:'Turno: '+(s.turn==='white'?'blancas':'negras');$('white-player').classList.toggle('active',s.turn==='white'&&!s.outcome);$('black-player').classList.toggle('active',s.turn==='black'&&!s.outcome);$('active-mode').textContent=modeNames[s.mode]||s.mode;
+const remoteMode=['remote','lichess','azure'].includes(s.mode), rival=s.mode==='azure'?(s.match?.opponent||'Buscando rival'):s.mode==='remote'?(s.match?.peer||'Rival'): 'Lichess';showPromotion(s);onlineActions(s);
+$('black-name').textContent=s.mode==='engine'?'Stockfish · movimiento manual':remoteMode&&s.match?.color==='white'?rival:'Jugador local';$('white-name').textContent=remoteMode&&s.match?.color==='black'?rival:'Jugador local';$('move-count').textContent=s.moves.length+' medias jugadas';
+$('proposal').textContent=s.fault|| (s.outcome?'Partida finalizada · '+s.outcome:s.mode==='azure'&&!s.match?.game?'Buscando partida en Azure':s.sending?'Envío pendiente · espera confirmación':s.expected?`Reproduce ${s.expected}`+(s.ready?' · listo para confirmar':''):s.candidate?s.candidate+(s.ready?' · listo para confirmar':' · estabilizando'):remoteMode&&!s.local_turn?'Esperando jugada rival':s.message);$('proposal').classList.toggle('ready',s.ready);$('confirm').disabled=!s.ready;$('referee').textContent='Arbitro: '+(s.ready?'Jugada legal y estable. Pulsa el encoder.':s.ready_reason||s.message);const cf=s.confirmation;$('encoder-feedback').textContent=cf?`${cf.source==='encoder'?'Encoder':'Confirmacion web'}: ${cf.ok?'ACEPTADA':'RECHAZADA'} · ${cf.message} (#${cf.count})`:'Encoder: esperando primera pulsacion';$('engine').disabled=s.mode!=='engine'||s.turn!=='black'||!!s.expected||!!s.outcome;showHistory(s.san,s.moves);
+$('status').textContent=`Cámara: ${s.camera_connected?'activa':'sin lectura reciente'} · MQTT local: ${s.mqtt_connected?'conectado':'sin conexión'} · ${modeNames[s.mode]}${remoteMode?' · enlace: '+((s.mode==='azure'?s.azure_connected:s.mode==='remote'?s.remote_connected:s.lichess_connected)?'conectado':'desconectado')+' · partida: '+(s.match?.game||'')+(s.external_status?' · '+s.external_status:''):''}`}
+function drawRoi(){const el=$('roi');if(!roi||!video.videoWidth){el.style.display='none';return}const scale=video.clientWidth/video.videoWidth;Object.assign(el.style,{display:'block',left:roi.x*scale+'px',top:roi.y*scale+'px',width:roi.width*scale+'px',height:roi.height*scale+'px'})}
+async function openCamera(){await stop();if(!navigator.mediaDevices)throw Error('La camara necesita localhost o HTTPS');if(stream)stream.getTracks().forEach(t=>t.stop());stream=await navigator.mediaDevices.getUserMedia({video:$('camera').value?{deviceId:{exact:$('camera').value}}:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();const current=stream.getVideoTracks()[0].getSettings().deviceId;const devices=await navigator.mediaDevices.enumerateDevices();$('camera').replaceChildren(...devices.filter(d=>d.kind==='videoinput').map(d=>new Option(d.label||'Camara',d.deviceId)));if(current)$('camera').value=current; $('model').textContent='Camara preparada'}
+function startRecorder(s){
+ // A new tracker is necessary even when recorder.game.moves already equals the official SAN.
+ // setGame alone is a no-op for identical moves, so would keep old speculative beam histories.
+ const ticket=++generation;
+ if(recorder)recorder.destroy();
+ anchor=historyAnchor(s); lastFrame=0; snapshot=''; roi=null; drawRoi();
+ game=null; $('visual').textContent='Historial oficial fijado · esperando nueva lectura';
+ recorder=createRecorder({model,video,start:START_FEN,timed:false,maxFps:4,
+   onUpdate:g=>{if(ticket!==generation)return;game=g;$('visual').textContent='Lectura provisional: '+(g.moves||'sin movimientos')},
+   onRoi:r=>{if(ticket!==generation)return;roi=r;drawRoi()},
+   onDetect:d=>{if(ticket!==generation)return;lastFrame=performance.now();frameNumber++;snapshot=confidentSnapshot(d.update)},
+   onFps:f=>{if(ticket!==generation)return;$('model').textContent=f===null?'Pausado':`Modelo activo · ${Number(f).toFixed(1)} fps`},
+   onError:e=>{if(ticket!==generation)return;lastFrame=0;error(e)}});
+ recorder.setGame({moves:s.san,start:START_FEN});game=recorder.game;
+ running=true;recorder.start();$('model').textContent='Buscando tablero...';
+}
+async function start(){
+ if(!connected)throw Error('Conecta con el servidor primero');
+ if(modelFailure)throw Error('Recarga la pagina (Ctrl+F5) antes de volver a inicializar el modelo');
+ if(!stream)await openCamera();await stop();clearError();state=await api('state');
+ try{
+   if(!model){$('model').textContent='Cargando modelo local...';
+     model=await withTimeout(loadModel({modelUrl:'/models/chesscam.tflite',wasmUrl:'/litert/'}),60000,'El modelo no ha terminado de cargar en 60 s. Revisa los archivos locales y la consola.');}
+   $('model').textContent='Comprobando posicion fisica...';
+   const position=await withTimeout(readPosition(model,video,null,state.turn==='white'?'white':'black'),30000,'Tiempo agotado al leer la posicion inicial');
+   if(!position.ok||position.fen.split(' ')[0]!==state.fen.split(' ')[0])throw Error('Posicion visual distinta del tablero oficial: '+(position.ok?position.fen.split(' ')[0]:position.problem)+'. Oficial: '+state.fen.split(' ')[0]+'. Recoloca las piezas; revisa encuadre y luz.');
+   startRecorder(state);
+ }catch(e){if(!model)modelFailure=true;$('model').textContent='ERROR de inicializacion';throw e}
+}
+async function stop(){running=false;generation++;lastFrame=0;roi=null;drawRoi();if(recorder){recorder.destroy();recorder=null}if(connected&&game){try{render(await api('vision/observe',{client_id,sequence:++sequence,pgn:'',fen:START_FEN,active:false,revision:state?.revision}))}catch(e){error(e)}}game=null;anchor='';$('model').textContent='Reconocimiento pausado';$('visual').textContent='Sin lectura';$('vision-diagnostic').textContent='Reconocimiento detenido'}
+async function tick(){
+ if(!connected||busy)return;busy=true;
+ try{
+   if(running&&game){
+     const age=lastFrame?performance.now()-lastFrame:Infinity;
+     const videoOK=video.readyState>=2&&!video.paused&&stream?.getVideoTracks().some(t=>t.readyState==='live'&&!t.muted);
+     const active=!!roi&&age<1800&&!!videoOK;
+     $('vision-diagnostic').textContent=`Video ${video.videoWidth}x${video.videoHeight} · ROI ${roi?'OK':'buscando'} · ultima inferencia ${Number.isFinite(age)?Math.round(age)+' ms':'ninguna'} · ${active?'lectura activa':'lectura no valida'}`;
+     const diagnostic=!videoOK?'Video no disponible':!roi?'Buscando las cuatro esquinas del tablero':age>=1800?'Sin inferencia reciente':'Lectura activa';
+     render(await api('vision/observe',{client_id,sequence:++sequence,pgn:makePgn(game),fen:game.fen,active:!!active,revision:state.revision,frame:frameNumber,diagnostic,snapshot}));
+   }else render(await api('state'));
+ }catch(e){$('connection').textContent='Error de conexión';$('connection').classList.remove('online');$('confirm').disabled=true;error(e)}finally{busy=false}
+}
+function action(id,fn){$(id).onclick=async()=>{if(busy)return;busy=true;try{clearError();await fn()}catch(e){error(e)}finally{busy=false}}}
+action('connect',async()=>{render(await api('state'));connected=true;$('mode').value=state.mode;$('game-id').value=state.match?.game||'';$('peer-id').value=state.match?.peer||'';$('my-color').value=state.match?.color||'white';matchFields();try{const cfg=await api('settings');$('azure-name').value=cfg.values.VISION_PLAYER_NAME||'Teo'}catch(e){console.warn('Ajustes no disponibles')}});action('open',openCamera);action('start',start);action('stop',stop);action('confirm',async()=>render(await api('confirm',{})));action('engine',async()=>render(await api('engine',{})));action('reset',async()=>{if(!window.confirm('Se borrara SOLO la partida de Vision. Coloca las 32 piezas en posicion inicial. Continuar?'))return;await stop();render(await api('reset',{mode:$('mode').value,confirmed:true,game:$('game-id').value.trim(),peer:$('peer-id').value.trim(),color:$('mode').value==='azure'?$('azure-color').value:$('my-color').value,kind:$('azure-kind').value,bot_level:$('azure-level').value,player_name:$('azure-name').value.trim(),time_control_sec:Number($('azure-time').value)*60}))});action('pgn',async()=>{const {pgn}=await api('pgn');const url=URL.createObjectURL(new Blob([pgn],{type:'application/x-chess-pgn'}));const a=document.createElement('a');a.href=url;a.download='magic-chess.pgn';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});$('mode').addEventListener('change',matchFields);matchFields();window.addEventListener('resize',drawRoi);draw(START_FEN);setInterval(tick,700);
+
+$('azure-kind').addEventListener('change',matchFields);
+action('list-lichess',async()=>{const {games}=await api('lichess/games');const select=$('lichess-games');select.replaceChildren(new Option(games.length?'Selecciona una partida':'No hay partidas estándar activas',''),...games.map(g=>{const o=new Option(g.opponent+' · '+g.color+' · '+g.id,g.id);o.dataset.color=g.color;return o}))});
+$('lichess-games').onchange=()=>{const o=$('lichess-games').selectedOptions[0];if(o.value){$('game-id').value=o.value;$('my-color').value=o.dataset.color}};
+action('open-settings',async()=>{const cfg=await api('settings');for(const input of document.querySelectorAll('[data-setting]')){const k=input.dataset.setting;input.value=cfg.values[k]||'';if(input.type==='password')input.placeholder=cfg.configured[k]?'Guardado · dejar vacío para conservar':'Introduce la clave'}$('settings-result').textContent='Tablero '+cfg.board_id+' · TLS activo';$('settings-dialog').showModal()});
+for(const id of ['close-settings','dismiss-settings'])$(id).onclick=()=>$('settings-dialog').close();
+action('save-settings',async()=>{const values=Object.fromEntries([...document.querySelectorAll('[data-setting]')].map(e=>[e.dataset.setting,e.value]));await api('settings',{values});$('settings-result').textContent='Guardado. Reinicia Uvicorn y los puentes BLE para aplicar los cambios.';for(const e of document.querySelectorAll('[data-setting][type=password]'))e.value='';$('azure-name').value=values.VISION_PLAYER_NAME||'Teo'});
+action('check-azure',async()=>{const d=await api('azure/health');$('settings-result').textContent='HTTPS '+(d.ok?'OK':'error')+' · Broker Azure '+(d.mqtt_connected?'activo':'sin conexión')+' · Stockfish '+(d.stockfish_available?'disponible':'no disponible')+'. La autenticación MQTT de tu tablero se verifica en la prueba de terminal.'});
+for(const [id,cmd] of Object.entries({'azure-cancel':'cancel','azure-resign':'resign','azure-offer':'offer_draw','azure-accept':'accept_draw','azure-decline':'decline_draw'}))action(id,async()=>{if(['resign','cancel','accept_draw'].includes(cmd)&&!window.confirm('¿Confirmas esta acción online?'))return;await api('azure/action',{action:cmd});render(await api('state'))});
