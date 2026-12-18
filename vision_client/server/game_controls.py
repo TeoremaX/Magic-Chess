@@ -2,7 +2,8 @@
 import requests,threading
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel,Field
-from azure_link import HTTPS,get_json
+from azure_link import get_json
+from server_config import base_url,https_verify
 
 LABELS={'resign':'RENDIRSE','abort':'ABORTAR','cancel':'CANCELAR COLA','offer_draw':'OFRECER TABLAS',
         'accept_draw':'ACEPTAR TABLAS','decline_draw':'RECHAZAR TABLAS','cancel_draw':'RETIRAR TABLAS','agree_draw':'ACORDAR TABLAS'}
@@ -13,10 +14,10 @@ session_lock=threading.Lock()
 def azure_post(path,payload):
     with session_lock: token=session_token
     headers={'Authorization':'Bearer '+token} if token else {}
-    try:r=requests.post(HTTPS+path,json=payload,headers=headers,timeout=(4,10))
+    try:r=requests.post(base_url()+path,json=payload,headers=headers,timeout=(4,10),verify=https_verify(),allow_redirects=False)
     except requests.RequestException as e:raise HTTPException(503,'Azure inaccesible; comprueba el estado antes de repetir') from e
     if r.status_code in (401,403):raise HTTPException(403,'Inicia sesion con la cuenta propietaria del tablero en Ajustes de Azure')
-    if not r.ok:
+    if not 200<=r.status_code<300:
         try:detail=r.json().get('detail','Solicitud rechazada')
         except ValueError:detail='Solicitud rechazada'
         raise HTTPException(409,f'Azure: {detail}')
@@ -114,9 +115,9 @@ def register(core):
     def azure_login(req:AzureLogin):
         # Password used only in this request, not stored; session token stays server-side in RAM.
         global session_token,session_user
-        try:r=requests.post(HTTPS+'/api/auth/login',json={'username':req.username,'password':req.password},timeout=(4,10))
+        try:r=requests.post(base_url()+'/api/auth/login',json={'username':req.username,'password':req.password},timeout=(4,10),verify=https_verify(),allow_redirects=False)
         except requests.RequestException:raise HTTPException(503,'Azure inaccesible')
-        if not r.ok:raise HTTPException(401 if r.status_code==401 else 409,'Azure rechazo el inicio de sesion')
+        if not 200<=r.status_code<300:raise HTTPException(401 if r.status_code==401 else 409,'Azure rechazo el inicio de sesion')
         data=r.json();user=data.get('user') or {};token=data.get('token')
         if not token:raise HTTPException(502,'Azure no devolvio sesion')
         with session_lock:session_token=token;session_user={'username':user.get('username') or req.username,'linked_boards':user.get('linked_boards') or []}

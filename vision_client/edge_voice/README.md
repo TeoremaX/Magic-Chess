@@ -4,7 +4,7 @@ Práctica II (Edge Computing). Se puede entregar el dataset etiquetado aunque a�
 ## 1. Comprobar hardware
 La Seeed Studio XIAO nRF52840 **Sense** incluye micrófono digital PDM. La versión normal no. Selecciona la placa Sense en el core Seeed nRF52 mbed-enabled Boards compatible con PDM; comprueba el empaquetado y el ejemplo PDM de la práctica de clase si hay diferencias de core. Si tienes solo una placa y la usas en la pantalla, no puedes darle al mismo tiempo dos firmwares separados. Para la recogida de voz, detén puente pantalla, desmonta si es necesario con alimentación apagada, sube el firmware de grabación y restaura el de display al acabar. Si tienes segunda Sense, úsala en USB para voz y mantén la pantalla BLE. El micro integrado no requiere conexiones.
 
-Abre `../firmware/voice_pdm_test/voice_pdm_test.ino` en Arduino IDE, selecciona XIAO nRF52840 Sense, puerto real y carga. Monitor en 115200: al arrancar debe decir PDM OK (si no lo viste, reinicia). No envíes r manualmente si quieres usar el grabador: la respuesta incluye 48000 bytes binarios. Cierra el monitor. Si aparece PDM ERROR, comprueba Sense y el core; no sigas hasta resolverlo.
+Abre `../firmware/voice_pdm_test/voice_pdm_test.ino` en Arduino IDE, selecciona XIAO nRF52840 Sense, puerto real y carga. Monitor en 115200: debe repetir PDM OK con muestras acumuladas y pico cada 1,5 s. Envía s para solicitar estado en cualquier momento. Comprueba que las muestras aumentan aproximadamente 16000/s y que el pico cambia al hablar. Si no aparece nada, comprueba que has cargado (no solo compilado) y que el monitor usa el puerto nuevo tras reiniciar. No envíes r manualmente si quieres usar el grabador: la respuesta incluye 48000 bytes binarios. Cierra el monitor. Si aparece PDM ERROR, comprueba Sense y el core; no sigas hasta resolverlo.
 
 ## 2. Grabador
 Desde esta carpeta (`Magic-Chess/vision_client/edge_voice`) con entorno virtual de setup ya preparado:
@@ -59,7 +59,21 @@ Reporta la matriz de confusión, precisión, balanced accuracy, cobertura de com
 En results/ aparecen model_report.json, confusion_train.csv, confusion_validation.csv, confusion_test.csv y voice_model.npz. El entrenamiento genera ../firmware/voice_tinyml/voice_model.h; no existe hasta entrenar.
 
 ## 5. Inferencia en la placa
-Cierra el grabador o desconecta su puerto. Sube ../firmware/voice_tinyml/voice_tinyml.ino (con voice_model.h, voice_features.h y voice_inference.h), cierra Arduino Serial Monitor.
+Cierra el grabador o desconecta su puerto. Instala ArduinoBLE desde el gestor de bibliotecas de Arduino IDE y utiliza Seeed nRF52 mbed-enabled Boards. Sube ../firmware/voice_tinyml/voice_tinyml.ino y cierra Arduino Serial Monitor. Si aún no tienes voice_model.h, el sketch permite comprobar PDM y BLE sin clasificar. No exige una conexión USB serie para arrancar.
+
+### Prueba inalámbrica antes de entrenar
+Desconecta el Sense del PC y aliméntalo desde el USB-C de una batería portátil estándar de 5 V (modo de bajo consumo, si se apaga). Activa Bluetooth en Windows. Desde edge_voice:
+
+```powershell
+..\server\.venv\Scripts\python.exe voice_ble_console.py --no-server
+```
+
+Aparecerá MCVoice, estado PDM y modelo sin entrenar si aún no has generado el modelo. Pulsa Enter y di una palabra cuando indique Habla AHORA; devuelve 24000 muestras, RMS y pico. Compara silencio y voz. Escribe q para salir. No usa WiFi, MQTT ni el servidor Azure. Si hay varios MCVoice, puedes fijar la dirección en Ajustes o usar --address. Cierra otros clientes que estuvieran conectados al Sense.
+
+### Después de entrenar
+Vuelve a cargar voice_tinyml.ino con el encabezado generado. El mismo comando BLE devuelve la clase, confianza y tiempo de inferencia; el procesamiento de audio ocurre en el Sense, solo se envía el resultado. Todavía se activa desde la consola, no automáticamente desde el encoder. Omite --no-server para verificar una propuesta contra la posición local.
+
+Alternativa USB para depuración del modelo entrenado:
 ```powershell
 ..\server\.venv\Scripts\python.exe voice_console.py --port COM6 --no-server
 ```

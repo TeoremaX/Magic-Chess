@@ -22,6 +22,8 @@ VISION_MQTT_PORT=1883
 VISION_MQTT_ENABLED=1
 VISION_REMOTE_HOST=158.158.16.159
 VISION_REMOTE_PORT=8883
+VISION_REMOTE_HTTPS_URL=https://magicchess-joel.duckdns.org
+VISION_REMOTE_HTTPS_CA=
 VISION_REMOTE_TLS=1
 VISION_REMOTE_USER=board_01
 VISION_REMOTE_PASSWORD=CONTRASENA_PRIVADA
@@ -39,7 +41,7 @@ Test-NetConnection 158.158.16.159 -Port 8883
 .\.venv\Scripts\python.exe check_online.py lichess
 .\.venv\Scripts\python.exe check_stockfish.py
 ```
-HTTPS y MQTT usan direcciones distintas: TLS MQTT verifica CA e IP; HTTPS usa certificado público para magicchess-joel.duckdns.org. La prueba MQTT es de lectura (CONNACK/SUBACK), no publica jugadas.
+HTTPS y MQTT usan direcciones configurables distintas: TLS MQTT verifica CA y nombre/IP; HTTPS usa el certificado público del servidor elegido (o VISION_REMOTE_HTTPS_CA si es privado). La prueba MQTT es de lectura (CONNACK/SUBACK), no publica jugadas.
 
 ## Cinco terminales PowerShell
 Cada comando desde la carpeta indicada. Si ya hay otro broker local escuchando en 1883, no lances dos. Tampoco abras dos servidores, ni dos puentes del mismo BLE.
@@ -50,6 +52,13 @@ Cada comando desde la carpeta indicada. Si ya hay otro broker local escuchando e
 5. web: `npm.cmd run dev`
 
 Abre http://localhost:5173, introduce VISION_TOKEN, pulsa Conectar. Ajustes permite configurar Azure, Lichess, nombre y direcciones BLE opcionales. Los secretos son de escritura únicamente; reinicia Uvicorn y puentes después de guardar. WiFi: Windows, no desde BLE. Deja en detección automática si funciona.
+
+## Cambiar de servidor sin recompilar
+1. Finaliza la partida online y cambia el modo a Dos jugadores antes de cambiar el servidor.
+2. En Ajustes establece la URL HTTPS (solo origen, sin /api), host MQTT, puerto, ruta CA del broker, usuario del tablero y contraseña de ese servidor. Por defecto: servidor de Joel, HTTPS https://magicchess-joel.duckdns.org, MQTT 158.158.16.159:8883. Si HTTPS usa una CA pública, deja su campo CA vacío. Si usa privada, proporciona el certificado correspondiente. Mantén el mismo ID de tablero; otro servidor debe registrar dicho ID y ser compatible con Magic Chess v2.
+3. Pulsa Probar servidor configurado: comprueba /api/health y TLS con el nuevo broker sin enviar credenciales ni publicar jugadas. No equivale a autenticación MQTT.
+4. Guarda, reinicia Uvicorn y los puentes; comprueba el perfil activo y ejecuta desde server `./.venv/Scripts/python.exe check_online.py azure` para comprobar credenciales y suscripciones.
+5. Para trasladar el cliente a otro PC, clona este repositorio, ejecuta setup, configura sus credenciales locales y arranca los mismos procesos. Apaga los puentes del PC anterior. Los dispositivos BLE pueden detectarse automáticamente; puedes fijar sus direcciones desde Ajustes. La WiFi del PC se gestiona en Windows. No es necesario volver a flashear los periféricos por cambiar de servidor o PC.
 
 ## Azure
 Selecciona Magic Chess · Azure, elige bot de Azure (prueba inicial recomendada) o humano, elige nivel/color si bot, nueva partida con posición física inicial. La cola asigna ID, color y rival automáticamente. En humano, ambos tableros entran en cola con IDs/credenciales diferentes y el servidor asigna colores; no es una invitación privada. Espera asignación; abre cámara e inicia/resincroniza. El tiempo es informativo, no un reloj competitivo fiable. Cuando toca tu color, mueve y confirma. El cliente publica UCI + atomic_actions + game_context (ply global en topic); ignora propio eco MQTT y espera historial HTTPS oficial. Cuando llega rival, reproduce física y confirma, sin republicar. Si hay pendiente incierto, no reintentar a ciegas: revisa estado Azure. Cancelar cola, abortar (antes de dos medias jugadas), rendirse, ofrecer/aceptar/rechazar/retirar tablas están disponibles en web y menú físico según el estado. Si board_01 está vinculado a una cuenta Azure, inicia sesión en **Ajustes → Cuenta Azure** con la cuenta propietaria (no con la contraseña MQTT). La sesión queda en RAM y se pierde al reiniciar. El control usa HTTPS y consulta el resultado oficial; nunca considera un PUBACK la aceptación del servidor.
@@ -67,7 +76,7 @@ Sube `firmware/encoder_sound_ble/encoder_sound_ble.ino` (con su .h) al XIAO ESP3
 5. Sin coronación pendiente, desde la pantalla principal gira hacia atrás un clic (página 0→3) para entrar al menú. Gira a las acciones al final, pulsa para abrir confirmación, gira de CANCELAR a EJECUTAR y pulsa. El menú se invalida si cambia la partida. En local se rinde el lado al turno; contra Stockfish se rinden las blancas. Las partidas online se resuelven desde su servidor.
 
 ## Voz y TinyML
-Lee [la guía completa](edge_voice/README.md). El plan compacto recomendado son 384 audios reales (132 piloto); los originales de PC pueden importarse sin borrarlos ni duplicarlos. El modelo todavía no está entrenado con voces reales. No se han inventado resultados. Dataset y modelo entrenado permanecen locales, no se suben al repo público.
+Lee [la guía completa](edge_voice/README.md). El plan compacto recomendado son 384 audios reales (132 piloto); los originales de PC pueden importarse sin borrarlos ni duplicarlos. El Sense tiene diagnóstico PDM por USB y una prueba BLE MCVoice que funciona sin encabezado de modelo. Tras entrenar, realiza inferencia en la placa y envía solo etiqueta/confianza/métricas por BLE; el grabador WAV sigue utilizando USB. El modelo todavía no está entrenado con voces reales. No se han inventado resultados. Dataset y modelo entrenado permanecen locales, no se suben al repo público.
 ## Pruebas
 ```powershell
 cd server
