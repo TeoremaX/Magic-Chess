@@ -58,7 +58,7 @@ class LichessLink:
                             self.full=True; state=e.get('state',{})
                         elif typ=='gameState' and self.full: state=e
                         else: continue
-                        self.online=True; self.receive(state.get('moves','').split(),state.get('status','started'),state.get('winner'))
+                        self.online=True; self.receive(state.get('moves','').split(),state.get('status','started'),state.get('winner'),'white' if state.get('wdraw') else 'black' if state.get('bdraw') else None)
             except Exception as e:
                 LOG.warning('Lichess stream: %s',type(e).__name__); self.changed(str(e) if isinstance(e,ValueError) else 'Stream Lichess desconectado')
             finally: self.online=False
@@ -67,4 +67,13 @@ class LichessLink:
         r=self.requests.post(f'https://lichess.org/api/board/game/{self.game}/move/{uci}',headers={'Authorization':'Bearer '+self.token},timeout=12)
         r.raise_for_status()
         if not r.json().get('ok'): raise ValueError('Lichess no confirmo envio')
+    def control(self,action):
+        path={'abort':'abort','resign':'resign','offer_draw':'draw/yes','accept_draw':'draw/yes','decline_draw':'draw/no'}[action]
+        r=self.requests.post(f'https://lichess.org/api/board/game/{self.game}/{path}',headers={'Authorization':'Bearer '+self.token},timeout=12)
+        if not r.ok:
+            from fastapi import HTTPException
+            raise HTTPException(409,f'Lichess rechazo la accion (HTTP {r.status_code})')
+        if not r.json().get('ok'):
+            from fastapi import HTTPException
+            raise HTTPException(409,'Lichess no confirmo la accion')
     def stop(self): self.stop_event.set()

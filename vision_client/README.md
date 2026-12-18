@@ -1,8 +1,8 @@
 # Magic Chess — cliente de visión, BLE y juego online
-Integración del cliente de Teo con Magic-Chess Cloud v2.4.0, verificado contra el contrato de `feat/nrf52840-serial-hmi` en d8fe0c8. El resto del repositorio (servidor central, CAD, sensores, actuadores y HMI de Joel) no se modifica. Los dos clientes son alternativas: no arrancar `api_tablero.py` para el mismo `board_01` mientras este cliente está en una partida.
+Integración del cliente de Teo con Magic-Chess Cloud v2.4.0, basado en el merge de Joel en `feat/nrf52840-serial-hmi` (7356ee3). El resto del repositorio (servidor central, CAD, sensores, actuadores y HMI de Joel) no se modifica. Los dos clientes son alternativas: no arrancar `api_tablero.py` para el mismo `board_01` mientras este cliente está en una partida.
 
 ## Requisitos
-Windows, Python 3.11/3.12, Node.js, Mosquitto local, Stockfish externo opcional, cámara, ESP32-C6 con firmware encoder_sound_ble y nRF52840 con display_menu_ble (firmwares incluidos como referencia; si ya funcionan, no volver a flashear). Los sensores Hall y motores no se accionan desde este cliente. Voz/TinyML se mantiene fuera de esta integración.
+Windows, Python 3.11/3.12, Node.js, Mosquitto local, Stockfish 17.1 instalado automáticamente por setup (opcional), cámara, ESP32-C6 con firmware encoder_sound_ble y nRF52840 con display_menu_ble (firmwares incluidos como referencia; si ya funcionan, no volver a flashear). Los sensores Hall y motores no se accionan desde este cliente. Voz/TinyML está integrada en `edge_voice/` y tiene un servidor local separado. No comparte los pinouts ni los puertos de la pantalla.
 
 ## Instalación segura
 Desde esta carpeta (`vision_client`):
@@ -10,7 +10,7 @@ Desde esta carpeta (`vision_client`):
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 notepad .\server\.env
 ```
-El script conserva el proyecto anterior, copia su .env local solamente si no existe uno nuevo, recupera el modelo local y prepara LiteRT con la versión instalada de npm, no con descargas CDN. No copia estado de partidas ni otros prototipos. Si la ruta anterior es distinta, añade `-OldProject "C:\ruta"`. Comprueba que `web/public/models/chesscam.tflite` existe (~22 MB) y que la ruta de Stockfish apunta al ejecutable real. El certificado CA público se incluye. Confirma su huella SHA256 con el administrador de Azure:
+El script es autónomo: crea el entorno virtual y el .env (solo si falta), descarga el modelo ChessCam fijado con SHA256, instala LiteRT desde npm y Stockfish 17.1 desde su release oficial dentro de este checkout. No consulta ninguna carpeta antigua. Si ya tienes el modelo correcto descargado, puedes usar `-ModelFile "C:\Users\User\Downloads\chesscam-mobilenetv4-320-v5-cal-fp16.tflite"`. `-Voice` instala las dependencias de entrenamiento. `-SkipStockfish` conserva la configuración existente sin instalar el motor. Comprueba que `web/public/models/chesscam.tflite` existe (~22 MB) y que Stockfish está en `tools/stockfish/stockfish.exe` (ruta relativa a server en .env). El certificado CA público se incluye. Confirma su huella SHA256 con el administrador de Azure:
 ```powershell
 Get-FileHash .\server\certs\ca.crt -Algorithm SHA256
 ```
@@ -52,12 +52,22 @@ Cada comando desde la carpeta indicada. Si ya hay otro broker local escuchando e
 Abre http://localhost:5173, introduce VISION_TOKEN, pulsa Conectar. Ajustes permite configurar Azure, Lichess, nombre y direcciones BLE opcionales. Los secretos son de escritura únicamente; reinicia Uvicorn y puentes después de guardar. WiFi: Windows, no desde BLE. Deja en detección automática si funciona.
 
 ## Azure
-Selecciona Magic Chess · Azure, elige bot de Azure (prueba inicial recomendada) o humano, elige nivel/color si bot, nueva partida con posición física inicial. La cola asigna ID, color y rival automáticamente. En humano, ambos tableros entran en cola con IDs/credenciales diferentes y el servidor asigna colores; no es una invitación privada. Espera asignación; abre cámara e inicia/resincroniza. El tiempo es informativo, no un reloj competitivo fiable. Cuando toca tu color, mueve y confirma. El cliente publica UCI + atomic_actions + game_context (ply global en topic); ignora propio eco MQTT y espera historial HTTPS oficial. Cuando llega rival, reproduce física y confirma, sin republicar. Si hay pendiente incierto, no reintentar a ciegas: revisa estado Azure. Cancelar cola, rendirse y solicitar/responder tablas están disponibles desde la web. No se puede abandonar un juego en curso por el menú físico.
+Selecciona Magic Chess · Azure, elige bot de Azure (prueba inicial recomendada) o humano, elige nivel/color si bot, nueva partida con posición física inicial. La cola asigna ID, color y rival automáticamente. En humano, ambos tableros entran en cola con IDs/credenciales diferentes y el servidor asigna colores; no es una invitación privada. Espera asignación; abre cámara e inicia/resincroniza. El tiempo es informativo, no un reloj competitivo fiable. Cuando toca tu color, mueve y confirma. El cliente publica UCI + atomic_actions + game_context (ply global en topic); ignora propio eco MQTT y espera historial HTTPS oficial. Cuando llega rival, reproduce física y confirma, sin republicar. Si hay pendiente incierto, no reintentar a ciegas: revisa estado Azure. Cancelar cola, abortar (antes de dos medias jugadas), rendirse, ofrecer/aceptar/rechazar/retirar tablas están disponibles en web y menú físico según el estado. Si board_01 está vinculado a una cuenta Azure, inicia sesión en **Ajustes → Cuenta Azure** con la cuenta propietaria (no con la contraseña MQTT). La sesión queda en RAM y se pierde al reiniciar. El control usa HTTPS y consulta el resultado oficial; nunca considera un PUBACK la aceptación del servidor.
 Si hay una partida activa de board_01 creada desde otro cliente, no la adoptes si hay historial incompatible; finalízala desde el cliente original. No usar simultáneamente dos clientes del mismo tablero. En fallo de recuperación, compara historial Azure y posición física antes de volver a inicializar.
 ## Lichess
-Token personal con permiso board:play, no bot:play. Crea/acepta partida estándar amistosa desde posición inicial (recomendado 30+0, empieza sin jugar todavía). Modo Lichess > Buscar mis partidas > elegir ID/color > Nueva partida. Si no aparece, ID público de 8 caracteres y color manual. Espera stream conectado. Mueve/confirmar y reproduce rival. No crea desafíos ni controla reloj/abandono/tablas de Lichess; esos controles siguen en Lichess. No usar análisis Stockfish durante partida online; el backend lo bloquea. Revisión disponible tras terminar. Consulta https://lichess.org/page/eboards.
+Token personal con permiso board:play, no bot:play. Crea/acepta partida estándar amistosa desde posición inicial (recomendado 30+0, empieza sin jugar todavía). Modo Lichess > Buscar mis partidas > elegir ID/color > Nueva partida. Si no aparece, ID público de 8 caracteres y color manual. Espera stream conectado. Mueve/confirmar y reproduce rival. No crea desafíos ni controla el reloj. Abortar/rendirse y ofrecer/aceptar/rechazar tablas usan la Board API. Si el servidor rechaza la acción, se informa en pantalla/web sin falsificar el resultado. No usar análisis Stockfish durante partida online; el backend lo bloquea. Revisión disponible tras terminar. Consulta https://lichess.org/page/eboards.
 ## Coronación
 Cuando peón llega a última fila (o captura en ella), la lectura completa activa el selector. Elige dama, torre, alfil o caballo, por web o girando encoder; si pulsas sin haber elegido, selecciona dama. Coloca físicamente exactamente la pieza seleccionada. No se confirma mientras la lectura sea incierta o el modelo detecte otra pieza. Tras estabilidad pulsa encoder. Para una coronación rival, el tipo viene fijado por UCI. La detección real en cámara debe validarse con las piezas del usuario.
+## Encoder y LED
+Sube `firmware/encoder_sound_ble/encoder_sound_ble.ino` (con su .h) al XIAO ESP32-C6 con USB CDC On Boot activado, core ESP32 3.x y NimBLE-Arduino 2.x. El resto de conexiones BLE y el buzzer 3000 Hz no cambian: A→D8, B→D9, común→GND, pulsador D10/GND, buzzer protegido D3. No conectes el encoder a 5 V.
+1. Cierra el puente encoder. En monitor serie 115200, nueva línea, escribe `ENC|stats`, gira diez clics despacio, escribe `ENC|stats` otra vez. Mira las diferencias en edges, clicks, invalid, lost. Deben recibirse 10 eventos rotate con delta del mismo signo.
+2. Si salen cinco eventos con 20 flancos, prueba `ENC|2` (dos flancos por clic). Si salen veinte eventos con 40 flancos, usa `ENC|4`. Si el sentido está invertido, prueba `ENC|reverse`. Ajustes temporales: para fijarlos, cambia edgesPerClick y direction en encoder_decoder.h y sube. Si no cambia A/B hay un problema de contactos, conexión o soldadura, no de BLE.
+3. Cierra monitor serie y ejecuta desde server `./.venv/Scripts/python.exe ble_probe.py encoder`. Debe mostrar un evento por clic y por pulsación. Cierra la prueba antes de arrancar puente habitual. 
+4. El LED de usuario integrado parpadea brevemente sin comunicación, se queda encendido con jugada lista, parpadea lento en espera y rápido si hay error. Se apaga con partida terminada o sin acción pendiente. Si esta revisión de placa tiene polaridad distinta, cambia LED_ACTIVE_LOW. No necesita cable extra.
+5. Sin coronación pendiente, desde la pantalla principal gira hacia atrás un clic (página 0→3) para entrar al menú. Gira a las acciones al final, pulsa para abrir confirmación, gira de CANCELAR a EJECUTAR y pulsa. El menú se invalida si cambia la partida. En local se rinde el lado al turno; contra Stockfish se rinden las blancas. Las partidas online se resuelven desde su servidor.
+
+## Voz y TinyML
+Lee [la guía completa](edge_voice/README.md). El modelo todavía no está entrenado con voces reales. No se han inventado resultados. Dataset y modelo entrenado permanecen locales, no se suben al repo público.
 ## Pruebas
 ```powershell
 cd server
@@ -65,5 +75,8 @@ cd server
 cd ..\web
 npm.cmd run build
 node ..\tests\test_analysis_math.mjs
+# Con las dependencias de voz instaladas:
+cd ..\server
+.\.venv\Scripts\python.exe -m unittest discover -s ..\tests_edge
 ```
 Pruebas simuladas de partida Azure completa y promociones incluidas. Verificación física y autenticación real desde el PC todavía necesarias. No se ha modificado la infraestructura Azure. Análisis en línea desactivado durante partidas remotas.

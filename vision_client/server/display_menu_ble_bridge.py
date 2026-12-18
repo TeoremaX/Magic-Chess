@@ -20,7 +20,7 @@ async def run(a):
             dev=await find(DISPLAY_NAME,DISPLAY_SVC,a.address)
             async with BleakClient(dev,timeout=15) as client:
                 print('Pantalla BLE conectada:',dev.address,flush=True)
-                feedback=Feedback();last=None
+                feedback=Feedback();last=None;last_sent=0
                 while client.is_connected:
                     try:
                         s=await asyncio.to_thread(read_state,a.url,token)
@@ -29,9 +29,11 @@ async def run(a):
                         feedback.clear();await asyncio.sleep(1);continue
                     feedback.update(s)
                     msg=menu_frame(s.get("hardware_menu")) or frame(s,time.monotonic()<feedback.rejected_until)
-                    await send_display(client,DISPLAY_RX,msg)
-                    if msg!=last:print(msg.strip(),flush=True);last=msg
-                    await asyncio.sleep(.4)
+                    if msg!=last or time.monotonic()-last_sent>=.9:
+                        await send_display(client,DISPLAY_RX,msg)
+                        last_sent=time.monotonic()
+                        if msg!=last:print(msg.strip(),flush=True);last=msg
+                    await asyncio.sleep(.12)
         except Exception as exc:print('Pantalla BLE: reconectando:',exc,flush=True)
         await asyncio.sleep(2)
 

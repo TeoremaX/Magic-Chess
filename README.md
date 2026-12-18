@@ -2,6 +2,13 @@
 
 A modular chess-board prototype: **ESP32 controls real-time hardware; Raspberry Pi owns chess rules, MQTT and games; a PC can optionally run heavy AI/metaheuristics.** Interoperability uses the supplied MQTT JSON v2.0 movement format independently of hardware.
 
+## Choose your client
+
+- **Teo — PC vision + BLE:** [vision_client/README.md](vision_client/README.md) (camera, local Stockfish, Azure MQTT TLS, Lichess, promotion, circular display, encoder, buzzer, settings and analysis). Install entirely from this checkout; no dependency on the old local project. [TinyML voice dataset and firmware](vision_client/edge_voice/README.md).
+- **Joel — physical controller / HMI:** the existing firmware, Raspberry Pi/client and cloud server directories described below. Azure remains the shared game authority for both clients.
+
+The clients are alternatives for the same board ID. Do not run both game clients simultaneously with identical credentials; each teammate uses their own board ID. Motors and Hall sensors are not activated by the vision client. Voice data and private credentials must remain outside Git.
+
 ## Project structure
 
 ```text
