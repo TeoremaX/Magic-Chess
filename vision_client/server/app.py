@@ -19,6 +19,7 @@ PATH=Path(os.getenv('VISION_STATE','vision_state_v03.json')); TOPIC=f'magic/{BOA
 lock=threading.RLock(); gate=Gate(); board=chess.Board(); mode='local'; expected=None; page=0; revision=0
 match={}; outbox=None; fault=''; lichess_status=''; lichess_pending=None; used_games=set(); switching=False; reset_lock=threading.Lock()
 confirmation=None; confirmation_count=0; promotion=None; azure=None; azure_result=None; lichess_result=None
+local_result=None;action_busy=False;action_feedback=None
 seen_ids=deque(maxlen=256); mqtt_client=None; mqtt_online=False; remote=None; lichess=None; stop_event=threading.Event()
 
 def history(b): return [m.uci() for m in b.move_stack]
@@ -31,26 +32,27 @@ def san_history(b):
     return ' '.join(out)
 def save():
     PATH.parent.mkdir(parents=True,exist_ok=True); tmp=PATH.with_suffix(PATH.suffix+'.tmp')
-    tmp.write_text(json.dumps({'moves':history(board),'mode':mode,'match':match,'expected':expected,'outbox':outbox,'fault':fault,'lichess_pending':lichess_pending,'used_games':sorted(used_games),'azure_result':azure_result,'lichess_result':lichess_result},indent=2),encoding='utf-8'); os.replace(tmp,PATH)
+    tmp.write_text(json.dumps({'moves':history(board),'mode':mode,'match':match,'expected':expected,'outbox':outbox,'fault':fault,'lichess_pending':lichess_pending,'used_games':sorted(used_games),'azure_result':azure_result,'lichess_result':lichess_result,'local_result':local_result},indent=2),encoding='utf-8'); os.replace(tmp,PATH)
 def load():
-    global board,mode,match,expected,outbox,fault,lichess_pending,used_games,azure_result,lichess_result
+    global board,mode,match,expected,outbox,fault,lichess_pending,used_games,azure_result,lichess_result,local_result
     if PATH.exists():
         d=json.loads(PATH.read_text(encoding='utf-8')); b=chess.Board()
         for u in d['moves']: b.push_uci(u)
         if d['mode'] not in ('local','engine','remote','lichess','azure'): raise ValueError('Modo guardado no valido')
         board=b; mode=d['mode']; match=d.get('match',{}); expected=d.get('expected'); outbox=d.get('outbox'); fault=d.get('fault',''); lichess_pending=d.get('lichess_pending')
-        used_games=set(d.get('used_games',[])); azure_result=d.get('azure_result');lichess_result=d.get('lichess_result')
+        used_games=set(d.get('used_games',[])); azure_result=d.get('azure_result');lichess_result=d.get('lichess_result');local_result=d.get('local_result')
         if mode in ('remote','lichess'): used_games.add(mode+':'+match.get('game',''))
         if mode in ('remote','lichess','azure') and match.get('board')!=BOARD_ID: raise ValueError('Estado pertenece a otro tablero')
 def local_turn(): return board.turn==(match.get('color','white')=='white')
 def link_online(): return bool(remote and remote.subscribed) if mode=='remote' else bool(lichess and lichess.online) if mode=='lichess' else bool(azure and azure.online and match.get('game')) if mode=='azure' else True
 def can_confirm():
-    if switching or fault or outbox or lichess_pending or board.is_game_over() or (mode=='azure' and (not match.get('game') or (azure_result and not expected))) or (mode=='lichess' and lichess_status not in ('started','') and not expected): return False
+    if switching or action_busy or local_result or fault or outbox or lichess_pending or board.is_game_over() or (mode=='azure' and (not match.get('game') or (azure_result and not expected))) or (mode=='lichess' and (lichess_result or lichess_status not in ('started','created','')) and not expected): return False
     if mode in ('remote','lichess','azure') and local_turn(): return link_online()
     return True
 
 def ready_reason():
-    if switching: return 'Cambio de partida en curso'
+    if switching or action_busy: return 'Cambio de partida en curso'
+    if local_result:return 'Partida terminada'
     if fault: return fault
     if outbox or lichess_pending: return 'Esperando confirmacion externa'
     if mode=='lichess' and lichess_result and not expected:return 'Partida terminada'
@@ -64,11 +66,11 @@ def ready_reason():
 
 def status():
     with lock:
-        return {'fen':board.fen(),'moves':history(board),'san':san_history(board),'mode':mode,'match':match,'local_turn':local_turn(),'revision':revision,'turn':'white' if board.turn else 'black','last':board.peek().uci() if board.move_stack else None,'candidate':gate.candidate if gate.fresh() else None,'ready':gate.ready() and can_confirm(),'camera_connected':gate.fresh() and gate.active,'ready_reason':ready_reason(),'confirmation':confirmation,'message':gate.message if gate.fresh() else 'Sin observacion reciente','expected':expected,'page':page,'mqtt_connected':mqtt_online,'remote_connected':bool(remote and remote.subscribed),'azure_connected':bool(azure and azure.online),'promotion':promotion if gate.fresh() and gate.active else None,'lichess_connected':bool(lichess and lichess.online),'external_status':lichess_status,'fault':fault,'sending':bool(outbox or lichess_pending),'outcome':board.result() if board.is_game_over() else (azure_result if mode=='azure' and not expected else (lichess_result if mode=='lichess' and not expected and not lichess_pending else None))}
+        return {'fen':board.fen(),'moves':history(board),'san':san_history(board),'mode':mode,'match':match,'local_turn':local_turn(),'revision':revision,'turn':'white' if board.turn else 'black','last':board.peek().uci() if board.move_stack else None,'candidate':gate.candidate if gate.fresh() else None,'ready':gate.ready() and can_confirm(),'camera_connected':gate.fresh() and gate.active,'ready_reason':ready_reason(),'confirmation':confirmation,'message':gate.message if gate.fresh() else 'Sin observacion reciente','expected':expected,'page':page,'mqtt_connected':mqtt_online,'remote_connected':bool(remote and remote.subscribed),'azure_connected':bool(azure and azure.online),'promotion':promotion if gate.fresh() and gate.active else None,'lichess_connected':bool(lichess and lichess.online),'external_status':lichess_status,'fault':fault,'sending':bool(outbox or lichess_pending),'external_finished':bool((mode=='azure' and azure_result) or (mode=='lichess' and lichess_result)),'action_busy':action_busy,'action_feedback':action_feedback,'outcome':local_result or (board.result() if board.is_game_over() else (azure_result if mode=='azure' and not expected else (lichess_result if mode=='lichess' and not expected and not lichess_pending else None)))}
 def expected_required(): return mode=='engine' and not board.turn or mode in ('remote','lichess','azure') and not local_turn()
 def push(m):
-    global revision,expected,promotion
-    promotion=None; board.push(m); gate.candidate=None; gate.since=gate.clock(); gate.message='Jugada confirmada'; revision+=1; expected=None
+    global action_feedback,revision,expected,promotion
+    promotion=None; action_feedback=None; board.push(m); gate.candidate=None; gate.since=gate.clock(); gate.message='Jugada confirmada'; revision+=1; expected=None
 
 def confirm():
     global outbox,lichess_pending
@@ -128,11 +130,11 @@ def remote_receive(t,raw,retain):
         except Exception as e:
             fault='MQTT remoto: '+str(e); save()
 
-def lichess_receive(moves,external_status,winner=None):
+def lichess_receive(moves,external_status,winner=None,draw_offer=None):
     global expected,lichess_pending,fault,lichess_status,lichess_result
     with lock:
         if switching or mode!='lichess': return
-        lichess_status=external_status
+        lichess_status=external_status;match['draw_offer_by']=draw_offer
         lichess_result=None if external_status in ('started','created') else '1-0' if winner=='white' else '0-1' if winner=='black' else '1/2-1/2' if external_status in ('draw','stalemate') else '*'
         accepted=history(board)
         if moves[:len(accepted)]!=accepted: fault='Historial Lichess no coincide; revisar partida'; save(); return
@@ -149,6 +151,8 @@ def lichess_receive(moves,external_status,winner=None):
             m=chess.Move.from_uci(tail[0])
             if m not in board.legal_moves: fault='Jugada rival ilegal'; save(); return
             if expected!=m.uci(): expected=m.uci(); gate.candidate=None; gate.since=gate.clock()
+        if lichess_result and external_status not in ('mate','stalemate','draw'):
+            expected=None;gate.clear()
         save()
 
 def azure_receive(link,game):
@@ -156,6 +160,7 @@ def azure_receive(link,game):
     with lock:
         if mode!='azure' or switching or azure is not link:return
         try:
+            if azure_result and game.get('status')=='active':return
             assigned=assignment(game,BOARD_ID)
             if match.get('game') and match['game']!=assigned['game']:raise ValueError('ID de partida Azure distinto')
             if not match.get('peer'):
@@ -178,6 +183,8 @@ def azure_receive(link,game):
             match['draw_offer_by']=game.get('draw_offer_by')
             lichess_status=game['status'] if game['status']=='active' else str(game.get('result_reason') or 'Finalizada')
             azure_result=(game.get('result') or '*') if game['status']!='active' else None
+            if azure_result and not official.is_game_over():
+                expected=None;promotion=None;gate.clear()
             if azure_result and lichess_pending and not tail:
                 lichess_pending=None;fault='Partida Azure finalizada sin aceptar la jugada. Recoloca antes de iniciar otra.'
             save()
@@ -199,9 +206,9 @@ def open_link():
         azure=AzureLink(BOARD_ID,match,azure_receive);azure.start()
     elif mode=='lichess' and not lichess_result:
         game_id=match['game']
-        def receive(moves,state,winner=None):
+        def receive(moves,state,winner=None,draw_offer=None):
             with lock:
-                if match.get('game')==game_id: lichess_receive(moves,state,winner)
+                if match.get('game')==game_id: lichess_receive(moves,state,winner,draw_offer)
         lichess=LichessLink(game_id,os.environ['VISION_LICHESS_TOKEN'],os.environ['VISION_LICHESS_USER'],match['color'],receive,lambda err:LOG.warning('%s',err))
 
 def worker():
@@ -344,7 +351,7 @@ def confirm_api():
 def reset_api(req:Reset):
     with reset_lock: return do_reset(req)
 def do_reset(req:Reset):
-    global board,mode,expected,revision,match,outbox,fault,lichess_pending,lichess_status,switching,confirmation,promotion,azure_result,lichess_result
+    global board,mode,expected,revision,match,outbox,fault,lichess_pending,lichess_status,switching,confirmation,promotion,azure_result,lichess_result,local_result,action_feedback
     if not req.confirmed or req.mode not in ('local','engine','remote','lichess','azure'): raise HTTPException(400,'Confirma una partida nueva y selecciona modo')
     try:
         m={}
@@ -371,7 +378,7 @@ def do_reset(req:Reset):
         try:
             close_links()
             with lock:
-                board=chess.Board(); mode=req.mode; match=m; expected=None; outbox=None; fault=''; lichess_pending=None; lichess_status=''; azure_result=None;lichess_result=None;promotion=None; gate.clear(); confirmation=None; revision+=1
+                board=chess.Board(); mode=req.mode; match=m; expected=None; outbox=None; fault=''; lichess_pending=None; lichess_status=''; azure_result=None;lichess_result=None;local_result=None;action_feedback=None;promotion=None; gate.clear(); confirmation=None; revision+=1
                 if mode in ('remote','lichess'): used_games.add(mode+':'+m['game'])
                 save(); switching=False
             try: open_link()
@@ -384,7 +391,7 @@ def do_reset(req:Reset):
 def engine_api():
     global expected
     with lock:
-        if mode!='engine' or board.turn or board.is_game_over(): raise HTTPException(409,'Solo juega Stockfish con negras en modo motor')
+        if mode!='engine' or board.turn or board.is_game_over() or local_result or action_busy: raise HTTPException(409,'Solo juega Stockfish con negras en modo motor')
         if expected: return status()
         try:
             with chess.engine.SimpleEngine.popen_uci(os.getenv('VISION_STOCKFISH','stockfish'),timeout=5) as engine: result=engine.play(board,chess.engine.Limit(time=.3))
@@ -394,48 +401,17 @@ def engine_api():
         return status()
 @app.get('/api/pgn',dependencies=[Depends(auth)])
 def pgn_api():
-    with lock: return {'pgn':str(chess.pgn.Game.from_board(board))}
+    with lock:
+        game=chess.pgn.Game.from_board(board)
+        result=status().get('outcome')
+        if result:game.headers['Result']=result
+        return {'pgn':str(game)}
 
 class AzureAction(BaseModel):
     action:str
 @app.post('/api/azure/action',dependencies=[Depends(auth)])
 def azure_action(req:AzureAction):
-    global azure,azure_result,lichess_status,switching
-    if req.action not in ('resign','cancel','offer_draw','accept_draw','decline_draw'):raise HTTPException(400,'Accion desconocida')
-    with reset_lock:
-        with lock:
-            if mode!='azure' or azure_result or switching:raise HTTPException(409,'No hay partida Azure activa')
-            gid=match.get('game');link=azure
-            if gid:
-                if req.action=='cancel':raise HTTPException(409,'Ya hay partida asignada; usa rendirse/abortar')
-                if not link or not link.online:raise HTTPException(409,'Azure desconectado')
-                if lichess_pending:raise HTTPException(409,'Espera la confirmacion de tu jugada')
-            else:
-                if req.action!='cancel':raise HTTPException(409,'Aun no hay partida asignada')
-                switching=True
-        if gid:
-            root=f'magic/v2/games/{gid}/'
-            path={'resign':'resign','offer_draw':'draw/offer','accept_draw':'draw/respond','decline_draw':'draw/respond'}[req.action]
-            payload={'board_id':BOARD_ID}
-            if req.action in ('accept_draw','decline_draw'):payload['accept']=req.action=='accept_draw'
-            if not link.publish(root+path,payload):raise HTTPException(503,'Envio incierto; consulta estado antes de repetir')
-            return {'ok':True,'message':'Solicitud enviada; esperando servidor'}
-        # Stop any possible lobby publication before attempting to withdraw.
-        try:
-            close_links()
-            import requests
-            from azure_link import HTTPS,get_json
-            r=requests.post(HTTPS+'/api/lobby/leave',json={'board_id':BOARD_ID},timeout=10);r.raise_for_status()
-            lobby=get_json('/api/lobby')
-            own=next((x for x in lobby['boards'] if x.get('board_id')==BOARD_ID),{})
-            with lock:
-                if own.get('game_id') and own.get('status')=='in_game':
-                    match['game']=own['game_id'];switching=False;open_link()
-                    raise HTTPException(409,'Partida asignada durante la cancelacion; usa rendirse/abortar')
-                if BOARD_ID in lobby['queue']:raise HTTPException(409,'Sigues en la cola; vuelve a comprobar')
-                azure_result='*';lichess_status='Cola cancelada';save()
-            return {'ok':True}
-        except HTTPException:raise
-        except Exception:raise HTTPException(503,'Cancelacion incierta; vuelve a pulsar Cancelar cuando haya Internet')
-        finally:
-            with lock:switching=False
+    import sys
+    from game_controls import perform
+    if mode!='azure':raise HTTPException(409,'No hay partida Azure activa')
+    return perform(sys.modules[__name__],req.action)

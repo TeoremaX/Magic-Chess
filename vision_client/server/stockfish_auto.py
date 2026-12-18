@@ -12,7 +12,7 @@ def request_if_due(core):
     with core.lock:
         s = core.status()
         if (core.switching or s.get("mode") != "engine" or s.get("turn") != "black"
-                or s.get("expected") or s.get("outcome") or s.get("fault") or s.get("sending")):
+                or s.get("expected") or s.get("outcome") or s.get("fault") or s.get("sending") or s.get("action_busy")):
             return False
         result = core.engine_api()
         LOG.info("Stockfish automatico: %s", result.get("expected"))
