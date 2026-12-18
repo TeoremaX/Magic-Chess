@@ -3,7 +3,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'edge_voice'),str(ROOT/'server')]
 import numpy as np
-from dataset_store import save,rows,wav_bytes,plan,SAMPLES,PILOT
+from dataset_store import save,rows,wav_bytes,plan,set_collection_plan,SAMPLES,PILOT
 from import_dataset import migrate
 from train_voice import load,training_features,plain_features,fit_candidates,threshold_sweep,infer_q
 from sklearn.preprocessing import StandardScaler
@@ -28,12 +28,30 @@ class CompactVoiceTests(unittest.TestCase):
             self.assertEqual(rows(dst)[0]['created_utc'],rec['created_utc'])
             self.assertEqual((dst/rows(dst)[0]['path']).read_bytes(),raw)
     def test_compact_plan(self):
-        cfg=plan()
-        self.assertEqual(sum(sum(cfg['targets'][p].values()) for p in cfg['core']),384)
-        self.assertEqual(sum(sum(cfg['nrf_targets'][p].values()) for p in cfg['core']),212)
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);save(self.audio(9),'P04','alfa','pc',root)
+            root=Path(d)
+            cfg=plan(root)
+            self.assertEqual(cfg['collection_plan'],'doble')
+            self.assertEqual(len(cfg['core']),4)
+            self.assertEqual(sum(sum(cfg['targets'][p].values()) for p in cfg['core']),548)
+            self.assertEqual(sum(sum(cfg['nrf_targets'][p].values()) for p in cfg['core']),340)
+            rec=save(self.audio(9),'P04','alfa','pc',root)
+            raw=(root/rec['path']).read_bytes()
             self.assertIn('P04',plan(root)['core'])
+            set_collection_plan('solo',root);cfg=plan(root)
+            self.assertEqual(cfg['collection_plan'],'solo')
+            self.assertEqual(cfg['core'],['P04','P05','P06'])
+            self.assertEqual(sum(sum(cfg['targets'][p].values()) for p in cfg['core']),384)
+            self.assertEqual(sum(sum(cfg['nrf_targets'][p].values()) for p in cfg['core']),256)
+            set_collection_plan('compacto',root);cfg=plan(root)
+            self.assertEqual(len(cfg['core']),4)
+            self.assertEqual(sum(sum(cfg['targets'][p].values()) for p in cfg['core']),384)
+            self.assertEqual(sum(sum(cfg['nrf_targets'][p].values()) for p in cfg['core']),212)
+            with self.assertRaises(ValueError):set_collection_plan('no-existe',root)
+            self.assertEqual(plan(root)['collection_plan'],'compacto')
+            self.assertEqual(len(rows(root)),1)
+            self.assertEqual((root/rec['path']).read_bytes(),raw)
+            self.assertEqual(rows(root)[0]['split'],'train')
     def test_pipeline_and_separation(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);n=0

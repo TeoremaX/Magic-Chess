@@ -1,5 +1,5 @@
 """Private, local dataset. No uploads to third-party services."""
-import csv, io, re, threading, uuid, wave
+import csv, io, json, re, threading, uuid, wave
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -15,24 +15,62 @@ SPEAKERS={f'P{i:02}': ('train' if i<=4 else 'validation' if i==5 else 'test') fo
 FIELDS=['path','label','speaker','split','source','sample_rate','samples','created_utc']
 LOCK=threading.RLock()
 
-# The original six speaker IDs/splits are retained. The target is a quota,
-# not a maximum; existing recordings and P03/P04 are never discarded.
+# Preserve all original identities and partitions. Collection quotas are not
+# maximums and do not filter out existing training audio.
 CORE_SPEAKERS=('P01','P02','P05','P06')
 NEGATIVES=('ruido','desconocido')
-def target(label,speaker='P01'):
-    return (10 if label in NEGATIVES else 6) if SPEAKERS[speaker]=='train' else (5 if label in NEGATIVES else 3)
-def nrf_target(label,speaker):
-    return min(target(label,speaker), 3 if label in NEGATIVES else 2) if SPEAKERS[speaker]=='train' else target(label,speaker)
+DEFAULT_PLAN='doble'
+PLANS={
+    'doble':dict(name='Dos voces, más audios',people=2,word=10,negative=15,nrf_word=5,nrf_negative=8),
+    'solo':dict(name='Una voz, concentrado',people=1,word=12,negative=20,nrf_word=6,nrf_negative=10),
+    'compacto':dict(name='Dos voces, compacto',people=2,word=6,negative=10,nrf_word=2,nrf_negative=3),
+}
+
+def plan_mode(root=DATA):
+    with LOCK:
+        try:
+            mode=json.loads((root/'collection_plan.json').read_text(encoding='utf-8')).get('mode')
+            return mode if mode in PLANS else DEFAULT_PLAN
+        except (OSError,ValueError,AttributeError,TypeError):
+            return DEFAULT_PLAN
+
+def set_collection_plan(mode,root=DATA):
+    if mode not in PLANS:raise ValueError('Plan de recogida no válido')
+    with LOCK:
+        root.mkdir(parents=True,exist_ok=True)
+        dst=root/'collection_plan.json'
+        tmp=root/('.collection_plan_'+uuid.uuid4().hex+'.tmp')
+        try:
+            tmp.write_text(json.dumps({'mode':mode}),encoding='utf-8')
+            tmp.replace(dst)
+        finally:tmp.unlink(missing_ok=True)
+
+def target(label,speaker='P01',mode=DEFAULT_PLAN):
+    if SPEAKERS[speaker]!='train':return 5 if label in NEGATIVES else 3
+    return PLANS[mode]['negative' if label in NEGATIVES else 'word']
+
+def nrf_target(label,speaker,mode=DEFAULT_PLAN):
+    if SPEAKERS[speaker]!='train':return target(label,speaker,mode)
+    return PLANS[mode]['nrf_negative' if label in NEGATIVES else 'nrf_word']
+
 def plan(root=DATA):
-    total=counts(root);nrf=counts_by_source('nrf52840',root)
+    mode=plan_mode(root);spec=PLANS[mode]
+    with LOCK:
+        total=counts(root);nrf=counts_by_source('nrf52840',root)
     def earned(p,l):
-        required=nrf_target(l,p);credit=min(required,nrf[p][l])
-        return credit+min(target(l,p)-required,total[p][l]-credit)
-    # Prefer the two existing train speakers closest to their recommended quota.
-    # Preserve IDs and include every other train speaker when fitting the model.
+        required=nrf_target(l,p,mode);credit=min(required,nrf[p][l])
+        return credit+min(target(l,p,mode)-required,total[p][l]-credit)
+    # Choose the existing training participants with the most completed quota.
+    # Preserve IDs and include all additional train speakers when training.
     ranked=sorted((p for p in SPEAKERS if SPEAKERS[p]=='train'),key=lambda p:(-sum(earned(p,l) for l in LABELS),p))
-    return dict(core=ranked[:2]+['P05','P06'],targets={p:{l:target(l,p) for l in LABELS} for p in SPEAKERS},
-                nrf_targets={p:{l:nrf_target(l,p) for l in LABELS} for p in SPEAKERS})
+    options=[]
+    for key,preset in PLANS.items():
+        train_per=sum(target(l,'P01',key) for l in LABELS)
+        evaluation=sum(target(l,'P05',key) for l in LABELS)
+        options.append(dict(id=key,**preset,train_per=train_per,total=preset['people']*train_per+2*evaluation))
+    return dict(collection_plan=mode,plan_options=options,core=ranked[:spec['people']]+['P05','P06'],
+                targets={p:{l:target(l,p,mode) for l in LABELS} for p in SPEAKERS},
+                nrf_targets={p:{l:nrf_target(l,p,mode) for l in LABELS} for p in SPEAKERS})
 
 
 def validate_wav(raw):

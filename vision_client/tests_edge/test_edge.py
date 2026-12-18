@@ -25,7 +25,7 @@ class EdgeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); raw=wav_bytes(b'\x00'*48000)
             self.assertEqual(len(validate_wav(raw)),48000)
-            self.assertEqual(sum(target(l,p) for p in CORE_SPEAKERS for l in LABELS),384)
+            self.assertEqual(sum(target(l,p) for p in CORE_SPEAKERS for l in LABELS),548)
             self.assertEqual(nrf_target("alfa","P05"),3)
             for p in ['P01','P05','P06']:save(raw,p,'alfa','pc',root)
             self.assertEqual([r['split'] for r in rows(root)],['train','validation','test'])

@@ -76,7 +76,7 @@ Sube `firmware/encoder_sound_ble/encoder_sound_ble.ino` (con su .h) al XIAO ESP3
 5. Sin coronación pendiente, desde la pantalla principal gira hacia atrás un clic (página 0→3) para entrar al menú. Gira a las acciones al final, pulsa para abrir confirmación, gira de CANCELAR a EJECUTAR y pulsa. El menú se invalida si cambia la partida. En local se rinde el lado al turno; contra Stockfish se rinden las blancas. Las partidas online se resuelven desde su servidor.
 
 ## Voz y TinyML
-Lee [la guía completa](edge_voice/README.md). El plan compacto recomendado son 384 audios reales (132 piloto); los originales de PC pueden importarse sin borrarlos ni duplicarlos. El Sense tiene diagnóstico PDM por USB y una prueba BLE MCVoice que funciona sin encabezado de modelo. Tras entrenar, realiza inferencia en la placa y envía solo etiqueta/confianza/métricas por BLE; el grabador WAV sigue utilizando USB. El modelo todavía no está entrenado con voces reales. No se han inventado resultados. Dataset y modelo entrenado permanecen locales, no se suben al repo público.
+Lee [la guía completa](edge_voice/README.md). El grabador permite elegir dos voces con más ejemplos (548 reales; 184 piloto), una sola voz o el plan compacto anterior (384 reales; 132 piloto); los originales de PC pueden importarse sin borrarlos ni duplicarlos. El Sense tiene diagnóstico PDM por USB y una prueba BLE MCVoice que funciona sin encabezado de modelo. Tras entrenar, realiza inferencia en la placa y envía solo etiqueta/confianza/métricas por BLE; el grabador WAV sigue utilizando USB. El modelo todavía no está entrenado con voces reales. No se han inventado resultados. Dataset y modelo entrenado permanecen locales, no se suben al repo público.
 ## Pruebas
 ```powershell
 cd server

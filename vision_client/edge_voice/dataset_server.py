@@ -2,7 +2,7 @@ from fastapi import FastAPI,Request,HTTPException
 from fastapi.responses import FileResponse,Response
 from pathlib import Path
 from pydantic import BaseModel
-from dataset_store import LABELS,SPEAKERS,counts,plan,save,counts_by_source
+from dataset_store import LABELS,SPEAKERS,counts,plan,save,counts_by_source,set_collection_plan
 from serial_mic import SerialMic
 
 app=FastAPI(title='Magic Chess · Dataset de voz')
@@ -15,6 +15,15 @@ def local(request):
 def home():return FileResponse(UI/'index.html')
 @app.get('/api/config')
 def config():return dict(labels=LABELS,speakers=SPEAKERS,**plan(),counts=counts(),nrf_counts=counts_by_source('nrf52840'),pc_counts=counts_by_source('pc'))
+class CollectionPlan(BaseModel):
+    mode:str
+@app.post('/api/plan')
+def choose_plan(req:CollectionPlan,request:Request):
+    local(request)
+    try:set_collection_plan(req.mode)
+    except ValueError as exc:raise HTTPException(400,str(exc))
+    return config()
+
 @app.post('/api/record')
 async def record(request:Request,speaker:str,label:str,source:str='pc'):
     local(request);data=bytearray()
