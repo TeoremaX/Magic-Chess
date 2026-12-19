@@ -361,27 +361,19 @@ module tanda_prueba_completa() {
 }
 
 
-// --- PLACA DE PRUEBA v6.3: FORMA EN L (14 mm entre centros, pared 4.5 mm, base 2.0 mm x 5.0 mm saliente) ---
+// --- PLACA DE PRUEBA: RECTANGULO (14 mm entre centros, pared 4.5 mm) ---
 module placa_tornillos_prueba() {
     ancho_placa          = 22.0;  // Igual que antes
     alto_placa           = 15.5;  // Igual que antes
-    grosor_pared         = 4.5;   // Antes 1.4 mm
-    labio_alto           = 2.0;   // Grosor de la base (antes 1.8 mm)
-    labio_saliente       = 5.0;   // Pestaña libre de 5.0 mm (medio centímetro)
-    labio_fondo          = grosor_pared + labio_saliente; // 9.5 mm totales
+    grosor_pared         = 4.5;
     altura_huecos        = 7.6;   // Misma altura desde la base (Y = 0)
-    diam_tornillo        = 2.5;   // Antes 3.5 mm (-1.0 mm de alto)
-    slot_medio_recorrido = 0.1;   // Antes 1.1 mm -> ancho total 2.7 mm (-3.0 mm)
+    diam_tornillo        = 3.5;   // 1 mm mas de diametro para dar holgura
+    slot_medio_recorrido = 0.1;
 
     difference() {
-        union() {
-            // Pared donde entran los tornillos (apoyada plana en Z = 0 para 0 soportes)
-            translate([-ancho_placa / 2, 0, 0])
-                cube([ancho_placa, alto_placa, grosor_pared]);
-            // Base inferior en L (grosor 2.0 mm, sobresale 5.0 mm desde la pared)
-            translate([-ancho_placa / 2, 0, 0])
-                cube([ancho_placa, labio_alto, labio_fondo]);
-        }
+        translate([-ancho_placa / 2, 0, 0])
+            cube([ancho_placa, alto_placa, grosor_pared]);
+
         // Huecos ajustados a 14.0 mm entre centros (X = -7.0 y +7.0)
         for (sx = [-7.0, 7.0]) {
             hull() {
