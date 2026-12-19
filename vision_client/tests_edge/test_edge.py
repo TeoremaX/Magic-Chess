@@ -70,7 +70,7 @@ class EdgeTests(unittest.TestCase):
             bs=[np.zeros(n,np.float32) for n in [64,32,6]]
             mean=np.zeros(INPUT,np.float32);inv=np.ones(INPUT,np.float32)
             export_header(d/'voice_model.h',list('abcdef'),mean,inv,q,bs)
-            (d/'check.cpp').write_text('#include "voice_inference.h"\n#include <cstdio>\nint main(){static int16_t pcm[24000];static float f[vc::INPUT];if(fread(pcm,2,24000,stdin)!=24000)return 2;vc::features(pcm,f);fwrite(f,4,vc::INPUT,stdout);float c;int i=predict_voice(pcm,c);fwrite(&i,4,1,stdout);fwrite(&c,4,1,stdout);}')
+            (d/'check.cpp').write_text('#define INPUT (0x0)\n#define PI 3.1415926535897932384626433832795\n#include "voice_inference.h"\n#include <cstdio>\nint main(){static int16_t pcm[24000];static float f[vc::FEATURE_COUNT];if(fread(pcm,2,24000,stdin)!=24000)return 2;vc::features(pcm,f);fwrite(f,4,vc::FEATURE_COUNT,stdout);float c;int i=predict_voice(pcm,c);fwrite(&i,4,1,stdout);fwrite(&c,4,1,stdout);}')
             exe=d/'check';subprocess.run(['g++','-O2','-std=c++17',str(d/'check.cpp'),'-o',str(exe)],check=True)
             out=subprocess.check_output([str(exe)],input=pcm.astype('<i2').tobytes())
             fc=np.frombuffer(out[:INPUT*4],dtype='<f4');idx,confidence=struct.unpack('<if',out[INPUT*4:])
