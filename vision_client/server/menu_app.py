@@ -1,6 +1,10 @@
 """Opt-in app factory, compatible with the original on-disk server.
 Start instead of stockfish_auto:create_app; does not modify app.py."""
-import json,logging,os,threading
+import asyncio,json,logging,os,threading
+from contextlib import asynccontextmanager
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel
+from hybrid_voice import HybridVoice
 from hardware_menu import Menu,signature,block_reason
 from promotion import NAMES
 from game_controls import perform,options
@@ -44,8 +48,14 @@ def handle(core,menu,d):
     with core.lock:
         if d['id'] in core.seen_ids:return
         core.seen_ids.append(d['id'])
+        voice=getattr(core,'voice_controller',None)
+        was_active=bool(voice and voice.active)
         s=core.status()
         if core.switching or getattr(core,"action_busy",False):return
+        if was_active:
+            if voice.active and voice.encoder(typ,delta):
+                core.confirm_with_feedback('encoder')
+            return
         promo=s.get('promotion')
         if promo:
             if menu.phase!='closed':menu.close()
@@ -61,6 +71,8 @@ def handle(core,menu,d):
             return
         action,data=menu.event(typ,delta,s)
         if action=='confirm':
+            if voice and voice.mode=='auto' and not s.get('ready') and not voice.start_reason():
+                voice.start();return
             if hasattr(core,'confirm_with_feedback'):core.confirm_with_feedback('encoder')
             else:core.confirm()
         elif action=='page':core.page=data
@@ -96,12 +108,21 @@ def create_app():
     from game_controls import register as register_controls
     register_controls(core)
     menu=Menu()
+    voice=HybridVoice(core);core.voice_controller=voice
     original_status=core.status
     def status():
         with core.lock:
             s=original_status()
+            voice.refresh()
+            s['voice']=voice.status()
+            s['voice']['can_start']=s['voice']['can_start'] and menu.phase=='closed'
+            if menu.phase!='closed':s['voice']['start_reason']='Cierra el menu fisico'
             p=s.get('promotion')
-            if p:
+            if voice.active:
+                s['ready']=s['ready'] and voice.physical_ready()
+                s['ready_reason']=s['voice']['message']
+                s['hardware_menu']=voice.view()
+            elif p:
                 opts=p['options'];i=opts.index(p['selected']) if p.get('selected') else 0
                 ready=s.get('ready')
                 s['hardware_menu']=dict(title='CORONACION',pos=p['base'],selected=NAMES[opts[i]].upper(),prev=NAMES[opts[(i-1)%4]],next=NAMES[opts[(i+1)%4]],detail='Coloca '+NAMES[opts[i]],hint='PULSA PARA CONFIRMAR' if ready else ('GIRA PARA ELEGIR' if not p['fixed'] and not p.get('selected') else 'ESPERA LECTURA'),accent='G' if ready else 'Y')
@@ -111,5 +132,43 @@ def create_app():
             return s
     core.status=status
     core.mqtt_start=lambda:start_mqtt(core,menu)
+    register_voice(core,menu,voice)
+    from voice_radio import run as radio_run
+    original_lifespan=app.router.lifespan_context
+    @asynccontextmanager
+    async def lifespan(app):
+        async with original_lifespan(app):
+            task=asyncio.create_task(radio_run(core,voice))
+            try:yield
+            finally:
+                task.cancel()
+                try:await task
+                except asyncio.CancelledError:pass
+    app.router.lifespan_context=lifespan
     LOG.info('Menu fisico opcional activo. Gira a la cuarta pagina para abrirlo.')
     return app
+
+class VoiceAction(BaseModel):
+    action:str
+    session:int
+    revision:int
+    value:str=''
+
+def register_voice(core,menu,voice):
+    @core.app.post('/api/voice/action',dependencies=[Depends(core.auth)])
+    def voice_action(req:VoiceAction):
+        with core.lock:
+            voice.refresh()
+            if req.session!=voice.session or req.revision!=core.revision:
+                raise HTTPException(409,'La sesion ha cambiado; revisa la pantalla')
+            try:
+                if req.action=='mode':voice.set_mode(req.value)
+                elif req.action=='start':
+                    if menu.phase!='closed':raise ValueError('Cierra el menu fisico')
+                    voice.start()
+                elif req.action=='cancel':voice.cancel()
+                elif req.action=='authorize':voice.authorize()
+                elif req.action=='promotion':voice.choose(req.value)
+                else:raise ValueError('Accion de voz no valida')
+            except ValueError as exc:raise HTTPException(409,str(exc))
+            return core.status()

@@ -42,7 +42,7 @@ const promoNames={q:'Dama',r:'Torre',b:'Alfil',n:'Caballo'};
 let promoKey='';
 function showPromotion(s){
  const p=s.promotion;$('promotion-panel').hidden=!p;if(!p){promoKey='';return}
- $('promotion-info').textContent=p.fixed?'Reproduce la coronación rival: '+promoNames[p.selected]:p.selected?'Has elegido '+promoNames[p.selected]+'. Colócala físicamente y confirma cuando esté lista.':'Elige qué pieza quieres colocar en '+p.base.slice(2)+'.';
+ $('promotion-info').textContent=p.fixed?(s.voice?.phase==='physical'?'Reproduce la coronación autorizada: ':'Reproduce la coronación rival: ')+promoNames[p.selected]:p.selected?'Has elegido '+promoNames[p.selected]+'. Colócala físicamente y confirma cuando esté lista.':'Elige qué pieza quieres colocar en '+p.base.slice(2)+'.';
  const key=JSON.stringify([p,s.turn]);if(key===promoKey)return;promoKey=key;
  $('promotion-options').replaceChildren(...p.options.map(piece=>{const b=document.createElement('button');b.type='button';b.disabled=p.fixed;b.classList.toggle('chosen',p.selected===piece);b.setAttribute('aria-pressed',String(p.selected===piece));const i=document.createElement('img');i.src='/pieces/'+(s.turn==='white'?'w':'b')+piece+'.svg';i.alt='';b.append(i,document.createTextNode(promoNames[piece]));b.onclick=()=>runAction(async()=>render(await api('promotion',{piece,revision:p.revision})));return b}));
 }
@@ -58,10 +58,31 @@ function onlineActions(s){
  runAction(async()=>{const result=await api('game/action',{action:cmd,...origin});render(await api('state'));$('action-feedback').textContent=result.message;});};return b;}));
 }
 function render(s){state=s;if(running&&recorder&&anchor!==historyAnchor(s)){startRecorder(s)}draw(s.fen,s.last);$('connection').textContent='Servidor conectado';$('connection').classList.add('online');$('turn').textContent=s.outcome?'Resultado: '+s.outcome:'Turno: '+(s.turn==='white'?'blancas':'negras');$('white-player').classList.toggle('active',s.turn==='white'&&!s.outcome);$('black-player').classList.toggle('active',s.turn==='black'&&!s.outcome);$('active-mode').textContent=modeNames[s.mode]||s.mode;
-const remoteMode=['remote','lichess','azure'].includes(s.mode), rival=s.mode==='azure'?(s.match?.opponent||'Buscando rival'):s.mode==='remote'?(s.match?.peer||'Rival'): 'Lichess';showPromotion(s);onlineActions(s);
+const remoteMode=['remote','lichess','azure'].includes(s.mode), rival=s.mode==='azure'?(s.match?.opponent||'Buscando rival'):s.mode==='remote'?(s.match?.peer||'Rival'): 'Lichess';showPromotion(s);onlineActions(s);renderVoice(s);
 $('black-name').textContent=s.mode==='engine'?'Stockfish · movimiento manual':remoteMode&&s.match?.color==='white'?rival:'Jugador local';$('white-name').textContent=remoteMode&&s.match?.color==='black'?rival:'Jugador local';$('move-count').textContent=s.moves.length+' medias jugadas';
 $('proposal').textContent=s.fault|| (s.outcome?'Partida finalizada · '+s.outcome:s.mode==='azure'&&!s.match?.game?'Buscando partida en Azure':s.sending?'Envío pendiente · espera confirmación':s.expected?`Reproduce ${s.expected}`+(s.ready?' · listo para confirmar':''):s.candidate?s.candidate+(s.ready?' · listo para confirmar':' · estabilizando'):remoteMode&&!s.local_turn?'Esperando jugada rival':s.message);$('proposal').classList.toggle('ready',s.ready);$('confirm').disabled=!s.ready;$('referee').textContent='Arbitro: '+(s.ready?'Jugada legal y estable. Pulsa el encoder.':s.ready_reason||s.message);const cf=s.confirmation;$('encoder-feedback').textContent=cf?`${cf.source==='encoder'?'Encoder':'Confirmacion web'}: ${cf.ok?'ACEPTADA':'RECHAZADA'} · ${cf.message} (#${cf.count})`:'Encoder: esperando primera pulsacion';$('engine').disabled=s.mode!=='engine'||s.turn!=='black'||!!s.expected||!!s.outcome;showHistory(s.san,s.moves);
 $('status').textContent=`Cámara: ${s.camera_connected?'activa':'sin lectura reciente'} · MQTT local: ${s.mqtt_connected?'conectado':'sin conexión'} · ${modeNames[s.mode]}${remoteMode?' · enlace: '+((s.mode==='azure'?s.azure_connected:s.mode==='remote'?s.remote_connected:s.lichess_connected)?'conectado':'desconectado')+' · partida: '+(s.match?.game||'')+(s.external_status?' · '+s.external_status:''):''}`}
+function renderVoice(s){
+ const v=s.voice;$('voice-panel').hidden=!v;if(!v)return;
+ const active=v.phase!=='idle';
+ $('voice-mode').value=v.mode;$('voice-mode').disabled=active;
+ $('voice-link').textContent=v.connected?'MCVoice · conectado':v.link;
+ $('voice-link').classList.toggle('voice-online',v.connected);
+ $('voice-session').hidden=!active;$('voice-start').hidden=active||v.mode==='vision';
+ $('voice-start').disabled=!v.can_start;$('voice-cancel').hidden=!active;
+ $('voice-authorize').hidden=v.phase!=='proposal';
+ $('voice-coords').textContent=(v.proposal||v.partial||'').padEnd(4,'–').toUpperCase().split('').join(' ');
+ $('voice-prompt').textContent=v.phase==='prepare'?'Prepárate · '+v.prompt:v.phase==='listening'?'HABLA AHORA · '+v.prompt:v.phase==='proposal'?'Comprueba la propuesta':v.ready?'Listo: pulsa Confirmar jugada':'Reproduce la jugada en el tablero';
+ $('voice-session').classList.toggle('listening',v.phase==='listening');
+ $('voice-message').textContent=active?v.message:(v.message?v.message+' · ':'')+(v.can_start?(v.mode==='auto'?'Pulsa el encoder sin mover piezas para dictar.':'Pulsa Dictar jugada.'):v.start_reason);
+ $('voice-last').textContent=v.last?'Última lectura: '+v.last.label+' · confianza '+Math.round(v.last.confidence*100)+' % · RMS '+(v.last.rms??'–'):'';
+ $('voice-promotion-label').hidden=v.phase!=='proposal'||!v.promotions.length;
+ if(v.promotions.length&&v.proposal)$('voice-promotion').value=v.proposal.slice(-1);
+}
+async function voiceAction(action,value=''){
+ if(!state?.voice)throw Error('Modo de voz no disponible');
+ render(await api('voice/action',{action,value,session:state.voice.session,revision:state.revision}));
+}
 function drawRoi(){const el=$('roi');if(!roi||!video.videoWidth){el.style.display='none';return}const scale=video.clientWidth/video.videoWidth;Object.assign(el.style,{display:'block',left:roi.x*scale+'px',top:roi.y*scale+'px',width:roi.width*scale+'px',height:roi.height*scale+'px'})}
 async function openCamera(){await stop();if(!navigator.mediaDevices)throw Error('La camara necesita localhost o HTTPS');if(stream)stream.getTracks().forEach(t=>t.stop());stream=await navigator.mediaDevices.getUserMedia({video:$('camera').value?{deviceId:{exact:$('camera').value}}:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();const current=stream.getVideoTracks()[0].getSettings().deviceId;const devices=await navigator.mediaDevices.enumerateDevices();$('camera').replaceChildren(...devices.filter(d=>d.kind==='videoinput').map(d=>new Option(d.label||'Camara',d.deviceId)));if(current)$('camera').value=current; $('model').textContent='Camara preparada'}
 function startRecorder(s){
@@ -123,3 +144,9 @@ action('save-settings',async()=>{const values=Object.fromEntries([...document.qu
 action('check-azure',async()=>{const values=Object.fromEntries([...document.querySelectorAll('[data-setting]:not([type=password])')].map(e=>[e.dataset.setting,e.value]));$('settings-result').textContent='Comprobando HTTPS y MQTT TLS...';const d=await api('settings/check',{values});$('settings-result').textContent='HTTPS '+(d.https_ok?'OK':d.https_error)+' · MQTT TLS '+(d.mqtt_tls_ok?'OK':d.mqtt_error)+' · No se enviaron credenciales ni jugadas.';});
 
 action('azure-login',async()=>{try{const d=await api('azure/login',{username:$('azure-login-user').value.trim(),password:$('azure-login-password').value});$('azure-session').textContent='Sesión: '+d.user.username+' · válida hasta reinicio o caducidad';}finally{$('azure-login-password').value='';}});
+
+action('voice-start',()=>voiceAction('start'));
+action('voice-authorize',()=>voiceAction('authorize'));
+action('voice-cancel',()=>voiceAction('cancel'));
+$('voice-mode').onchange=()=>{const value=$('voice-mode').value;runAction(()=>voiceAction('mode',value));};
+$('voice-promotion').onchange=()=>{const value=$('voice-promotion').value;runAction(()=>voiceAction('promotion',value));};

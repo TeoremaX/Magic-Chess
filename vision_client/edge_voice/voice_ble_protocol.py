@@ -1,6 +1,9 @@
 """One 19-byte reply, no raw audio over radio. Request IDs prevent stale responses."""
 import struct
-from dataset_store import LABELS
+try:
+    from .dataset_store import LABELS
+except ImportError:
+    from dataset_store import LABELS
 NAME='MCVoice'
 SERVICE='b8070200-9f4d-45cd-a24c-9a58b99b1100'
 COMMAND='b8070201-9f4d-45cd-a24c-9a58b99b1100'

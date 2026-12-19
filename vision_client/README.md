@@ -2,7 +2,7 @@
 Integración del cliente de Teo con Magic-Chess Cloud v2.4.0, basado en el merge de Joel en `feat/nrf52840-serial-hmi` (7356ee3). El resto del repositorio (servidor central, CAD, sensores, actuadores y HMI de Joel) no se modifica. Los dos clientes son alternativas: no arrancar `api_tablero.py` para el mismo `board_01` mientras este cliente está en una partida.
 
 ## Requisitos
-Windows, Python 3.11/3.12, Node.js, Mosquitto local, Stockfish 17.1 instalado automáticamente por setup (opcional), cámara, ESP32-C6 con firmware encoder_sound_ble y nRF52840 con display_menu_ble (firmwares incluidos como referencia; si ya funcionan, no volver a flashear). Los sensores Hall y motores no se accionan desde este cliente. Voz/TinyML está integrada en `edge_voice/` y tiene un servidor local separado. No comparte los pinouts ni los puertos de la pantalla.
+Windows, Python 3.11/3.12, Node.js, Mosquitto local, Stockfish 17.1 instalado automáticamente por setup (opcional), cámara, ESP32-C6 con firmware encoder_sound_ble y nRF52840 con display_menu_ble (firmwares incluidos como referencia; si ya funcionan, no volver a flashear). Los sensores Hall y motores no se accionan desde este cliente. Voz/TinyML está integrada en `edge_voice/`: el grabador tiene su servidor separado y el juego usa directamente MCVoice por BLE. No comparte los pinouts ni los puertos de la pantalla.
 
 ## Instalación segura
 Desde esta carpeta (`vision_client`):
@@ -89,3 +89,20 @@ cd ..\server
 .\.venv\Scripts\python.exe -m unittest discover -s ..\tests_edge
 ```
 Pruebas simuladas de partida Azure completa y promociones incluidas. Verificación física y autenticación real desde el PC todavía necesarias. No se ha modificado la infraestructura Azure. Análisis en línea desactivado durante partidas remotas.
+
+## Entrada híbrida: visión + voz TinyML (sin sexto terminal)
+
+Usa los mismos cinco procesos indicados arriba. Enciende el nRF52840 Sense ya entrenado con `voice_tinyml` (por USB de alimentación o powerbank); no reflashees ni sustituyas `voice_model.h`. Cierra **voice_ble_console.py**, el monitor serie y cualquier otro cliente conectado a MCVoice. El servidor `menu_app:create_app` busca MCVoice, comprueba PDM y modelo, y se reconecta si se pierde BLE. Si hay varios micrófonos, fija la dirección en Ajustes o `.env` (`VISION_VOICE_BLE_ADDRESS`); reinicia el servidor. No hay envío de audio: se transmiten únicamente etiqueta, confianza y diagnóstico.
+
+- **Automático** (predeterminado): el encoder confirma una jugada visual estable; si no existe candidata y la cámara acredita la posición oficial completa durante 2 s con imágenes distintas, inicia dictado. Si falta cámara, hay dudas, un turno rival o un envío pendiente, no inicia voz. Sin micrófono, la visión normal sigue funcionando.
+- **Solo visión**: se desactiva el dictado y se libera el enlace BLE del micrófono.
+- **Voz a petición**: inicia desde el botón web Dictar jugada; el encoder no inicia dictado accidentalmente. Los tres modos se cambian durante la ejecución desde Entrada de jugadas. La selección vuelve a `VISION_INPUT_MODE` (auto/vision/assisted) al reiniciar.
+- Con tablero sincronizado y turno propio, pulsa encoder (auto) o Dictar jugada. No muevas piezas. En cada solicitud espera HABLA AHORA y di una palabra: `alfa, bravo, charlie, delta, eco, foxtrot, golf, hotel` y `uno ... ocho`. Para e2e4: eco / dos / eco / cuatro. Se reconoce cada palabra por separado; clase desconocida o coordenada sin jugada legal se repite, no se inventa una jugada. El firmware conserva su umbral de entrenamiento; el servidor además exige confianza >= 0.8. Tras cuatro palabras aparece la propuesta.
+- Pulsa para **autorizar** (no registrar) o gira para cancelar. Si hay promoción, gira para elegir dama/torre/alfil/caballo; también se elige o cancela en web. Coloca físicamente las piezas (incluida captura, enroque, promoción, etc.). No hay motores integrados. Cuando la cámara demuestra exactamente esa posición y la propuesta legal durante 2 s, pulsa encoder otra vez, o Confirmar jugada en web. Solo entonces el árbitro original registra y publica la jugada.
+- La voz no interviene en las jugadas del rival o Stockfish: se reproducen físicamente y confirman como antes. Si mueves otra pieza después de autorizar, no se acepta; recoloca y repite. Si transcurren 120 s después de autorizar, cancela explícitamente y vuelve a sincronizar. El encoder gira para cancelar durante dictado/validación (en selección de promoción, girar elige; cancelar desde web). Durante escucha un nuevo giro cancela y los resultados BLE atrasados se descartan.
+- Prueba primero local. Comprueba en pantalla las fases VOZ / DICTADO, PROPUESTA DE VOZ, VALIDACION FISICA. Si la cámara tiene una casilla incierta (?), corrige luz, encuadre y manos; la voz exige todas las 64 lecturas completas para evitar confirmar dos estados distintos. La cámara no es infalible; verifica la propuesta y posición antes de confirmar.
+
+Pruebas de software (desde `vision_client`):
+```powershell
+.\server\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
