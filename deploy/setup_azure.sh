@@ -36,7 +36,6 @@ Environment=CLOUD_MQTT_TLS=1
 Environment=CLOUD_HTTP_HOST=127.0.0.1
 Environment=CLOUD_MQTT_USER=magicchess
 Environment=CLOUD_MQTT_PASS=magic2026
-Environment=CLOUD_HTTP_HOST=0.0.0.0
 Environment=CLOUD_HTTP_PORT=8000
 ExecStart=$REPO_DIR/.venv/bin/python -m cloud_server.main
 Restart=always
