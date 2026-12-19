@@ -43,7 +43,7 @@ void setup(){
   if(Serial)Serial.println("Iniciando PDM...");
   PDM.onReceive(onAudio);
   micOK=PDM.begin(1,16000);
-  if(micOK)PDM.setGain(13);
+  if(micOK)PDM.setGain(60);
   digitalWrite(LED_BUILTIN,micOK?HIGH:LOW);
   status();
 }
