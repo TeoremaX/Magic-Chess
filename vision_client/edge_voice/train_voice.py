@@ -1,7 +1,7 @@
 """Train real recorded data; export a compact mixed-precision MLP for nRF52840.
 No TensorFlow runtime required on the board. Weights int8, float biases/activations.
 """
-import argparse,csv,json,hashlib
+import argparse,csv,json,hashlib,re
 from collections import Counter,defaultdict
 from pathlib import Path
 import numpy as np
@@ -40,8 +40,9 @@ def emit_array(name,a,kind):
     lines=['  '+','.join(values[i:i+16]) for i in range(0,len(values),16)]
     return f'static const {kind} {name}[{len(values)}] = {{\n'+',\n'.join(lines)+'\n};\n'
 
-def export_header(path,labels,mean,inv,q,biases,threshold=.80):
+def export_header(path,labels,mean,inv,q,biases,threshold=.80,pdm_gain=13):
     s='#pragma once\n#include <stdint.h>\n// Generated from actual dataset. Do not edit.\n'
+    s+=f'#define VC_PDM_GAIN {pdm_gain}\n'
     s+=f'constexpr int VC_IN={INPUT}, VC_H1={q[0][0].shape[1]}, VC_H2={q[1][0].shape[1]}, VC_OUT={len(labels)};\n'
     s+=f'constexpr float VC_MIN_CONFIDENCE={float_literal(threshold)};\n'
     s+='static const char* const VC_LABELS[VC_OUT] = {'+','.join(json.dumps(str(x)) for x in labels)+'};\n'
@@ -143,12 +144,33 @@ def threshold_sweep(prob,ys,classes):
     eligible=[r for r in sweep if r['false_trigger_on_negatives']==0 and (r['accuracy_if_accepted'] or 0)>=.85 and r['coverage']>0]
     return (max(eligible,key=lambda r:(r['coverage'],r['threshold']))['threshold'] if eligible else .95),sweep,bool(eligible)
 
+def recorder_gain(path):
+    # Inspect the user's local recorder sketch: it may have a calibrated gain
+    # different from the repository default. No firmware or audio is changed.
+    values={int(v) for v in re.findall(r'PDM\s*\.\s*setGain\s*\(\s*(\d+)\s*\)',path.read_text(encoding='utf-8'))}
+    if len(values)!=1 or not 0<=next(iter(values))<=80:
+        raise ValueError('Ganancia del grabador no identificable. Indica --pdm-gain con el valor que utilizaste.')
+    return next(iter(values))
+
+def participant_stats(items,labels):
+    return {p:{'total':sum(x[2]==p for x in items),
+               'sources':dict(Counter(x[3] for x in items if x[2]==p)),
+               'classes':{l:sum(x[2]==p and x[1]==l for x in items) for l in labels}}
+            for p in sorted({x[2] for x in items})}
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--dataset',type=Path,default=DATA);p.add_argument('--pilot',action='store_true')
     p.add_argument('--source',choices=['pc','nrf52840','mixed'],default='mixed',help='Fuente de entrenamiento, incluye PC por defecto')
     p.add_argument('--eval-source',choices=['pc','nrf52840','mixed'],help='Fuente de validacion/test (por defecto Sense, o la fuente unica)')
-    p.add_argument('--epochs',type=int,default=100);p.add_argument('--augment',type=int,default=4);a=p.parse_args()
+    p.add_argument('--epochs',type=int,default=100);p.add_argument('--augment',type=int,default=4)
+    p.add_argument('--pdm-gain',type=int,help='Ganancia de inferencia 0..80; por defecto lee el firmware local del grabador')
+    a=p.parse_args()
     if not 1<=a.epochs<=300 or not 0<=a.augment<=12:p.error('epochs 1..300, augment 0..12')
+    try:
+        gain=a.pdm_gain if a.pdm_gain is not None else recorder_gain(HERE.parent/'firmware'/'voice_pdm_test'/'voice_pdm_test.ino')
+        if not 0<=gain<=80:raise ValueError('Ganancia PDM fuera de rango (0..80)')
+    except (OSError,ValueError) as exc:p.error(str(exc))
+    print('Ganancia PDM para el modelo:',gain,'| no modifica los WAV anteriores',flush=True)
     labels=PILOT if a.pilot else LABELS
     eval_source=a.eval_source or ('nrf52840' if a.source=='mixed' else a.source)
     data=load(a.dataset,labels,a.source,eval_source)
@@ -161,7 +183,7 @@ def main():
     out=HERE/'results';out.mkdir(exist_ok=True)
     report={'architecture':[INPUT,*best['architecture'],len(classes)],'mode':'pilot' if a.pilot else 'full',
         'source':a.source,'eval_source':eval_source,'labels':classes.tolist(),'input':'PCM16 mono 16 kHz, 1.5 s, 48x24 log-mel pooled to 16x24',
-        'weight_bytes':sum(w.nbytes for w,_ in q),'threshold':threshold,'validation_target_met':calibrated,
+        'pdm_gain':gain,'weight_bytes':sum(w.nbytes for w,_ in q),'threshold':threshold,'validation_target_met':calibrated,
         'validation_sweep':sweep,'trials':trials,'augmented_train_examples':len(y),'partitions':{}}
     for split,items in data.items():
         xs,ys=plain_features(items);prob=infer_q(xs,mean,inv,q,biases);pred=classes[prob.argmax(1)]
@@ -172,16 +194,20 @@ def main():
             accuracy_accepted=float(correct[accepted].mean()) if accepted.any() else None,
             false_trigger_on_negatives=float(accepted[neg].mean()) if neg.any() else None,
             per_class=classification_report(ys,pred,labels=classes,zero_division=0,output_dict=True))
+        result['by_speaker']=participant_stats(items,classes.tolist())
         report['partitions'][split]=result
         print(split,'accuracy real cuantizada',round(result['accuracy'],3),'cobertura comandos',round(result['command_coverage'],3))
         cm=confusion_matrix(ys,pred,labels=classes)
         with (out/f'confusion_{split}.csv').open('w',newline='',encoding='utf-8') as f:
             w=csv.writer(f);w.writerow(['real / pred',*classes]);w.writerows([[l,*r] for l,r in zip(classes,cm)])
+    audit_report=a.dataset/'audit_report.json'
+    if audit_report.is_file():
+        report['dataset_audit']=json.loads(audit_report.read_text(encoding='utf-8'))
     (out/'model_report.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     arrays={'labels':classes,'mean':mean,'inv':inv,'threshold':np.float32(threshold)}
     for i,((w,s),b) in enumerate(zip(q,biases),1):arrays.update({f'w{i}':w,f's{i}':s,f'b{i}':b})
     np.savez_compressed(out/'voice_model.npz',**arrays)
-    header=HERE.parent/'firmware'/'voice_tinyml'/'voice_model.h';export_header(header,classes,mean,inv,q,biases,threshold)
+    header=HERE.parent/'firmware'/'voice_tinyml'/'voice_model.h';export_header(header,classes,mean,inv,q,biases,threshold,gain)
     print('Modelo generado:',header,'| bytes de pesos:',report['weight_bytes'],'| umbral:',threshold)
     if not calibrated:print('AVISO: validacion no alcanza objetivo de rechazo; se requiere mas dato real y repetir.')
     if eval_source!='nrf52840':print('AVISO: evaluacion preliminar, no demuestra rendimiento en Sense.')

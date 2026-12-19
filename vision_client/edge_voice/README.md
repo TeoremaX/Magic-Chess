@@ -51,17 +51,24 @@ El piloto de 6 clases (alfa, uno, confirmar, cancelar, ruido, desconocido) neces
 
 Graba en condiciones parecidas al uso final (15–35 cm del micrófono, volumen natural), algunas muestras a distinta distancia/ángulo y con ruido ambiente moderado. No hables durante los primeros instantes; deja breve silencio antes y después, evitando cortar la palabra. Ruido: silencio, ventilador, piezas, teclado sin hablar. Desconocido: palabras que no pertenecen a las otras 18 clases. Evita información personal y grabar a terceros sin permiso. Usa etiquetas correctas; no copies un audio para multiplicar el dataset.
 
-## 4. Entrenamiento local
-Con clases presentes en las tres particiones, y al menos dos originales por clase de entrenamiento:
+## 4. Auditoría y entrenamiento local
+Cierra el grabador de datos para no actualizar el manifest durante este proceso. Nunca recortes audios por cuota. Primero crea una copia depurada en una carpeta nueva:
 ```powershell
-..\server\.venv\Scripts\python.exe train_voice.py --pilot
-# Cuando tengas las 20 clases:
-..\server\.venv\Scripts\python.exe train_voice.py
+$clean = "results\dataset_depurado_$(Get-Date -Format yyyyMMdd_HHmmss)"
+..\server\.venv\Scripts\python.exe audit_dataset.py --output "$clean"
 ```
+El original dataset/ se mantiene intacto. Se excluyen de la copia WAV inválidos, voz sin variación, duplicados exactos y copias idénticas con metadatos incompatibles. Los niveles bajos, saturación y niveles anómalos respecto al mismo hablante/clase/fuente son avisos para escuchar, no motivos de eliminación automáticos. Consulta audit_samples.csv y counts_by_speaker_class.csv en la copia. Si se confirma que una muestra es mala o está mal etiquetada, puedes indicar un TXT con su ruta original del manifest (una por línea) mediante --exclude RUTA.txt y repetir la preparación en otra carpeta nueva. Los WAV no incluidos en el manifest se notifican y no se etiquetan por suposición. El informe indica las clases que faltan para entrenar/evaluar por defecto. Los audios de distintas personas conservan sus IDs y las cantidades reales, incluso si hay 10 de un hablante y 6 de otro.
+
+Con las 20 clases presentes y al menos dos originales por clase en entrenamiento:
+```powershell
+..\server\.venv\Scripts\python.exe train_voice.py --dataset "$clean" --source mixed --eval-source nrf52840 --epochs 100 --augment 4
+```
+Usa --pilot solo para un piloto de seis clases. El entrenamiento lee el valor PDM.setGain numérico del sketch local voice_pdm_test.ino y genera VC_PDM_GAIN en el encabezado del modelo; si usaste otra ganancia, indícala con --pdm-gain (0..80). No altera el audio anterior ni supone que todos los WAV se grabaron con esa misma ganancia.
+
 Por defecto usa PC + Sense en entrenamiento y exclusivamente Sense en validación y test. Para una prueba preliminar, si tienes datos de las tres particiones pero solo PC, usa --source pc. Para entrenamiento solo Sense, usa --source nrf52840. --eval-source mixed permite evaluación combinada, no equivale a medir exclusivamente el dispositivo.
 Extrae 48 ventanas × 24 bandas log-mel y promedia grupos de tres ventanas para obtener una entrada de 384 características. Compara MLP 384→32→16→20 y 384→48→24→20 (6 salidas en piloto); ReLU, pesos cuantizados int8 y activaciones float32. Ajuste por validación de la red cuantizada, parada temprana y selección del umbral de rechazo entre 0,80 y 0,95. Data augmentation solo de entrenamiento (velocidad, desplazamiento, volumen, ruido de la partición de entrenamiento); --augment 4 por defecto busca equilibrar clases conservando todos los originales. Los aumentos no se guardan ni cuentan como WAV nuevos y no se aplican a validación/test. 
 Reporta la matriz de confusión, precisión, balanced accuracy, cobertura de comandos y activaciones falsas en ruido/desconocido. El conjunto de test se evalúa al final; no lo uses para seleccionar parámetros. Con pocas muestras las métricas son inciertas: si el reporte avisa que no alcanza el objetivo de rechazo o falla una clase, graba ejemplos reales nuevos de esa clase. Es inferencia TinyML en C++, no ejecución de TensorFlow en la placa. No hay accuracy real todavía.
-En results/ aparecen model_report.json, confusion_train.csv, confusion_validation.csv, confusion_test.csv y voice_model.npz. El entrenamiento genera ../firmware/voice_tinyml/voice_model.h; no existe hasta entrenar.
+En results/ aparecen model_report.json (incluye auditoría, ganancia de despliegue y recuentos reales por participante/clase/fuente), confusion_train.csv, confusion_validation.csv, confusion_test.csv y voice_model.npz. El entrenamiento genera ../firmware/voice_tinyml/voice_model.h; no existe hasta entrenar.
 
 ## 5. Inferencia en la placa
 Cierra el grabador o desconecta su puerto. Instala ArduinoBLE desde el gestor de bibliotecas de Arduino IDE y utiliza Seeed nRF52 mbed-enabled Boards. Sube ../firmware/voice_tinyml/voice_tinyml.ino y cierra Arduino Serial Monitor. Si aún no tienes voice_model.h, el sketch permite comprobar PDM y BLE sin clasificar. No exige una conexión USB serie para arrancar.
@@ -86,6 +93,6 @@ Pulsa Enter, di la palabra, mira VOICE|clase|confianza|ms. Con modelo completo r
 
 ## 6. Entrega
 ```powershell
-..\server\.venv\Scripts\python.exe export_dataset.py
+..\server\.venv\Scripts\python.exe export_dataset.py --dataset "$clean"
 ```
 El ZIP dataset_magic_chess.zip contiene el manifest y los WAV reales. Entrégalo por el canal académico privado junto a memoria, código, reportes y vídeo. No publiques voces de participantes ni credenciales en el repositorio público.

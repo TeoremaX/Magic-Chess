@@ -11,6 +11,10 @@
 #else
   #define MC_MODEL 0
 #endif
+#ifndef VC_PDM_GAIN
+  #define VC_PDM_GAIN 13 // old models or microphone-only diagnostic
+#endif
+static_assert(VC_PDM_GAIN>=0 && VC_PDM_GAIN<=80,"PDM gain outside range");
 constexpr size_t N=24000;
 int16_t audioBlock[DEFAULT_PDM_BUFFER_SIZE/sizeof(int16_t)];
 const char* labels[]={"alfa","bravo","charlie","delta","eco","foxtrot","golf","hotel",
@@ -47,6 +51,7 @@ void report(uint8_t kind,uint32_t id,uint8_t code=255,uint16_t conf=0,uint16_t m
 void status(bool radio=false,uint32_t id=0){
   if(Serial){
     Serial.print(micOK?"PDM OK":"PDM ERROR");Serial.print(" | muestras=");Serial.print((unsigned long)samplesReceived);
+    Serial.print(" | ganancia=");Serial.print(VC_PDM_GAIN);
     Serial.print(" | BLE=");Serial.print(bleOK?"OK":"ERROR");Serial.print(" | modelo=");Serial.println(MC_MODEL?"OK":"sin entrenar");
   }
   if(radio)report(0,id);
@@ -92,7 +97,7 @@ void setup(){
   }
   if(Serial)Serial.println("Iniciando PDM...");
   PDM.onReceive(onAudio);micOK=PDM.begin(1,16000);
-  if(micOK)PDM.setGain(13);
+  if(micOK)PDM.setGain(VC_PDM_GAIN);
   bleOK=BLE.begin();
   if(bleOK){
     BLE.setLocalName("MCVoice");BLE.setAdvertisedService(voiceService);
