@@ -141,7 +141,16 @@ void status(bool radio=false,uint32_t id=0){
     Serial.print(micOK?"PDM OK":"PDM ERROR");Serial.print(" | muestras=");Serial.print((unsigned long)samplesReceived);
     Serial.print(" | ganancia=");Serial.print(VC_PDM_GAIN);
     Serial.print(" | BLE=");Serial.print(bleOK?"OK":"ERROR");Serial.print(" | modelo=");Serial.print(MC_MODEL?"OK":"sin entrenar");
-    Serial.println(MC_BLUEFRUIT?" | stack=Bluefruit":" | stack=ArduinoBLE");
+    Serial.print(MC_BLUEFRUIT?" | stack=Bluefruit":" | stack=ArduinoBLE");
+#if MC_MODEL
+  #if defined(VC_MODEL_VERSION)
+    Serial.print(" | v=");Serial.print(VC_MODEL_VERSION);
+  #else
+    Serial.print(" | v=1");
+  #endif
+    Serial.print(" | umbral=");Serial.print(VC_MIN_CONFIDENCE,2);
+#endif
+    Serial.println();
   }
   if(radio)report(0,id);
 }
@@ -169,7 +178,12 @@ void finishCapture(){
   uint8_t code=19;for(uint8_t i=0;i<20;i++)if(strcmp(labels[i],label)==0){code=i;break;}
   uint16_t ms=(uint16_t)min((unsigned long)65535,millis()-begin);
   if(radio && radioConnected())report(2,id,code,(uint16_t)(confidence*1000+.5f),ms,rms,peak,N);
-  if(Serial){Serial.print("VOICE|");Serial.print(label);Serial.print("|");Serial.print(confidence,3);Serial.print("|");Serial.println(ms);}
+  if(Serial){
+    // Report the argmax even when the calibrated threshold rejects it.
+    Serial.print("VOICE_DIAG|");Serial.print(VC_LABELS[idx]);Serial.print("|");
+    Serial.print(confidence,3);Serial.print("|rms=");Serial.print(rms);Serial.print("|peak=");Serial.println(peak);
+    Serial.print("VOICE|");Serial.print(label);Serial.print("|");Serial.print(confidence,3);Serial.print("|");Serial.println(ms);
+  }
 #else
   if(radio && radioConnected())report(1,id,255,0,0,rms,peak,N);
   if(Serial){Serial.print("PDM LEVEL | muestras=24000 | RMS=");Serial.print(rms);Serial.print(" | pico=");Serial.println(peak);}

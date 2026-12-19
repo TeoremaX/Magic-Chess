@@ -96,3 +96,53 @@ Pulsa Enter, di la palabra, mira VOICE|clase|confianza|ms. Con modelo completo r
 ..\server\.venv\Scripts\python.exe export_dataset.py --dataset "$clean"
 ```
 El ZIP dataset_magic_chess.zip contiene el manifest y los WAV reales. Entrégalo por el canal académico privado junto a memoria, código, reportes y vídeo. No publiques voces de participantes ni credenciales en el repositorio público.
+
+## 7. CNN v2: prueba independiente y entrenamiento mejorado
+
+El modelo MLP inicial puede rechazar mucho audio (por ejemplo, con umbral 0,95), y "palabra inesperada" no significa fallo acústico: es el analizador de coordenadas que espera letra/número alternativamente. Prueba las 20 clases sin estado de ajedrez:
+
+```powershell
+..\server\.venv\Scripts\python.exe voice_console.py --port COM14 --no-server --words
+```
+
+Puedes pulsar Enter o escribir la clase que vas a pronunciar antes de pulsar Enter. En el segundo caso se guarda un CSV de resultados (sin audio) en results/live_words_*.csv al salir con q. El firmware actualizado emite VOICE_DIAG con argmax bruto, confianza, RMS y pico antes de VOICE; el primero muestra la hipótesis aunque el umbral la rechace. El modo BLE análogo es voice_ble_console.py --no-server --words.
+
+### Entrenamiento v2 (no sustituye el modelo activo automáticamente)
+
+Desde edge_voice crea una nueva copia auditada de todos los WAV originales, nunca elimina por cuota:
+```powershell
+$clean = "results\dataset_depurado_$(Get-Date -Format yyyyMMdd_HHmmss)"
+..\server\.venv\Scripts\python.exe audit_dataset.py --output "$clean"
+```
+
+Opcional: genera voces españolas instaladas en Windows mediante System.Speech/SAPI, guardadas **fuera del dataset real**. Sin voz española instalada, se omite. No sube audio a Internet.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\generate_synthetic.ps1
+```
+
+Ejecuta:
+```powershell
+$run = "results\cnn_v2_$(Get-Date -Format yyyyMMdd_HHmmss)"
+..\server\.venv\Scripts\python.exe train_voice_cnn.py --dataset "$clean" --epochs 60 --augment 3 --pdm-gain 60 --synthetic "results\synthetic_tts" --output "$run"
+```
+
+El argumento --pdm-gain debe coincidir con la ganancia de grabación; 60 es el valor utilizado en los experimentos anteriores. Si no se genera TTS, se entrena solo con audios reales. No se requiere PyTorch ni TensorFlow: utiliza numpy, scikit-learn y threadpoolctl (dependencia de scikit-learn). 
+El entrenamiento incluye cada WAV real de train válido y tres variantes (velocidad, desplazamiento, respuesta de frecuencia aproximada, nivel y ruido). Las clases tienen peso equilibrado, la fuente nRF recibe peso doble respecto a PC dentro de cada clase; el TTS opcional tiene como máximo un peso total del 15% respecto al real de cada clase y se compara con el entrenamiento sin TTS. No cuenta como nueva voz humana. La normalización log-mel es relativa a la amplitud, y se alinea el intervalo de mayor energía en 32 pasos. Dos convoluciones 1D (anchos 5 y 3) y pooling, capa densa y 20 salidas; compara dos tamaños, pesos INT8/activaciones float32. Toda inferencia continúa en C++ dentro del nRF52840.
+
+La selección de arquitectura, presencia de TTS y umbral se basa solo en validación Sense. Test se puntúa después de seleccionar; como ya se han examinado resultados anteriores del mismo test, para una evaluación definitiva conviene grabar un conjunto de prueba independiente nuevo. El objetivo mínimo de validación es precisión entre comandos aceptados ≥90%, cobertura ≥20% y cero activaciones falsas en las negativas de validación; con pocos datos no es garantía de generalización. Si no se alcanza, se conserva como candidato experimental, con aviso. El reporte distingue clasificación bruta y comandos correctamente aceptados, incluidos resultados de números y letras y recuentos por clase/participante/fuente. Si se mantiene baja precisión, revisa confusion_validation.csv y recoge más voz real de nuevos hablantes, especialmente números confundidos.
+
+```powershell
+$r = Get-Content "$run\model_report.json" -Raw | ConvertFrom-Json
+$r.trials | Format-Table
+$r.partitions.validation | Select-Object n,accuracy,balanced_accuracy,command_coverage,correct_command_rate,accuracy_accepted,false_trigger_on_negatives
+$r.partitions.validation.numbers
+$r.validation_target_met
+```
+
+Tras revisar el resultado, instala manualmente como candidato. Conserva el v1 en results:
+```powershell
+Copy-Item ..\firmware\voice_tinyml\voice_model.h "$run\previous_voice_model.h"
+Copy-Item "$run\voice_model.h" ..\firmware\voice_tinyml\voice_model.h -Force
+```
+
+Carga nuevamente voice_tinyml.ino. La salida del monitor indicará v=2 y el umbral; el firmware detecta automáticamente el formato MLP antiguo o CNN nuevo. Para volver atrás, copia previous_voice_model.h a voice_model.h y vuelve a cargar el mismo sketch. Nada de esto modifica tu partida, los motores, los WAV reales ni el servidor Azure.
