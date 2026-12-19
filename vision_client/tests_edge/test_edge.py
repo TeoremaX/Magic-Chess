@@ -25,7 +25,7 @@ class EdgeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); raw=wav_bytes(b'\x00'*48000)
             self.assertEqual(len(validate_wav(raw)),48000)
-            self.assertEqual(sum(target(l,p) for p in CORE_SPEAKERS for l in LABELS),384)
+            self.assertEqual(sum(target(l,p) for p in CORE_SPEAKERS for l in LABELS),548)
             self.assertEqual(nrf_target("alfa","P05"),3)
             for p in ['P01','P05','P06']:save(raw,p,'alfa','pc',root)
             self.assertEqual([r['split'] for r in rows(root)],['train','validation','test'])
@@ -41,6 +41,17 @@ class EdgeTests(unittest.TestCase):
         p=Mock();p.readline.side_effect=[b'PDM OK\n',b'MCWAV 48000\r\n'];p.read.side_effect=[b'\x00'*22000,b'\x00'*26000]
         self.assertEqual(validate_wav(capture(p)),b'\x00'*48000)
         p.write.assert_called_once_with(b'r')
+    def test_serial_readiness(self):
+        from record_nrf import wait_ready
+        from unittest.mock import Mock,patch
+        p=Mock();p.readline.side_effect=[b'NRF52840 OK\n',b'PDM OK | muestras=0 | formato=MCWAV\n',b'PDM OK | muestras=256 | formato=MCWAV\n']
+        wait_ready(p)
+        p.write.assert_called_once_with(b's')
+        p=Mock();p.readline.return_value=b'PDM ERROR | muestras=0 | formato=MCWAV'
+        with self.assertRaises(RuntimeError):wait_ready(p)
+        p=Mock();p.readline.return_value=b'PDM OK | Muestras: 256 | Pico: 33'
+        with patch('record_nrf.time.monotonic',side_effect=[0,0,20]):
+            with self.assertRaisesRegex(RuntimeError,'MCWAV'):wait_ready(p)
     def test_voice(self):
         v=VoiceCommand()
         self.assertEqual(v.feed('eco',.4),('repetir',None))
@@ -59,7 +70,7 @@ class EdgeTests(unittest.TestCase):
             bs=[np.zeros(n,np.float32) for n in [64,32,6]]
             mean=np.zeros(INPUT,np.float32);inv=np.ones(INPUT,np.float32)
             export_header(d/'voice_model.h',list('abcdef'),mean,inv,q,bs)
-            (d/'check.cpp').write_text('#include "voice_inference.h"\n#include <cstdio>\nint main(){static int16_t pcm[24000];static float f[vc::INPUT];if(fread(pcm,2,24000,stdin)!=24000)return 2;vc::features(pcm,f);fwrite(f,4,vc::INPUT,stdout);float c;int i=predict_voice(pcm,c);fwrite(&i,4,1,stdout);fwrite(&c,4,1,stdout);}')
+            (d/'check.cpp').write_text('#define INPUT (0x0)\n#define PI 3.1415926535897932384626433832795\n#include "voice_inference.h"\n#include <cstdio>\nint main(){static int16_t pcm[24000];static float f[vc::FEATURE_COUNT];if(fread(pcm,2,24000,stdin)!=24000)return 2;vc::features(pcm,f);fwrite(f,4,vc::FEATURE_COUNT,stdout);float c;int i=predict_voice(pcm,c);fwrite(&i,4,1,stdout);fwrite(&c,4,1,stdout);}')
             exe=d/'check';subprocess.run(['g++','-O2','-std=c++17',str(d/'check.cpp'),'-o',str(exe)],check=True)
             out=subprocess.check_output([str(exe)],input=pcm.astype('<i2').tobytes())
             fc=np.frombuffer(out[:INPUT*4],dtype='<f4');idx,confidence=struct.unpack('<if',out[INPUT*4:])

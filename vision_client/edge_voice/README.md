@@ -4,7 +4,7 @@ Práctica II (Edge Computing). Se puede entregar el dataset etiquetado aunque a�
 ## 1. Comprobar hardware
 La Seeed Studio XIAO nRF52840 **Sense** incluye micrófono digital PDM. La versión normal no. Selecciona la placa Sense en el core Seeed nRF52 mbed-enabled Boards compatible con PDM; comprueba el empaquetado y el ejemplo PDM de la práctica de clase si hay diferencias de core. Si tienes solo una placa y la usas en la pantalla, no puedes darle al mismo tiempo dos firmwares separados. Para la recogida de voz, detén puente pantalla, desmonta si es necesario con alimentación apagada, sube el firmware de grabación y restaura el de display al acabar. Si tienes segunda Sense, úsala en USB para voz y mantén la pantalla BLE. El micro integrado no requiere conexiones.
 
-Abre `../firmware/voice_pdm_test/voice_pdm_test.ino` en Arduino IDE, selecciona XIAO nRF52840 Sense, puerto real y carga. Monitor en 115200: debe repetir PDM OK con muestras acumuladas y pico cada 1,5 s. Envía s para solicitar estado en cualquier momento. Comprueba que las muestras aumentan aproximadamente 16000/s y que el pico cambia al hablar. Si no aparece nada, comprueba que has cargado (no solo compilado) y que el monitor usa el puerto nuevo tras reiniciar. No envíes r manualmente si quieres usar el grabador: la respuesta incluye 48000 bytes binarios. Cierra el monitor. Si aparece PDM ERROR, comprueba Sense y el core; no sigas hasta resolverlo.
+Abre `../firmware/voice_pdm_test/voice_pdm_test.ino` en Arduino IDE, selecciona XIAO nRF52840 Sense, puerto real y carga. Monitor en 115200: diez segundos de arranque con LED parpadeando, luego debe repetir PDM OK con muestras acumuladas, pico y formato=MCWAV cada 1,5 s. Se conserva la lectura de un buffer PDM completo por callback y la ganancia 13 del diagnóstico que funcionó en el Sense. Envía s para solicitar estado en cualquier momento. Comprueba que las muestras aumentan aproximadamente 16000/s y que el pico cambia al hablar. Si no aparece nada, comprueba que has cargado (no solo compilado) y que el monitor usa el puerto nuevo tras reiniciar. No envíes r manualmente si quieres usar el grabador: la respuesta incluye 48000 bytes binarios. Cierra el monitor. Si aparece PDM ERROR, comprueba Sense y el core; no sigas hasta resolverlo.
 
 ## 2. Grabador
 Desde esta carpeta (`Magic-Chess/vision_client/edge_voice`) con entorno virtual de setup ya preparado:
@@ -13,7 +13,7 @@ Desde esta carpeta (`Magic-Chess/vision_client/edge_voice`) con entorno virtual 
 ..\server\.venv\Scripts\python.exe -m serial.tools.list_ports -v
 ..\server\.venv\Scripts\python.exe -m uvicorn dataset_server:app --host 127.0.0.1 --port 8002
 ```
-Abre http://127.0.0.1:8002. Elige fuente XIAO nRF52840 Sense · USB, busca puertos, elige el puerto del Sense y pulsa Conectar. Selecciona participante P01...P06, marca consentimiento individual y elige una clase. Tras cuenta atrás, di una sola palabra cuando ponga "Habla ahora". Escucha, descarta si se corta/satura, y guarda cuando esté bien. Cada WAV PCM16 mono tiene 16 kHz, 1,5 s y 24 000 muestras. Si no funciona, desconecta el capturador, verifica cable USB de datos, puerto y firmware, cierra otros programas serie. Alternativa CLI (cierra primero servidor de dataset o desconecta en interfaz):
+Abre http://127.0.0.1:8002. Elige fuente XIAO nRF52840 Sense · USB, busca puertos, elige el puerto del Sense y pulsa Conectar. El botón espera hasta 18 segundos a que haya muestras reales y al identificador MCWAV del grabador; no basta con que Windows detecte el puerto. Selecciona participante P01...P06, marca consentimiento individual y elige una clase. Tras cuenta atrás, di una sola palabra cuando ponga "Habla ahora". Escucha, descarta si se corta/satura, y guarda cuando esté bien. Cada WAV PCM16 mono tiene 16 kHz, 1,5 s y 24 000 muestras. Si no funciona, desconecta el capturador, verifica cable USB de datos, puerto y firmware, cierra otros programas serie. Alternativa CLI (cierra primero servidor de dataset o desconecta en interfaz):
 ```powershell
 ..\server\.venv\Scripts\python.exe record_nrf.py --port COM6 --speaker P01 --label alfa --count 10
 ```
@@ -32,37 +32,49 @@ $old = "$HOME\Documents\magic_chess_vision_v0_3\edge_voice\dataset"
 El importador copia, no mueve ni borra, conserva fuente, ID, etiqueta, partición y fecha, y no vuelve a importar los mismos PCM. Los audios idénticos con metadatos incompatibles se omiten avisando; no se modifican los originales. Si un manifest antiguo no especifica source se interpreta como PC. Es necesario usar los consentimientos de los participantes. Los audios originales y transformados no se suben a GitHub.
 El grabador muestra recuentos totales PC/Sense y el mínimo de Sense. Las muestras que superen la cuota se conservan y se entrenan.
 
-## 3. Plan reducido de adquisición
-| Grupo | Clases | P01/P02 por persona | P05/P06 por persona |
-| --- | --- | ---: | ---: |
-| Columna | alfa, bravo, charlie, delta, eco, foxtrot, golf, hotel | 6 cada una | 3 cada una |
-| Fila | uno, dos, tres, cuatro, cinco, seis, siete, ocho | 6 cada una | 3 cada una |
-| Acciones | confirmar, cancelar | 6 cada una | 3 cada una |
-| Negativas | ruido, desconocido | 10 cada una | 5 cada una |
-| Total | 20 | 128 | 64 |
+## 3. Plan de adquisición configurable
+En el seleccionable **Plan de recogida** puedes elegir menos personas de entrenamiento con más audios por persona. Se guarda localmente en dataset/collection_plan.json, sin cambiar el manifest, los WAV ni las particiones.
 
-**384 grabaciones reales**: 256 entrenamiento, 64 validación, 64 test. P01/P02 y P05/P06 deben ser cuatro hablantes distintos. La interfaz elige automáticamente los dos IDs de entrenamiento P01–P04 con más progreso para no repetir datos antiguos; los restantes son adicionales y todos sus audios se aprovechan. En entrenamiento, de cada clase se recomienda al menos 2 muestras Sense (3 en negativas), el resto puede ser PC. En validación y test, todas las propuestas cuentan como Sense. Mínimo recomendado de Sense en el plan: 212. El resto (172) puede venir de grabaciones PC anteriores. Si ya hay más originales se conservan; no se exige volver a grabarlos. Los objetivos son orientativos, no una garantía de precisión.
-Piloto de 6 clases: alfa, uno, confirmar, cancelar, ruido, desconocido. 44 por P01/P02, 22 por P05/P06, 132 reales en total. El piloto no interpreta movimientos completos; permite comprobar el pipeline y micrófono. Si hay pocos hablantes, documenta las limitaciones sin mezclar particiones.
+| Plan | Hablantes train | Palabras por hablante train | Negativas por hablante train | Total train por hablante | Total general |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dos voces, más audios (predeterminado) | 2 | 10 por clase | 15 por clase | 210 | 548 |
+| Una voz, concentrado | 1 | 12 por clase | 20 por clase | 256 | 384 |
+| Dos voces, compacto (anterior) | 2 | 6 por clase | 10 por clase | 128 | 384 |
+
+Cada plan tiene 18 palabras (8 columnas, 8 filas, confirmar y cancelar) y dos negativas (ruido, desconocido). Validación P05 y test P06 conservan 64 grabaciones cada uno: 3 por palabra y 5 por negativa, todas del Sense. Los hablantes de entrenamiento, validación y test deben ser personas distintas.
+
+Mínimos Sense de entrenamiento por clase: 5/8 (dos voces, más audios), 6/10 (una voz), 2/3 (compacto), para palabras/negativas respectivamente. Los otros audios pueden provenir del PC, aunque se recomienda el Sense para las nuevas muestras.
+
+La interfaz muestra solo los participantes requeridos: elige uno o dos de P01–P04 según el progreso ya existente, y siempre P05/P06. Activa Mostrar participantes de entrenamiento anteriores para acceder a los demás. No se eliminan ni reasignan los WAV, y todos los originales de entrenamiento se siguen utilizando. Cambiar el plan no modifica una partida ni un modelo ya entrenado.
+
+El piloto de 6 clases (alfa, uno, confirmar, cancelar, ruido, desconocido) necesita 184 audios en el plan predeterminado o 132 en cualquiera de los otros dos. El piloto no interpreta movimientos completos; permite comprobar el pipeline y micrófono. Una sola voz puede servir para personalizar el dispositivo, pero implica menor diversidad y peor generalización potencial a usuarios nuevos. Los resultados sobre P05/P06 permiten medir esa limitación sin mezclar hablantes entre particiones.
 
 Graba en condiciones parecidas al uso final (15–35 cm del micrófono, volumen natural), algunas muestras a distinta distancia/ángulo y con ruido ambiente moderado. No hables durante los primeros instantes; deja breve silencio antes y después, evitando cortar la palabra. Ruido: silencio, ventilador, piezas, teclado sin hablar. Desconocido: palabras que no pertenecen a las otras 18 clases. Evita información personal y grabar a terceros sin permiso. Usa etiquetas correctas; no copies un audio para multiplicar el dataset.
 
-## 4. Entrenamiento local
-Con clases presentes en las tres particiones, y al menos dos originales por clase de entrenamiento:
+## 4. Auditoría y entrenamiento local
+Cierra el grabador de datos para no actualizar el manifest durante este proceso. Nunca recortes audios por cuota. Primero crea una copia depurada en una carpeta nueva:
 ```powershell
-..\server\.venv\Scripts\python.exe train_voice.py --pilot
-# Cuando tengas las 20 clases:
-..\server\.venv\Scripts\python.exe train_voice.py
+$clean = "results\dataset_depurado_$(Get-Date -Format yyyyMMdd_HHmmss)"
+..\server\.venv\Scripts\python.exe audit_dataset.py --output "$clean"
 ```
+El original dataset/ se mantiene intacto. Se excluyen de la copia WAV inválidos, voz sin variación, duplicados exactos y copias idénticas con metadatos incompatibles. Los niveles bajos, saturación y niveles anómalos respecto al mismo hablante/clase/fuente son avisos para escuchar, no motivos de eliminación automáticos. Consulta audit_samples.csv y counts_by_speaker_class.csv en la copia. Si se confirma que una muestra es mala o está mal etiquetada, puedes indicar un TXT con su ruta original del manifest (una por línea) mediante --exclude RUTA.txt y repetir la preparación en otra carpeta nueva. Los WAV no incluidos en el manifest se notifican y no se etiquetan por suposición. El informe indica las clases que faltan para entrenar/evaluar por defecto. Los audios de distintas personas conservan sus IDs y las cantidades reales, incluso si hay 10 de un hablante y 6 de otro.
+
+Con las 20 clases presentes y al menos dos originales por clase en entrenamiento:
+```powershell
+..\server\.venv\Scripts\python.exe train_voice.py --dataset "$clean" --source mixed --eval-source nrf52840 --epochs 100 --augment 4
+```
+Usa --pilot solo para un piloto de seis clases. El entrenamiento lee el valor PDM.setGain numérico del sketch local voice_pdm_test.ino y genera VC_PDM_GAIN en el encabezado del modelo; si usaste otra ganancia, indícala con --pdm-gain (0..80). No altera el audio anterior ni supone que todos los WAV se grabaron con esa misma ganancia.
+
 Por defecto usa PC + Sense en entrenamiento y exclusivamente Sense en validación y test. Para una prueba preliminar, si tienes datos de las tres particiones pero solo PC, usa --source pc. Para entrenamiento solo Sense, usa --source nrf52840. --eval-source mixed permite evaluación combinada, no equivale a medir exclusivamente el dispositivo.
 Extrae 48 ventanas × 24 bandas log-mel y promedia grupos de tres ventanas para obtener una entrada de 384 características. Compara MLP 384→32→16→20 y 384→48→24→20 (6 salidas en piloto); ReLU, pesos cuantizados int8 y activaciones float32. Ajuste por validación de la red cuantizada, parada temprana y selección del umbral de rechazo entre 0,80 y 0,95. Data augmentation solo de entrenamiento (velocidad, desplazamiento, volumen, ruido de la partición de entrenamiento); --augment 4 por defecto busca equilibrar clases conservando todos los originales. Los aumentos no se guardan ni cuentan como WAV nuevos y no se aplican a validación/test. 
 Reporta la matriz de confusión, precisión, balanced accuracy, cobertura de comandos y activaciones falsas en ruido/desconocido. El conjunto de test se evalúa al final; no lo uses para seleccionar parámetros. Con pocas muestras las métricas son inciertas: si el reporte avisa que no alcanza el objetivo de rechazo o falla una clase, graba ejemplos reales nuevos de esa clase. Es inferencia TinyML en C++, no ejecución de TensorFlow en la placa. No hay accuracy real todavía.
-En results/ aparecen model_report.json, confusion_train.csv, confusion_validation.csv, confusion_test.csv y voice_model.npz. El entrenamiento genera ../firmware/voice_tinyml/voice_model.h; no existe hasta entrenar.
+En results/ aparecen model_report.json (incluye auditoría, ganancia de despliegue y recuentos reales por participante/clase/fuente), confusion_train.csv, confusion_validation.csv, confusion_test.csv y voice_model.npz. El entrenamiento genera ../firmware/voice_tinyml/voice_model.h; no existe hasta entrenar.
 
 ## 5. Inferencia en la placa
 Cierra el grabador o desconecta su puerto. Instala ArduinoBLE desde el gestor de bibliotecas de Arduino IDE y utiliza Seeed nRF52 mbed-enabled Boards. Sube ../firmware/voice_tinyml/voice_tinyml.ino y cierra Arduino Serial Monitor. Si aún no tienes voice_model.h, el sketch permite comprobar PDM y BLE sin clasificar. No exige una conexión USB serie para arrancar.
 
 ### Prueba inalámbrica antes de entrenar
-Desconecta el Sense del PC y aliméntalo desde el USB-C de una batería portátil estándar de 5 V (modo de bajo consumo, si se apaga). Activa Bluetooth en Windows. Desde edge_voice:
+Desconecta el Sense del PC y aliméntalo desde el USB-C de una batería portátil estándar de 5 V (modo de bajo consumo, si se apaga). Espera al menos diez segundos tras alimentarlo (arranque PDM antes de BLE). Activa Bluetooth en Windows. Desde edge_voice:
 
 ```powershell
 ..\server\.venv\Scripts\python.exe voice_ble_console.py --no-server
@@ -81,6 +93,6 @@ Pulsa Enter, di la palabra, mira VOICE|clase|confianza|ms. Con modelo completo r
 
 ## 6. Entrega
 ```powershell
-..\server\.venv\Scripts\python.exe export_dataset.py
+..\server\.venv\Scripts\python.exe export_dataset.py --dataset "$clean"
 ```
 El ZIP dataset_magic_chess.zip contiene el manifest y los WAV reales. Entrégalo por el canal académico privado junto a memoria, código, reportes y vídeo. No publiques voces de participantes ni credenciales en el repositorio público.

@@ -1,7 +1,7 @@
 #pragma once
 #include "voice_features.h"
 #include "voice_model.h"
-static_assert(VC_IN==vc::INPUT,"Model/feature mismatch");
+static_assert(VC_IN==vc::FEATURE_COUNT,"Model/feature mismatch");
 inline void dense(const float* x,int in,float* y,int out,const int8_t* w,float scale,const float* b,bool relu){
   for(int j=0;j<out;j++){float sum=0;for(int i=0;i<in;i++)sum+=x[i]*w[i*out+j];float a=sum*scale+b[j];y[j]=relu&&a<0?0:a;}
 }
