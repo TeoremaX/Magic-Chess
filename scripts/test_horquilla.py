@@ -2,7 +2,8 @@
 
 No modifica printer.cfg ni server_python/printer_driver.py.
 Por defecto corre en modo simulacion (dry-run): solo imprime el G-code y valida limites.
-Para mover de verdad la impresora hay que anadir explicitamente --send.
+Sus valores Y/Z son provisionales y no coinciden con todos los valores del servidor;
+no uses --send hasta medir la caja y reconciliar la calibracion.
 """
 from __future__ import annotations
 
@@ -40,10 +41,15 @@ Z_MAX_SAFE = 380.0
 # === CEMENTERIO (2 filas x 12 columnas detras de la fila 8) ===
 GRAVEYARD_COLS = 12
 GRAVEYARD_ROWS = 2
+GRAVEYARD_CAPTURE_CAPACITY = 16
 GRAVEYARD_FIRST_X = 10.0   # centrado en X=0..218 con paso 18 mm -> 10..208
 GRAVEYARD_STEP_X = 18.0
 GRAVEYARD_ROW1_Y = 238.0   # provisional: fila 8 (210.5) + 27.5 mm
 GRAVEYARD_STEP_Y = 27.5    # mismo paso que casillas para librar el retroceso -12 mm
+PROMOTION_RESERVE_SLOTS = {
+    "reswq1": 16, "reswq2": 17, "reswr": 18, "reswn": 19,
+    "resbq1": 20, "resbq2": 21, "resbr": 22, "resbn": 23,
+}
 
 
 def graveyard_slot_xy(slot: int) -> tuple[float, float]:
@@ -61,8 +67,15 @@ def resolve_point(label: str, args: argparse.Namespace) -> tuple[float, float]:
     if s.startswith("cap"):
         idx = s[3:]
         if not (idx.isascii() and idx.isdigit()):
-            raise ValueError(f"Hueco invalido: '{label}' (usa cap0..cap{GRAVEYARD_COLS * GRAVEYARD_ROWS - 1})")
-        return graveyard_slot_xy(int(idx))
+            raise ValueError(f"Hueco invalido: '{label}' (usa cap0..cap15)")
+        slot = int(idx)
+        if not 0 <= slot < GRAVEYARD_CAPTURE_CAPACITY:
+            raise ValueError(
+                f"'{label}' no es un hueco de captura; cap16..cap23 estan reservados para coronaciones"
+            )
+        return graveyard_slot_xy(slot)
+    if s in PROMOTION_RESERVE_SLOTS:
+        return graveyard_slot_xy(PROMOTION_RESERVE_SLOTS[s])
     return square_to_xy(s, args.a1_x, args.a1_y, args.cell_x, args.cell_y, args.black)
 
 def square_to_xy(

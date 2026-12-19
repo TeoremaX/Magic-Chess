@@ -1,10 +1,43 @@
-"""Overhead pick-and-place XY routing and 290x290 mm board mapping (25 mm squares).
+"""Overhead pick-and-place routing for a 27.5 mm board and 300x300 mm bed.
 
 Supports direct overhead transfer (lifting pieces above Z_TRAVEL_SAFE) as well as
 legacy square-center BFS routing for software-only compatibility tests.
 """
 from __future__ import annotations
 from collections import deque
+
+BED_X_MIN_MM = 0.0
+BED_X_MAX_MM = 218.0
+BED_Y_MIN_MM = 0.0
+BED_Y_MAX_MM = 300.0
+GRAVEYARD_COLUMNS = 12
+GRAVEYARD_ROWS = 2
+GRAVEYARD_TOTAL_SLOTS = GRAVEYARD_COLUMNS * GRAVEYARD_ROWS
+GRAVEYARD_FIRST_X_MM = 10.0
+GRAVEYARD_STEP_X_MM = 18.0
+INITIAL_RESERVE_PIECE_TYPES = {
+    16: "queen",
+    17: "queen",
+    18: "rook",
+    19: "knight",
+    20: "queen",
+    21: "queen",
+    22: "rook",
+    23: "knight",
+}
+INITIAL_RESERVE_COLORS = {
+    16: "white",
+    17: "white",
+    18: "white",
+    19: "white",
+    20: "black",
+    21: "black",
+    22: "black",
+    23: "black",
+}
+# The eight starting spares occupy these slots, leaving 16 empty for captures.
+INITIAL_RESERVE_COUNT = len(INITIAL_RESERVE_PIECE_TYPES)
+GRAVEYARD_CAPTURE_CAPACITY = GRAVEYARD_TOTAL_SLOTS - INITIAL_RESERVE_COUNT
 
 
 class PathUnavailable(ValueError):
@@ -18,12 +51,31 @@ def grid(square: str) -> tuple[int, int]:
     return ord(square[0]) - ord("a"), int(square[1]) - 1
 
 def capture_slot_coord(slot_index: int) -> tuple[int, int]:
-    """Devuelve hasta 16 huecos de cementerio: 0..7 derecha (gx=8), 8..15 izquierda (gx=-1)."""
+    """Return a legacy off-board grid location for non-overhead routes."""
     if 0 <= slot_index < 8:
         return (8, slot_index)
     if 8 <= slot_index < 16:
         return (-1, slot_index - 8)
     raise PathUnavailable("Capture storage full (16/16 slots used)")
+
+
+def graveyard_slot_xy(slot_index: int, cell_size_mm: float = 27.5,
+                      origin_y_mm: float = 18.75,
+                      first_x_mm: float = GRAVEYARD_FIRST_X_MM,
+                      step_x_mm: float = GRAVEYARD_STEP_X_MM,
+                      columns: int = GRAVEYARD_COLUMNS,
+                      rows: int = GRAVEYARD_ROWS) -> tuple[float, float]:
+    """Map a 0-based slot into two rows behind rank 8."""
+    if not (0 <= slot_index < columns * rows):
+        raise PathUnavailable(f"Graveyard slot {slot_index} outside 0..{columns * rows - 1}")
+    if not (cell_size_mm > 0 and step_x_mm > 0 and columns > 0 and rows > 0):
+        raise PathUnavailable("Invalid graveyard geometry")
+    row, col = divmod(slot_index, columns)
+    x_mm = first_x_mm + col * step_x_mm
+    y_mm = origin_y_mm + (8.5 + row) * cell_size_mm
+    if not (BED_X_MIN_MM <= x_mm <= BED_X_MAX_MM and BED_Y_MIN_MM <= y_mm <= BED_Y_MAX_MM):
+        raise PathUnavailable(f"Graveyard slot {slot_index} at ({x_mm:.1f}, {y_mm:.1f}) mm outside safe XY limits")
+    return round(x_mm, 2), round(y_mm, 2)
 
 
 def route(source: tuple[int, int], target: tuple[int, int], blocked: set[tuple[int, int]],
@@ -50,10 +102,10 @@ def route(source: tuple[int, int], target: tuple[int, int], blocked: set[tuple[i
             queue.append(nxt)
     raise PathUnavailable(f"No collision-free square-center path from {source} to {target}")
 
-def logical_to_bed_mm(gx: int, gy: int, cell_size_mm: float = 25.0,
-                      origin_x_mm: float = 45.0, origin_y_mm: float = 70.0,
+def logical_to_bed_mm(gx: int, gy: int, cell_size_mm: float = 27.5,
+                      origin_x_mm: float = -1.0, origin_y_mm: float = 18.75,
                       board_color: str = "white") -> tuple[float, float]:
-    """Traduce (gx in -1..8, gy in 0..7) al plano 290x290 mm rotando 180° si board_color == 'black'."""
+    """Map square centers from the outer corner of a1, rotating 180° for black."""
     if not (0 <= gy <= 7):
         raise PathUnavailable(f"Grid Y {gy} outside playable rows 0..7")
 
@@ -71,9 +123,13 @@ def logical_to_bed_mm(gx: int, gy: int, cell_size_mm: float = 25.0,
         raise PathUnavailable(f"Grid X {gx} outside board and cemeteries (-1..8)")
 
     y_mm = origin_y_mm + (phys_gy + 0.5) * cell_size_mm
-    if not (0.0 <= x_mm <= 300.0 and 0.0 <= y_mm <= 300.0):
-        raise PathUnavailable(f"Coordinate ({x_mm:.1f}, {y_mm:.1f}) mm outside 300x300 mm bed")
+    if not (BED_X_MIN_MM <= x_mm <= BED_X_MAX_MM and BED_Y_MIN_MM <= y_mm <= BED_Y_MAX_MM):
+        raise PathUnavailable(f"Coordinate ({x_mm:.1f}, {y_mm:.1f}) mm outside safe XY limits")
     return round(x_mm, 2), round(y_mm, 2)
+
+
+def _build_metric_transfer(waypoints: list[dict], action: str) -> dict:
+    return {"type": "transfer", "action": action, "waypoints": waypoints}
 
 
 def _build_transfer(via: list[tuple[int, int]], cell_size_mm: float,
@@ -103,33 +159,89 @@ def _build_transfer(via: list[tuple[int, int]], cell_size_mm: float,
 
 
 def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = False,
-                 next_capture_slot: int = 0, overhead: bool = False,
-                 cell_size_mm: float = 25.0, origin_x_mm: float = 45.0,
-                 origin_y_mm: float = 70.0, board_color: str = "white") -> list[dict]:
+                 available_graveyard_slots: list[int] | None = None, overhead: bool = False,
+                 cell_size_mm: float = 27.5, origin_x_mm: float = -1.0,
+                 origin_y_mm: float = 18.75, board_color: str = "white",
+                 graveyard_first_x_mm: float = GRAVEYARD_FIRST_X_MM,
+                 graveyard_step_x_mm: float = GRAVEYARD_STEP_X_MM,
+                 graveyard_columns: int = GRAVEYARD_COLUMNS,
+                 graveyard_rows: int = GRAVEYARD_ROWS,
+                 promotion_piece: str | None = None,
+                 promotion_reserve_slot: int | None = None) -> list[dict]:
     """Genera los comandos físicos de pick & place para la Sidewinder X2."""
     blocked = {grid(square) for square in occupied}
     commands: list[dict] = []
-    slot = next_capture_slot
+    available_slots = list(range(GRAVEYARD_TOTAL_SLOTS)) if available_graveyard_slots is None else list(available_graveyard_slots)
+    if (len(available_slots) != len(set(available_slots))
+            or any(type(slot) is not int or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
+                   for slot in available_slots)):
+        raise PathUnavailable("Invalid available graveyard slots")
+    available_slots.sort()
+    legacy_capture_slot = 0
 
     for removal in actions.get("removals", []):
         if not allow_offboard:
             raise PathUnavailable("Captures require an explicitly calibrated offboard capture bay")
         frm = grid(removal["at"])
-        to = capture_slot_coord(slot)
         if frm not in blocked:
             raise PathUnavailable(f"Expected a captured piece at {removal['at']}")
         blocked.remove(frm)
-        via = [frm, to] if overhead else route(frm, to, blocked, allow_offboard=True)
-        commands.append(_build_transfer(via, cell_size_mm, origin_x_mm, origin_y_mm,
-                                        action="capture", overhead=overhead, board_color=board_color))
-        blocked.add(to)
-        slot += 1
-
+        if overhead:
+            if not available_slots:
+                raise PathUnavailable("Capture graveyard full; no empty physical slot remains")
+            slot = available_slots.pop(0)
+            source_x, source_y = logical_to_bed_mm(
+                *frm, cell_size_mm, origin_x_mm, origin_y_mm, board_color)
+            dest_x, dest_y = graveyard_slot_xy(
+                slot, cell_size_mm, origin_y_mm, graveyard_first_x_mm,
+                graveyard_step_x_mm, graveyard_columns, graveyard_rows)
+            commands.append(_build_metric_transfer([
+                {"x": frm[0], "y": frm[1], "x_mm": source_x, "y_mm": source_y},
+                {"slot": slot, "x_mm": dest_x, "y_mm": dest_y,
+                 "retreat_mm": 12.0},
+            ], "capture"))
+        else:
+            to = capture_slot_coord(legacy_capture_slot)
+            via = route(frm, to, blocked, allow_offboard=True)
+            commands.append(_build_transfer(via, cell_size_mm, origin_x_mm, origin_y_mm,
+                                            action="capture", overhead=False, board_color=board_color))
+            blocked.add(to)
+            legacy_capture_slot += 1
     for move in actions.get("moves", []):
         frm, to = grid(move["from"]), grid(move["to"])
         if frm not in blocked or to in blocked:
             raise PathUnavailable(f"Physical occupancy conflict {move['from']} -> {move['to']}")
         blocked.remove(frm)
+        if promotion_reserve_slot is not None:
+            if not overhead or promotion_piece is None:
+                raise PathUnavailable("Automatic promotion requires an overhead promotion piece")
+            if not 0 <= promotion_reserve_slot < GRAVEYARD_TOTAL_SLOTS:
+                raise PathUnavailable("Promotion piece slot outside the graveyard")
+            if promotion_reserve_slot in available_slots:
+                raise PathUnavailable("Promotion piece slot is marked empty")
+            if promotion_piece not in {"queen", "rook", "bishop", "knight"}:
+                raise PathUnavailable("Invalid promotion piece type")
+            source_x, source_y = logical_to_bed_mm(
+                *frm, cell_size_mm, origin_x_mm, origin_y_mm, board_color)
+            dest_x, dest_y = logical_to_bed_mm(
+                *to, cell_size_mm, origin_x_mm, origin_y_mm, board_color)
+            reserve_x, reserve_y = graveyard_slot_xy(
+                promotion_reserve_slot, cell_size_mm, origin_y_mm,
+                graveyard_first_x_mm, graveyard_step_x_mm,
+                graveyard_columns, graveyard_rows)
+            commands.append(_build_metric_transfer([
+                {"graveyard_slot": promotion_reserve_slot,
+                 "x_mm": reserve_x, "y_mm": reserve_y, "approach_mm": 12.0},
+                {"x": to[0], "y": to[1], "x_mm": dest_x, "y_mm": dest_y,
+                 "retreat_mm": 12.0},
+            ], "promotion_reserve"))
+            commands.append(_build_metric_transfer([
+                {"x": frm[0], "y": frm[1], "x_mm": source_x, "y_mm": source_y},
+                {"slot": promotion_reserve_slot, "x_mm": reserve_x, "y_mm": reserve_y,
+                 "retreat_mm": 12.0},
+            ], "promotion_pawn"))
+            blocked.add(to)
+            continue
         via = [frm, to] if overhead else route(frm, to, blocked, allow_offboard=allow_offboard)
         commands.append(_build_transfer(via, cell_size_mm, origin_x_mm, origin_y_mm,
                                         action="move", overhead=overhead, board_color=board_color))

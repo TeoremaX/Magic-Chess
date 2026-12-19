@@ -19,15 +19,16 @@ pre{white-space:pre-wrap;background:#1f2937;padding:18px;border-radius:10px}butt
 <body><h1>Magic Chess</h1><p>El ESP32 realiza el movimiento; Python confirma la partida. Ninguna orden de motor se inicia aquí sin sensores sincronizados.</p>
 <label>Token de administrador (obligatorio): <input type="password" id="token" autocomplete="off" placeholder="MAGIC_ADMIN_TOKEN"></label>
 <p id="help">Busca el valor de <code>MAGIC_ADMIN_TOKEN</code> en tu archivo .env. No lo compartas. Introduce el token y pulsa «Actualizar estado».</p><div>
-<button onclick="reload()">Actualizar estado</button><button onclick="homeMotors()">Homing (si está calibrado)</button><button onclick="confirmMove()">Confirmar jugada física</button>
-<input id="uci" placeholder="UCI para ambigüedad: a7a8q"><button onclick="promotion()">Confirmar cambio de pieza coronada</button><button onclick="recover()">Confirmar recuperación manual</button></div>
+<button onclick="reload()">Actualizar estado</button><button disabled title="Fijar coordenadas manualmente en Klipper; G28 está deshabilitado">Homing automático deshabilitado</button><button onclick="confirmMove()">Confirmar jugada física</button>
+<input id="uci" placeholder="UCI para ambigüedad: a7a8q"><button onclick="promotion()">Confirmar cambio de pieza coronada</button><button onclick="recover()">Confirmar recuperación manual</button><button onclick="clearGraveyard()">Reiniciar inventario del cementerio</button></div>
 <pre id="out">Cargando...</pre><script>
 async function api(url, method='GET', payload=null){let token=document.getElementById('token').value.trim();if(!token)throw Error('Introduce primero el token de administrador definido en .env.');let headers={'Content-Type':'application/json','X-Magic-Token':token};
 let response=await fetch(url,{method,headers,body:payload?JSON.stringify(payload):null});let data=await response.json();if(!response.ok){if(response.status===401)throw Error('Token incorrecto. Comprueba MAGIC_ADMIN_TOKEN en .env y reinicia el servidor si lo has cambiado.');throw Error(JSON.stringify(data))}return data;}
 async function show(f){try{document.getElementById('out').textContent=JSON.stringify(await f(),null,2)}catch(e){document.getElementById('out').textContent=e.message}}
-function reload(){show(()=>api('/api/state'))}function homeMotors(){show(()=>api('/api/home','POST',{}))}function confirmMove(){show(()=>api('/api/confirm','POST',{uci:document.getElementById('uci').value||null}))}
+function reload(){show(()=>api('/api/state'))}function confirmMove(){show(()=>api('/api/confirm','POST',{uci:document.getElementById('uci').value||null}))}
 function promotion(){show(()=>api('/api/promotion/confirm','POST',{}))}
-function recover(){show(()=>api('/api/recover','POST',{}))}</script></body></html>'''
+function recover(){show(()=>api('/api/recover','POST',{}))}
+function clearGraveyard(){if(!window.confirm('Confirma que retiraste las piezas capturadas y devolviste las ocho reservas a sus posiciones iniciales.'))return;show(()=>api('/api/cemetery/clear','POST',{confirm:true}))}</script></body></html>'''
 
 
 class ConfirmRequest(BaseModel):
@@ -36,6 +37,10 @@ class ConfirmRequest(BaseModel):
 
 class ExternalMoveRequest(BaseModel):
     uci: str
+
+
+class ClearGraveyardRequest(BaseModel):
+    confirm: bool = False
 
 
 def create_app(session, engine_action=None, azure_adapter=None):
@@ -93,6 +98,17 @@ def create_app(session, engine_action=None, azure_adapter=None):
         check(x_magic_token)
         try:
             session.reset_new_game()
+            return session.status()
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/cemetery/clear")
+    def clear_graveyard(req: ClearGraveyardRequest, x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        if not req.confirm:
+            raise HTTPException(status_code=400, detail="Explicit graveyard-clear confirmation is required")
+        try:
+            session.clear_graveyard_after_inspection()
             return session.status()
         except (SessionError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

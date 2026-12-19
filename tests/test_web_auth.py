@@ -2,12 +2,17 @@
 import pytest
 pytest.importorskip("chess")
 from fastapi import HTTPException
-from server_python.web_app import HTML, create_app
+from server_python.web_app import ClearGraveyardRequest, HTML, create_app
 
 
 class FakeSession:
+    graveyard_cleared = False
+
     def status(self):
         return {"mode": "local", "sensor_connected": False}
+
+    def clear_graveyard_after_inspection(self):
+        self.graveyard_cleared = True
 
 
 def state_handler(app):
@@ -36,3 +41,20 @@ def test_ui_explains_required_token_without_initial_request():
     assert "Token de administrador (obligatorio)" in HTML
     assert "Introduce primero el token" in HTML
     assert "reload();</script>" not in HTML
+
+
+def test_cemetery_clear_requires_admin_confirmation(monkeypatch):
+    monkeypatch.setenv("MAGIC_ADMIN_TOKEN", "secret-value-for-test")
+    session = FakeSession()
+    clear = next(
+        route.endpoint for route in create_app(session).routes
+        if getattr(route, "path", None) == "/api/cemetery/clear"
+    )
+
+    with pytest.raises(HTTPException) as error:
+        clear(req=ClearGraveyardRequest(confirm=False), x_magic_token="secret-value-for-test")
+    assert error.value.status_code == 400
+    assert not session.graveyard_cleared
+
+    clear(req=ClearGraveyardRequest(confirm=True), x_magic_token="secret-value-for-test")
+    assert session.graveyard_cleared

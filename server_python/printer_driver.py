@@ -1,23 +1,21 @@
-"""USB Serial Marlin driver and interchangeable overhead actuator (Gripper / Magnet)."""
+"""Klipper/Moonraker driver and interchangeable overhead actuator."""
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
+import json
 import logging
-import threading
 import time
 from typing import Callable
-
-try:
-    import serial
-except ImportError:  # Permite importar el módulo en tests sin pyserial instalado
-    serial = None
+import urllib.error
+import urllib.request
 
 from server_python.config import Settings
 
 LOG = logging.getLogger(__name__)
 
 BED_MIN_MM = 0.0
-BED_MAX_MM = 300.0
+BED_MAX_X_MM = 218.0
+BED_MAX_Y_MM = 300.0
 Z_MAX_MM = 380.0
 
 
@@ -46,9 +44,9 @@ class StaticForkActuator(BaseActuator):
 
 
 class ServoGripper(BaseActuator):
-    """Pinza accionada por servomotor (comando M280 de Marlin o callback MQTT/GPIO)."""
+    """Pinza accionada por servomotor con el comando M280 de Klipper."""
 
-    def __init__(self, printer: "MarlinPrinter", servo_index: int = 0,
+    def __init__(self, printer: "KlipperPrinter", servo_index: int = 0,
                  open_angle: int = 110, closed_angle: int = 25, settle_sec: float = 0.35):
         self.printer = printer
         self.servo_index = servo_index
@@ -66,9 +64,9 @@ class ServoGripper(BaseActuator):
 
 
 class OverheadMagnet(BaseActuator):
-    """Electroimán superior conectado a salida auxiliar/ventilador de Marlin (M106/M107)."""
+    """Electroimán superior conectado a una salida auxiliar de Klipper."""
 
-    def __init__(self, printer: "MarlinPrinter", pwm_power: int = 255, settle_sec: float = 0.2):
+    def __init__(self, printer: "KlipperPrinter", pwm_power: int = 255, settle_sec: float = 0.2):
         self.printer = printer
         self.pwm_power = pwm_power
         self.settle_sec = settle_sec
@@ -82,17 +80,12 @@ class OverheadMagnet(BaseActuator):
         time.sleep(self.settle_sec)
 
 
-class MarlinPrinter:
-    """Controlador G-Code sobre USB Serial para la Artillery Sidewinder X2 (300x300 mm)."""
+class KlipperPrinter:
+    """Send G-code to Klipper through Moonraker's local HTTP API."""
 
     def __init__(self, settings: Settings):
-        if serial is None:
-            raise PrinterError("pyserial no está instalado; ejecuta 'pip install pyserial'")
         self.settings = settings
-        self._serial_lock = threading.Lock()
-        self.ser = serial.Serial(settings.printer_port, settings.printer_baud, timeout=3.0)
-        time.sleep(2.0)  # Esperar reinicio de la placa tras abrir puerto serie
-        self._flush_startup()
+        self.moonraker_url = settings.moonraker_url.rstrip("/")
 
         if settings.actuator_type == "static_fork":
             self.actuator: BaseActuator = StaticForkActuator()
@@ -101,67 +94,102 @@ class MarlinPrinter:
         else:
             self.actuator = ServoGripper(self)
 
-    def _flush_startup(self) -> None:
-        with self._serial_lock:
-            while self.ser.in_waiting:
-                self.ser.readline()
-
     def close(self) -> None:
-        with self._serial_lock:
-            if self.ser and self.ser.is_open:
-                self.ser.close()
+        pass
+
+    def _request_json(self, path: str, method: str, payload: dict | None = None,
+                      timeout_sec: float = 30.0) -> dict:
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        headers = {} if payload is None else {"Content-Type": "application/json"}
+        request = urllib.request.Request(
+            f"{self.moonraker_url}{path}",
+            data=data,
+            headers=headers,
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout_sec) as response:
+                body = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise PrinterError(f"Moonraker rejected {method} {path} (HTTP {exc.code}): {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise PrinterError(f"Cannot reach Moonraker at {self.moonraker_url}: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise PrinterError(f"Timeout waiting for Moonraker {method} {path}") from exc
+        try:
+            result = json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise PrinterError("Moonraker returned invalid JSON") from exc
+        if not isinstance(result, dict):
+            raise PrinterError("Moonraker returned an unexpected JSON response")
+        if result.get("error"):
+            raise PrinterError(f"Moonraker error on {method} {path}: {result['error']}")
+        return result
 
     def send_gcode(self, cmd: str, timeout_sec: float = 30.0) -> None:
         clean = cmd.strip()
-        if not clean:
-            return
-        with self._serial_lock:
-            self.ser.write(f"{clean}\n".encode("utf-8"))
-            deadline = time.monotonic() + timeout_sec
-            while time.monotonic() < deadline:
-                raw = self.ser.readline().decode("utf-8", errors="ignore").strip()
-                if not raw:
-                    continue
-                if raw.startswith("Error:") or "M999" in raw or "Printer halted" in raw:
-                    raise PrinterError(f"Marlin error on '{clean}': {raw}")
-                if raw == "ok" or raw.startswith("ok "):
-                    return
-            raise PrinterError(f"Timeout waiting for Marlin 'ok' on '{clean}'")
+        if clean:
+            self._request_json(
+                "/printer/gcode/script", "POST", {"script": clean}, timeout_sec
+            )
+
+    def verify_homed_axes(self) -> None:
+        result = self._request_json("/printer/objects/query?toolhead", "GET", timeout_sec=5.0)
+        data = result.get("result")
+        status = data.get("status") if isinstance(data, dict) else None
+        toolhead = status.get("toolhead") if isinstance(status, dict) else None
+        if not isinstance(toolhead, dict):
+            raise PrinterError("Moonraker response did not include Klipper toolhead status")
+        homed_axes = toolhead.get("homed_axes")
+        if not isinstance(homed_axes, str) or not set("xyz").issubset(homed_axes):
+            raise PrinterError(
+                "Klipper X/Y/Z coordinates are not initialized; set safe coordinates manually "
+                "with SET_KINEMATIC_POSITION before motion"
+            )
 
     def home(self) -> None:
-        """Auto-home inicial, límites suaves y subida a altura segura Z."""
-        self.send_gcode("G21")  # Milímetros
-        self.send_gcode("G90")  # Coordenadas absolutas
-        self.send_gcode("M204 P250 T250")  # Aceleración suave para no volcar piezas
-        self.send_gcode("G28", timeout_sec=60.0)
-        self.move_z(self.settings.z_travel_safe)
-        self.actuator.release()
+        raise PrinterError(
+            "Automatic homing is disabled: establish safe Klipper X/Y/Z coordinates manually before motion"
+        )
 
-    def move_z(self, z_mm: float) -> None:
-        if not (0.0 <= z_mm <= Z_MAX_MM):
-            raise PrinterError(f"Z target {z_mm} mm out of safe bounds")
-        self.send_gcode(f"G1 Z{z_mm:.2f} F{self.settings.z_feedrate}")
+    def _machine_z_target(self, z_mm: float) -> float:
+        machine_z = z_mm + self.settings.tool_offset_z_mm
+        if not (0.0 <= machine_z <= Z_MAX_MM):
+            raise PrinterError(f"Z target {machine_z} mm is outside safe Z bounds after tool offset")
+        return machine_z
+
+    def move_z(self, z_mm: float, feedrate: int | None = None) -> None:
+        machine_z = self._machine_z_target(z_mm)
+        z_feedrate = self.settings.z_feedrate if feedrate is None else feedrate
+        self.send_gcode(f"G1 Z{machine_z:.2f} F{z_feedrate}")
         self.send_gcode("M400")
 
-    def move_xy_board(self, board_x_mm: float, board_y_mm: float) -> None:
-        """Mueve el cabezal compensando el offset físico de la pinza/imán."""
+    def _machine_xy_target(self, board_x_mm: float, board_y_mm: float) -> tuple[float, float]:
         target_x = board_x_mm - self.settings.tool_offset_x
         target_y = board_y_mm - self.settings.tool_offset_y
-        if not (BED_MIN_MM <= target_x <= BED_MAX_MM and BED_MIN_MM <= target_y <= BED_MAX_MM):
+        if not (BED_MIN_MM <= target_x <= BED_MAX_X_MM and BED_MIN_MM <= target_y <= BED_MAX_Y_MM):
             raise PrinterError(
-                f"Target ({target_x:.1f}, {target_y:.1f}) mm exceeds 300x300 bed after tool offset"
+                f"Target ({target_x:.1f}, {target_y:.1f}) mm exceeds safe XY range "
+                f"X=[{BED_MIN_MM:.0f},{BED_MAX_X_MM:.0f}], Y=[{BED_MIN_MM:.0f},{BED_MAX_Y_MM:.0f}]"
             )
-        self.send_gcode(f"G1 X{target_x:.2f} Y{target_y:.2f} F{self.settings.xy_feedrate}")
+        return target_x, target_y
+
+    def move_xy_board(self, board_x_mm: float, board_y_mm: float,
+                      feedrate: int | None = None) -> None:
+        """Move the tool point, checking the carriage position after configured offsets."""
+        target_x, target_y = self._machine_xy_target(board_x_mm, board_y_mm)
+        xy_feedrate = self.settings.xy_feedrate if feedrate is None else feedrate
+        self.send_gcode(f"G1 X{target_x:.2f} Y{target_y:.2f} F{xy_feedrate}")
         self.send_gcode("M400")
 
     def park(self) -> None:
-        """Aparta el cabezal a la esquina trasera derecha para despejar el tablero."""
+        """Park at the center of the safe X travel, away from the Z brackets."""
         self.move_z(self.settings.z_travel_safe)
-        self.send_gcode(f"G1 X290.00 Y290.00 F{self.settings.xy_feedrate}")
-        self.send_gcode("M400")
+        self.move_xy_board(self.settings.park_x_mm, self.settings.park_y_mm)
 
     def execute_transfer(self, waypoints: list[dict], park_after: bool = True) -> None:
-        """Recoge la pieza en waypoints[0] y la deposita en waypoints[-1] por arriba."""
+        """Transfer with the configured actuator; static fork enters/exits one cell."""
         if len(waypoints) < 2:
             raise PrinterError("Transfer requires at least origin and destination waypoints")
         origin = waypoints[0]
@@ -172,28 +200,58 @@ class MarlinPrinter:
             oy = float(origin["y_mm"])
             dx = float(dest["x_mm"])
             dy = float(dest["y_mm"])
-            sx = self.settings.fork_slide_x_mm
-            sy = self.settings.fork_slide_y_mm
+            cell_size = self.settings.cell_size_mm
+            approach = float(origin.get("approach_mm", cell_size))
+            retreat = float(dest.get("retreat_mm", self.settings.fork_release_retreat_y_mm))
+            lift_z = max(
+                self.settings.z_travel_safe,
+                self.settings.z_grab_height + self.settings.z_lift_after_pick_mm,
+            )
+            if not cell_size > 0:
+                raise PrinterError("Fork approach requires a positive cell size")
+            if not approach > 0 or not retreat > 0:
+                raise PrinterError("Fork approach and release distances must be positive")
+            for z_mm in (self.settings.z_travel_safe, self.settings.z_grab_height, lift_z):
+                self._machine_z_target(z_mm)
+            for x_mm, y_mm in (
+                (ox, oy - approach),
+                (ox, oy),
+                (dx, dy),
+                (dx, dy - retreat),
+            ):
+                self._machine_xy_target(x_mm, y_mm)
 
-            self.move_z(self.settings.z_travel_safe)
-            self.move_xy_board(ox - sx, oy - sy)
-            self.move_z(self.settings.z_grab_height)
-            self.move_xy_board(ox, oy)
-            self.move_z(self.settings.z_travel_safe)
+            self.send_gcode("G21")
+            self.send_gcode("G90")
+            self.move_z(self.settings.z_travel_safe, self.settings.fork_z_feedrate)
+            self.move_xy_board(ox, oy - approach, self.settings.fork_xy_travel_feedrate)
+            self.move_z(self.settings.z_grab_height, self.settings.fork_z_feedrate)
+            self.move_xy_board(ox, oy, self.settings.fork_xy_approach_feedrate)
+            self.move_z(lift_z, self.settings.fork_z_feedrate)
 
-            self.move_xy_board(dx, dy)
-            self.move_z(self.settings.z_grab_height)
-            self.move_xy_board(dx - sx, dy - sy)
-            self.move_z(self.settings.z_travel_safe)
+            self.move_xy_board(dx, dy, self.settings.fork_xy_travel_feedrate)
+            self.move_z(self.settings.z_grab_height, self.settings.fork_z_feedrate)
+            self.move_xy_board(dx, dy - retreat, self.settings.fork_xy_release_feedrate)
+            self.move_z(self.settings.z_travel_safe, self.settings.fork_z_feedrate)
         else:
+            ox = float(origin["x_mm"])
+            oy = float(origin["y_mm"])
+            dx = float(dest["x_mm"])
+            dy = float(dest["y_mm"])
+            self._machine_z_target(self.settings.z_travel_safe)
+            self._machine_z_target(self.settings.z_grab_height)
+            self._machine_xy_target(ox, oy)
+            self._machine_xy_target(dx, dy)
+            self.send_gcode("G21")
+            self.send_gcode("G90")
             self.actuator.release()
             self.move_z(self.settings.z_travel_safe)
-            self.move_xy_board(float(origin["x_mm"]), float(origin["y_mm"]))
+            self.move_xy_board(ox, oy)
             self.move_z(self.settings.z_grab_height)
             self.actuator.grab()
             self.move_z(self.settings.z_travel_safe)
 
-            self.move_xy_board(float(dest["x_mm"]), float(dest["y_mm"]))
+            self.move_xy_board(dx, dy)
             self.move_z(self.settings.z_grab_height)
             self.actuator.release()
             self.move_z(self.settings.z_travel_safe)
@@ -202,14 +260,17 @@ class MarlinPrinter:
             self.park()
 
 
+MarlinPrinter = KlipperPrinter
+
+
 class PrinterMotorWorker:
-    """Puente entre los topics MQTT internos de GameSession y MarlinPrinter."""
+    """Bridge between GameSession's internal MQTT topics and Klipper."""
 
     def __init__(self, settings: Settings, status_publish: Callable[[dict], None]):
         self.settings = settings
         self.status_publish = status_publish
-        self.printer = MarlinPrinter(settings)
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="marlin-worker")
+        self.printer = KlipperPrinter(settings)
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="klipper-worker")
 
     def handle_command(self, cmd: dict) -> None:
         if cmd.get("event_type") != "motor_command":
@@ -224,13 +285,16 @@ class PrinterMotorWorker:
             if cmd_type == "home":
                 self.printer.home()
             elif cmd_type == "transfer":
+                if not self.settings.motion_calibrated:
+                    raise PrinterError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
+                self.printer.verify_homed_axes()
                 is_capture = cmd.get("action") == "capture"
                 self.printer.execute_transfer(cmd.get("waypoints", []), park_after=not is_capture)
             else:
                 raise PrinterError(f"Unsupported motor command type: {cmd_type}")
             self.status_publish({"command_id": command_id, "state": "completed"})
         except Exception as exc:
-            LOG.exception("Marlin command failed: %s", cmd_type)
+            LOG.exception("Klipper command failed: %s", cmd_type)
             self.status_publish({"command_id": command_id, "state": "error", "detail": str(exc)})
 
     def stop(self) -> None:

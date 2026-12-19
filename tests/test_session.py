@@ -1,3 +1,4 @@
+import json
 import pytest
 chess = pytest.importorskip("chess")
 from types import SimpleNamespace
@@ -106,3 +107,224 @@ def test_remote_promotion_waits_for_piece_change(tmp_path):
     assert s.status()["pending"]["state"] == "awaiting_promotion_confirmation"
     s.confirm_promotion_swap()
     assert s.history == ["a7a8q"]
+
+
+def test_external_promotion_uses_matching_reserved_piece(tmp_path):
+    cfg = config(tmp_path)
+    cfg.allow_offboard = True
+    cfg.cell_size_mm = 27.5
+    cfg.board_origin_x_mm = -1.0
+    cfg.board_origin_y_mm = 18.75
+    cfg.promotion_auto_enabled = True
+    sent = []
+    s = GameSession(cfg, motor_publish=sent.append)
+    s.board = chess.Board("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")
+    s.receive_sensors(sensor_message(occupied_squares(s.board), 1))
+
+    s.accept_external("a7a8q", "engine")
+
+    assert sent[0]["action"] == "promotion_reserve"
+    assert sent[0]["waypoints"][0]["graveyard_slot"] == 16
+    assert s.capture_slot == 0
+    assert s.promotion_reserve_used_slots == set()
+    assert s.graveyard_inventory[16]["piece_type"] == "queen"
+    assert s.graveyard_inventory[16]["status"] == "in_transit"
+    assert s.graveyard_inventory[16]["pending_replacement"]["piece_type"] == "pawn"
+    recovered = GameSession(cfg)
+    assert recovered.capture_slot == 0
+    assert recovered.promotion_reserve_used_slots == set()
+    assert recovered.graveyard_inventory[16]["status"] == "needs_inspection"
+    assert 16 in recovered.promotion_reserve_uncertain_slots
+    assert "manual inspection required" in recovered.error
+    s.receive_motor_status({"command_id": sent[0]["command_id"], "state": "completed"})
+    assert sent[-1]["action"] == "promotion_pawn"
+    assert sent[-1]["waypoints"][-1]["slot"] == 16
+    s.receive_motor_status({"command_id": sent[-1]["command_id"], "state": "completed"})
+
+    after = s.board.copy()
+    after.push_uci("a7a8q")
+    s.receive_sensors(sensor_message(occupied_squares(after), 2))
+    assert s.history == ["a7a8q"]
+    assert s.promotion_reserve_used_slots == set()
+    assert s.capture_slot == 0
+    assert s.graveyard_inventory[16]["piece_type"] == "pawn"
+    assert s.graveyard_inventory[16]["status"] == "placed"
+
+
+def test_captured_piece_identity_is_persisted_by_graveyard_slot(tmp_path):
+    cfg = config(tmp_path)
+    cfg.allow_offboard = True
+    cfg.cell_size_mm = 27.5
+    cfg.board_origin_x_mm = -1.0
+    cfg.board_origin_y_mm = 18.75
+    sent = []
+    s = GameSession(cfg, motor_publish=sent.append)
+    s.board = chess.Board()
+    s.board.push_uci("e2e4")
+    s.board.push_uci("d7d5")
+    s.history = ["e2e4", "d7d5"]
+    s.receive_sensors(sensor_message(occupied_squares(s.board), 1))
+
+    s.accept_external("e4d5", "engine")
+
+    assert s.graveyard_inventory[0] == {
+        "piece_type": "pawn",
+        "color": "black",
+        "source_square": "d5",
+        "move_uci": "e4d5",
+        "source": "capture",
+        "status": "in_transit",
+    }
+    assert s.status()["graveyard_inventory"][0]["x_mm"] == 10.0
+    assert s.status()["graveyard_inventory"][0]["y_mm"] == 252.5
+
+    s.receive_motor_status({"command_id": sent[0]["command_id"], "state": "completed"})
+    s.receive_motor_status({"command_id": sent[1]["command_id"], "state": "completed"})
+    after = s.board.copy()
+    after.push_uci("e4d5")
+    s.receive_sensors(sensor_message(occupied_squares(after), 2))
+    assert s.graveyard_inventory[0]["status"] == "placed"
+    with open(cfg.storage_file, encoding="utf-8") as file:
+        saved = json.load(file)
+    assert saved["graveyard_inventory"]["0"]["piece_type"] == "pawn"
+    assert saved["graveyard_inventory"]["0"]["color"] == "black"
+    assert saved["graveyard_inventory"]["0"]["status"] == "placed"
+    restored = GameSession(cfg)
+    assert restored.history == ["e2e4", "d7d5", "e4d5"]
+    assert restored.graveyard_inventory[0]["piece_type"] == "pawn"
+    assert restored.graveyard_inventory[0]["status"] == "placed"
+
+
+def test_black_promotion_uses_black_reserve_slot(tmp_path):
+    cfg = config(tmp_path)
+    cfg.allow_offboard = True
+    cfg.cell_size_mm = 27.5
+    cfg.board_origin_x_mm = -1.0
+    cfg.board_origin_y_mm = 18.75
+    cfg.promotion_auto_enabled = True
+    sent = []
+    s = GameSession(cfg, motor_publish=sent.append)
+    s.board = chess.Board("4k3/8/8/8/8/8/p7/4K3 b - - 0 1")
+    s.receive_sensors(sensor_message(occupied_squares(s.board), 1))
+
+    s.accept_external("a2a1q", "engine")
+
+    assert sent[0]["action"] == "promotion_reserve"
+    s.receive_motor_status({"command_id": sent[0]["command_id"], "state": "completed"})
+    assert sent[1]["action"] == "promotion_pawn"
+    assert sent[0]["waypoints"][0]["graveyard_slot"] == 20
+    assert s.graveyard_inventory[20]["color"] == "black"
+    assert s.promotion_reserve_used_slots == set()
+
+
+def test_captured_queen_can_be_reused_for_matching_promotion(tmp_path):
+    cfg = config(tmp_path)
+    cfg.allow_offboard = True
+    cfg.cell_size_mm = 27.5
+    cfg.board_origin_x_mm = -1.0
+    cfg.board_origin_y_mm = 18.75
+    cfg.promotion_auto_enabled = True
+    sent = []
+    s = GameSession(cfg, motor_publish=sent.append)
+    s.graveyard_inventory[0] = {
+        "piece_type": "queen",
+        "color": "white",
+        "source_square": "d5",
+        "move_uci": "e4d5",
+        "source": "capture",
+        "status": "placed",
+    }
+    s.board = chess.Board("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")
+    s.receive_sensors(sensor_message(occupied_squares(s.board), 1))
+
+    s.accept_external("a7a8q", "engine")
+
+    assert sent[0]["action"] == "promotion_reserve"
+    assert sent[0]["waypoints"][0]["graveyard_slot"] == 0
+    assert s.graveyard_inventory[0]["pending_replacement"]["piece_type"] == "pawn"
+    recovered = GameSession(cfg)
+    assert recovered.graveyard_inventory[0]["status"] == "needs_inspection"
+    assert 0 in recovered.promotion_reserve_uncertain_slots
+    s.receive_motor_status({"command_id": sent[0]["command_id"], "state": "completed"})
+    assert sent[1]["action"] == "promotion_pawn"
+    s.receive_motor_status({"command_id": sent[1]["command_id"], "state": "completed"})
+    after = s.board.copy()
+    after.push_uci("a7a8q")
+    s.receive_sensors(sensor_message(occupied_squares(after), 2))
+
+    assert s.graveyard_inventory[0]["piece_type"] == "pawn"
+    assert s.graveyard_inventory[0]["source"] == "promotion_pawn"
+    assert s.status()["promotion_reserve_remaining_by_color"]["white"]["queen"] == 2
+
+
+def test_status_lists_reserve_piece_color_and_provisional_slot(tmp_path):
+    s = GameSession(config(tmp_path))
+
+    status = s.status()
+
+    white_queen = next(
+        reserve for reserve in status["promotion_reserves"]
+        if reserve["slot"] == 16
+    )
+    black_queen = next(
+        reserve for reserve in status["promotion_reserves"]
+        if reserve["slot"] == 20
+    )
+    assert (white_queen["piece_type"], white_queen["color"], white_queen["status"]) == (
+        "queen", "white", "available"
+    )
+    assert (black_queen["piece_type"], black_queen["color"], black_queen["status"]) == (
+        "queen", "black", "available"
+    )
+    assert status["promotion_reserve_remaining_by_color"] == {
+        "white": {"queen": 2, "rook": 1, "bishop": 0, "knight": 1},
+        "black": {"queen": 2, "rook": 1, "bishop": 0, "knight": 1},
+    }
+
+
+def test_new_game_does_not_reuse_graveyard_slots_until_explicitly_cleared(tmp_path):
+    cfg = config(tmp_path)
+    s = GameSession(cfg)
+    s.graveyard_inventory[0] = {
+        "piece_type": "pawn",
+        "color": "black",
+        "source_square": "a7",
+        "move_uci": "a7a8q",
+        "source": "capture",
+        "status": "placed",
+    }
+    s.capture_slot = 1
+    s.receive_sensors(sensor_message(occupied_squares(s.board), 1))
+
+    s.reset_new_game()
+
+    assert s.capture_slot == 1
+    assert s.graveyard_inventory[0]["piece_type"] == "pawn"
+    s.clear_graveyard_after_inspection()
+    assert s.capture_slot == 0
+    assert s.promotion_reserve_used_slots == set()
+    assert len(s.graveyard_inventory) == 8
+
+
+def test_legacy_graveyard_state_is_not_misread_as_promotion_stock(tmp_path):
+    cfg = config(tmp_path)
+    state = {
+        "board_id": "a",
+        "game_id": "test",
+        "moves": [],
+        "capture_slot": 17,
+        "promotion_reserve_used_slots": [20],
+        "board_color": "white",
+        "mode": "local",
+        "motion_in_flight": False,
+    }
+    with open(cfg.storage_file, "w", encoding="utf-8") as file:
+        json.dump(state, file)
+
+    s = GameSession(cfg)
+
+    assert s.capture_slot == 24
+    assert s.graveyard_untracked_slots == set(range(24))
+    assert 20 in s.promotion_reserve_uncertain_slots
+    assert s.status()["capture_slots_remaining"] == 0
+    assert "overlap promotion reserves" in s.error

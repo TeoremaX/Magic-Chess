@@ -1,11 +1,13 @@
 import io
 import json
+import urllib.error
 from unittest.mock import MagicMock, patch
 import chess
+import pytest
 
 from server_python.config import Settings
 from server_python.occupancy import occupied_squares
-from server_python.printer_driver import MarlinPrinter
+from server_python.printer_driver import MarlinPrinter, PrinterError, PrinterMotorWorker
 from server_python.serial_hmi_bridge import SerialHMIBridge
 from server_python.session_manager import GameSession
 
@@ -18,7 +20,7 @@ def test_black_board_rotation_plans_180_degree_coordinates(tmp_path):
         board_color="white",
         actuator_type="static_fork",
         printer_enabled=False,
-        cell_size_mm=25.0,
+        cell_size_mm=27.5,
         board_origin_x_mm=45.0,
         board_origin_y_mm=70.0,
         storage_file=str(tmp_path / "state.json"),
@@ -40,45 +42,141 @@ def test_black_board_rotation_plans_180_degree_coordinates(tmp_path):
     assert res["status"] == "scheduled"
     assert len(dispatched) == 1
     wp_origin, wp_dest = dispatched[0]["waypoints"]
-    # e2 (4,1) rotado 180° -> (3,6) => X=132.5 mm, Y=232.5 mm
-    assert (wp_origin["x_mm"], wp_origin["y_mm"]) == (132.5, 232.5)
-    # e4 (4,3) rotado 180° -> (3,4) => X=132.5 mm, Y=182.5 mm
-    assert (wp_dest["x_mm"], wp_dest["y_mm"]) == (132.5, 182.5)
+    # e2 (4,1) rotado 180° -> (3,6) => X=141.25 mm, Y=248.75 mm
+    assert (wp_origin["x_mm"], wp_origin["y_mm"]) == (141.25, 248.75)
+    # e4 (4,3) rotado 180° -> (3,4) => X=141.25 mm, Y=193.75 mm
+    assert (wp_dest["x_mm"], wp_dest["y_mm"]) == (141.25, 193.75)
 
 
-def test_static_fork_slide_sequence_gcode():
+def test_static_fork_full_cell_pick_and_place_sequence_gcode():
     settings = Settings(
         actuator_type="static_fork",
-        fork_slide_x_mm=0.0,
-        fork_slide_y_mm=9.0,
+        cell_size_mm=27.5,
         tool_offset_x=0.0,
         tool_offset_y=-28.0,
         z_travel_safe=62.0,
         z_grab_height=24.5,
+        z_lift_after_pick_mm=100.0,
     )
     sent_gcode = []
 
-    fake_serial = MagicMock()
-    fake_serial.in_waiting = 0
-    fake_serial.is_open = True
-    fake_serial.readline.return_value = b"ok\n"
+    def capture_command(command: str, *args, **kwargs):
+        sent_gcode.append(command)
 
-    def capture_write(data: bytes):
-        sent_gcode.append(data.decode("utf-8").strip())
-
-    fake_serial.write.side_effect = capture_write
-
-    with patch("server_python.printer_driver.serial.Serial", return_value=fake_serial):
-        printer = MarlinPrinter(settings)
+    printer = MarlinPrinter(settings)
+    with patch.object(printer, "send_gcode", side_effect=capture_command):
         printer.execute_transfer(
             [{"x_mm": 132.5, "y_mm": 232.5}, {"x_mm": 132.5, "y_mm": 182.5}],
             park_after=False,
         )
 
-    # Verifica aproximación desplazada (-9 mm en Y -> Y_bed = 223.5 + 28 = 251.5) antes de abrazar en Y_bed = 260.5
     xy_moves = [cmd for cmd in sent_gcode if cmd.startswith("G1 X")]
-    assert xy_moves[0].startswith("G1 X132.50 Y251.50")
-    assert xy_moves[1].startswith("G1 X132.50 Y260.50")
+    assert xy_moves == [
+        "G1 X132.50 Y233.00 F1800",
+        "G1 X132.50 Y260.50 F900",
+        "G1 X132.50 Y210.50 F1800",
+        "G1 X132.50 Y198.50 F3600",
+    ]
+    z_moves = [cmd for cmd in sent_gcode if cmd.startswith("G1 Z")]
+    assert z_moves == [
+        "G1 Z62.00 F300",
+        "G1 Z24.50 F300",
+        "G1 Z124.50 F300",
+        "G1 Z24.50 F300",
+        "G1 Z62.00 F300",
+    ]
+
+
+def test_static_fork_rejects_lift_outside_z_range_before_moving():
+    settings = Settings(
+        actuator_type="static_fork",
+        z_grab_height=300.0,
+        z_lift_after_pick_mm=100.0,
+    )
+    sent_gcode = []
+
+    printer = MarlinPrinter(settings)
+    with patch.object(printer, "send_gcode", side_effect=sent_gcode.append):
+        with pytest.raises(PrinterError, match="outside safe Z bounds"):
+            printer.execute_transfer(
+                [{"x_mm": 132.5, "y_mm": 232.5}, {"x_mm": 132.5, "y_mm": 182.5}],
+                park_after=False,
+            )
+
+    assert sent_gcode == []
+
+
+def test_moonraker_driver_posts_gcode_as_script():
+    printer = MarlinPrinter(Settings(moonraker_url="http://printer.local/"))
+    response = MagicMock()
+    response.read.return_value = b'{"result": ""}'
+    response.__enter__.return_value = response
+
+    with patch("server_python.printer_driver.urllib.request.urlopen", return_value=response) as request:
+        printer.send_gcode("G1 X10")
+
+    posted_request = request.call_args.args[0]
+    assert posted_request.full_url == "http://printer.local/printer/gcode/script"
+    assert posted_request.method == "POST"
+    assert json.loads(posted_request.data) == {"script": "G1 X10"}
+
+
+def test_moonraker_http_error_is_reported():
+    printer = MarlinPrinter(Settings(moonraker_url="http://printer.local"))
+    error = urllib.error.HTTPError(
+        "http://printer.local/printer/gcode/script",
+        400,
+        "Bad Request",
+        {},
+        io.BytesIO(b'{"error": "invalid G-code"}'),
+    )
+
+    with patch("server_python.printer_driver.urllib.request.urlopen", side_effect=error):
+        with pytest.raises(PrinterError, match="HTTP 400"):
+            printer.send_gcode("G1 X10")
+
+
+def test_moonraker_driver_requires_all_axes_to_be_initialized():
+    printer = MarlinPrinter(Settings(moonraker_url="http://printer.local"))
+    response = MagicMock()
+    response.read.return_value = b'{"result": {"status": {"toolhead": {"homed_axes": "xy"}}}}'
+    response.__enter__.return_value = response
+
+    with patch("server_python.printer_driver.urllib.request.urlopen", return_value=response):
+        with pytest.raises(PrinterError, match="SET_KINEMATIC_POSITION"):
+            printer.verify_homed_axes()
+
+
+def test_printer_worker_blocks_motion_until_calibrated():
+    statuses = []
+    worker = PrinterMotorWorker(Settings(motion_calibrated=False), statuses.append)
+    try:
+        with patch.object(worker.printer, "execute_transfer") as execute_transfer:
+            worker._run_command("move-1", "transfer", {"waypoints": [{}, {}]})
+        execute_transfer.assert_not_called()
+        assert statuses == [{
+            "command_id": "move-1",
+            "state": "error",
+            "detail": "Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1",
+        }]
+    finally:
+        worker.stop()
+
+
+def test_printer_worker_checks_manual_coordinates_before_transfer():
+    statuses = []
+    worker = PrinterMotorWorker(Settings(motion_calibrated=True), statuses.append)
+    try:
+        with patch.object(
+            worker.printer, "verify_homed_axes",
+            side_effect=PrinterError("Klipper coordinates are not initialized"),
+        ), patch.object(worker.printer, "execute_transfer") as execute_transfer:
+            worker._run_command("move-2", "transfer", {"waypoints": [{}, {}]})
+        execute_transfer.assert_not_called()
+        assert statuses[0]["state"] == "error"
+        assert "coordinates are not initialized" in statuses[0]["detail"]
+    finally:
+        worker.stop()
 
 
 def test_serial_hmi_bridge_sends_newline_json():

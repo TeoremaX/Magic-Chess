@@ -13,7 +13,29 @@ from uuid import uuid4
 import chess
 from server_python.occupancy import occupied_squares, classify
 from server_python.chess_logic import resolve_occupancy, encode_move, decode_move
-from server_python.path_planner import plan_actions, PathUnavailable
+from server_python.path_planner import (
+    plan_actions,
+    PathUnavailable,
+    GRAVEYARD_CAPTURE_CAPACITY,
+    GRAVEYARD_TOTAL_SLOTS,
+    INITIAL_RESERVE_COLORS,
+    INITIAL_RESERVE_PIECE_TYPES,
+    graveyard_slot_xy,
+)
+
+PROMOTION_PIECE_TYPES = ("queen", "rook", "bishop", "knight")
+
+
+def _initial_graveyard_inventory() -> dict[int, dict]:
+    return {
+        slot: {
+            "piece_type": piece_type,
+            "color": INITIAL_RESERVE_COLORS[slot],
+            "source": "initial_reserve",
+            "status": "available",
+        }
+        for slot, piece_type in INITIAL_RESERVE_PIECE_TYPES.items()
+    }
 
 
 class SessionError(RuntimeError):
@@ -32,6 +54,11 @@ class GameSession:
         self.pending: dict | None = None
         self.error = ""
         self.capture_slot = 0
+        self.graveyard_inventory = _initial_graveyard_inventory()
+        self.graveyard_untracked_slots: set[int] = set()
+        self.promotion_reserve_used_slots: set[int] = set()
+        self.promotion_reserve_uncertain_slots: set[int] = set()
+        self.promotion_reserve_in_transit_slots: set[int] = set()
         self.homing_id: str | None = None
         self.homing_state = "not_started"
         self.motor_publish = motor_publish or (lambda msg: None)
@@ -45,6 +72,7 @@ class GameSession:
         if not path.exists():
             return
         data = json.loads(path.read_text(encoding="utf-8"))
+        self.graveyard_inventory = {}
         if data.get("board_id", self.settings.board_id) != self.settings.board_id:
             raise SessionError("Saved board ID does not match the configured board")
         if data.get("game_id", self.settings.game_id) != self.settings.game_id:
@@ -57,24 +85,145 @@ class GameSession:
         for move in data.get("moves", []):
             board.push_uci(move)  # Throws if tampered/invalid; never reset silently.
         self.board, self.history = board, list(data.get("moves", []))
-        self.capture_slot = int(data.get("capture_slot", 0))
+        inventory_schema = data.get("inventory_schema", 1)
+        if type(inventory_schema) is not int or inventory_schema not in {1, 2, 3}:
+            raise SessionError("Saved inventory schema is unsupported")
+        self.capture_slot = data.get("capture_slot", 0)
+        max_saved_capture_slot = {1: 20, 2: GRAVEYARD_CAPTURE_CAPACITY, 3: GRAVEYARD_TOTAL_SLOTS}[
+            inventory_schema
+        ]
+        if type(self.capture_slot) is not int or not 0 <= self.capture_slot <= max_saved_capture_slot:
+            raise SessionError("Saved graveyard capture slot is invalid")
+        raw_inventory = data.get("graveyard_inventory", {})
+        if not isinstance(raw_inventory, dict):
+            raise SessionError("Saved graveyard inventory is invalid")
+        valid_piece_types = {"pawn", "knight", "bishop", "rook", "queen", "king"}
+        valid_inventory_statuses = {"available", "in_transit", "placed", "needs_inspection"}
+        for raw_slot, item in raw_inventory.items():
+            try:
+                slot = int(raw_slot)
+            except (TypeError, ValueError) as exc:
+                raise SessionError("Saved graveyard slot is invalid") from exc
+            if (str(slot) != raw_slot or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
+                    or not isinstance(item, dict)
+                    or item.get("piece_type") not in valid_piece_types
+                    or item.get("color") not in {"white", "black"}
+                    or item.get("status") not in valid_inventory_statuses):
+                raise SessionError("Saved graveyard inventory entry is invalid")
+            entry = dict(item)
+            if inventory_schema == 2:
+                entry["source"] = "capture"
+            if entry.get("source") not in {"initial_reserve", "capture", "promotion_pawn"}:
+                raise SessionError("Saved graveyard inventory source is invalid")
+            source_square = entry.get("source_square")
+            if source_square is not None and source_square not in chess.SQUARE_NAMES:
+                raise SessionError("Saved graveyard source square is invalid")
+            move_uci = entry.get("move_uci")
+            if move_uci is not None:
+                if not isinstance(move_uci, str):
+                    raise SessionError("Saved graveyard move is invalid")
+                try:
+                    chess.Move.from_uci(move_uci)
+                except ValueError as exc:
+                    raise SessionError("Saved graveyard move is invalid") from exc
+            replacement = entry.get("pending_replacement")
+            if replacement is not None:
+                if (not isinstance(replacement, dict)
+                        or replacement.get("piece_type") not in valid_piece_types
+                        or replacement.get("color") not in {"white", "black"}
+                        or replacement.get("source") != "promotion_pawn"
+                        or replacement.get("status") != "in_transit"):
+                    raise SessionError("Saved pending graveyard replacement is invalid")
+            self.graveyard_inventory[slot] = entry
+        raw_untracked_slots = data.get("graveyard_untracked_slots", [])
+        if (not isinstance(raw_untracked_slots, list)
+                or any(type(slot) is not int or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
+                       for slot in raw_untracked_slots)):
+            raise SessionError("Saved untracked graveyard slots are invalid")
+        self.graveyard_untracked_slots = set(raw_untracked_slots)
+        if self.graveyard_untracked_slots.intersection(self.graveyard_inventory):
+            raise SessionError("Saved graveyard inventory overlaps or exceeds the capture counter")
+        used_reserves = data.get("promotion_reserve_used_slots", [])
+        if (not isinstance(used_reserves, list)
+                or any(type(slot) is not int or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
+                       for slot in used_reserves)):
+            raise SessionError("Saved promotion reserve state is invalid")
+        self.promotion_reserve_used_slots = set(used_reserves)
+        uncertain_reserves = data.get("promotion_reserve_uncertain_slots", [])
+        in_transit_reserves = data.get("promotion_reserve_in_transit_slots", [])
+        for reserve_slots in (uncertain_reserves, in_transit_reserves):
+            if (not isinstance(reserve_slots, list)
+                    or any(type(slot) is not int or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
+                           for slot in reserve_slots)):
+                raise SessionError("Saved promotion reserve status is invalid")
+        self.promotion_reserve_uncertain_slots = set(uncertain_reserves)
+        self.promotion_reserve_in_transit_slots = set(in_transit_reserves)
+        if inventory_schema < 3:
+            legacy_capture_slots = min(
+                self.capture_slot,
+                20 if inventory_schema == 1 else GRAVEYARD_CAPTURE_CAPACITY,
+            )
+            if inventory_schema == 1:
+                self.graveyard_untracked_slots.update(
+                    range(min(legacy_capture_slots, GRAVEYARD_TOTAL_SLOTS))
+                )
+                self.graveyard_untracked_slots.update(INITIAL_RESERVE_PIECE_TYPES)
+            self.promotion_reserve_uncertain_slots.update(self.promotion_reserve_used_slots)
+            for slot, piece_type in INITIAL_RESERVE_PIECE_TYPES.items():
+                if slot in self.graveyard_inventory or slot in self.graveyard_untracked_slots:
+                    continue
+                if slot in self.promotion_reserve_used_slots or slot in self.promotion_reserve_uncertain_slots:
+                    self.graveyard_untracked_slots.add(slot)
+                    continue
+                self.graveyard_inventory[slot] = {
+                    "piece_type": piece_type,
+                    "color": INITIAL_RESERVE_COLORS[slot],
+                    "source": "initial_reserve",
+                    "status": "available",
+                }
+            if inventory_schema == 1 and self.capture_slot > GRAVEYARD_CAPTURE_CAPACITY:
+                self.error = (
+                    "Legacy graveyard slots overlap promotion reserves; inspect and clear inventory"
+                )
+        self.capture_slot = self._next_free_graveyard_slot()
         stored_mode = data.get("mode", self.mode)
         if stored_mode != self.mode and self.history:
             raise SessionError("Mode differs from a saved active game; restore the previous mode or archive/reset its state")
         if data.get("motion_in_flight"):
-            self.error = "Previous process stopped during a physical command; manual inspection required"
+            for item in self.graveyard_inventory.values():
+                if item["status"] == "in_transit":
+                    item["status"] = "needs_inspection"
+            self.promotion_reserve_uncertain_slots.update(self.promotion_reserve_in_transit_slots)
+            self.promotion_reserve_in_transit_slots.clear()
+            restart_error = "Previous process stopped during a physical command; manual inspection required"
+            self.error = f"{self.error}; {restart_error}" if self.error else restart_error
 
     def _save(self):
         path = Path(self.settings.storage_file)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps({"board_id": self.settings.board_id,
+        tmp.write_text(json.dumps({"inventory_schema": 3,
+                                   "board_id": self.settings.board_id,
                                    "game_id": self.settings.game_id,
                                    "moves": self.history, "capture_slot": self.capture_slot,
+                                   "graveyard_inventory": {
+                                       str(slot): item for slot, item in sorted(self.graveyard_inventory.items())
+                                   },
+                                   "graveyard_untracked_slots": sorted(self.graveyard_untracked_slots),
+                                   "promotion_reserve_used_slots": sorted(self.promotion_reserve_used_slots),
+                                   "promotion_reserve_uncertain_slots": sorted(self.promotion_reserve_uncertain_slots),
+                                   "promotion_reserve_in_transit_slots": sorted(self.promotion_reserve_in_transit_slots),
                                    "board_color": self.board_color,
                                    "mode": self.mode,
                                    "motion_in_flight": self.pending is not None}, indent=2), encoding="utf-8")
         os.replace(tmp, path)
+
+    def _next_free_graveyard_slot(self) -> int:
+        occupied = set(self.graveyard_inventory) | self.graveyard_untracked_slots
+        return next(
+            (slot for slot in range(GRAVEYARD_TOTAL_SLOTS) if slot not in occupied),
+            GRAVEYARD_TOTAL_SLOTS,
+        )
 
     def set_board_color(self, color: str) -> None:
         if color not in ("white", "black"):
@@ -86,9 +235,41 @@ class GameSession:
     def status(self) -> dict:
         with self.lock:
             observed = self.sensors
+            cell_size = getattr(self.settings, "cell_size_mm", 27.5)
+            origin_y = getattr(self.settings, "board_origin_y_mm", 18.75)
+            reserve_inventory = []
+            for slot, item in sorted(self.graveyard_inventory.items()):
+                if item["piece_type"] not in PROMOTION_PIECE_TYPES:
+                    continue
+                x_mm, y_mm = graveyard_slot_xy(slot, cell_size, origin_y)
+                reserve_inventory.append({
+                    "slot": slot,
+                    **item,
+                    "x_mm": x_mm,
+                    "y_mm": y_mm,
+                })
+            captured_inventory = []
+            untracked_inventory = []
+            for slot in sorted(self.graveyard_untracked_slots):
+                x_mm, y_mm = graveyard_slot_xy(slot, cell_size, origin_y)
+                untracked_inventory.append({
+                    "slot": slot,
+                    "piece_type": "unknown",
+                    "color": "unknown",
+                    "x_mm": x_mm,
+                    "y_mm": y_mm,
+                    "status": "identity_unknown",
+                })
+            for slot, item in sorted(self.graveyard_inventory.items()):
+                x_mm, y_mm = graveyard_slot_xy(slot, cell_size, origin_y)
+                captured_inventory.append({"slot": slot, **item, "x_mm": x_mm, "y_mm": y_mm})
             return {
                 "mode": self.mode, "fen": self.board.fen(), "moves": list(self.history),
                 "homing": self.homing_state,
+                "motion_calibrated": bool(getattr(self.settings, "motion_calibrated", False)),
+                "promotion_automation_enabled": bool(
+                    getattr(self.settings, "promotion_auto_enabled", False)
+                ),
                 "turn": "white" if self.board.turn else "black",
                 "outcome": str(self.board.outcome(claim_draw=True)) if self.board.is_game_over(claim_draw=True) else None,
                 "sensor_connected": observed is not None,
@@ -101,6 +282,45 @@ class GameSession:
                     "state": self.pending["state"],
                     "uci": self.pending["move"].uci(),
                     "remaining": len(self.pending["commands"]) - self.pending["index"]},
+                "capture_slots_used": sum(
+                    1 for item in self.graveyard_inventory.values()
+                    if item.get("source") != "initial_reserve"
+                ) + len(self.graveyard_untracked_slots),
+                "capture_slots_remaining": GRAVEYARD_TOTAL_SLOTS
+                - len(self.graveyard_inventory) - len(self.graveyard_untracked_slots),
+                "graveyard_slots_occupied": len(self.graveyard_inventory) + len(self.graveyard_untracked_slots),
+                "graveyard_slots_free": (
+                    GRAVEYARD_TOTAL_SLOTS
+                    - len(self.graveyard_inventory)
+                    - len(self.graveyard_untracked_slots)
+                ),
+                "graveyard_next_free_slot": self._next_free_graveyard_slot(),
+                "graveyard_untracked_inventory": untracked_inventory,
+                "graveyard_coordinates_attested": bool(
+                    getattr(self.settings, "motion_calibrated", False)
+                ),
+                "graveyard_inventory": captured_inventory,
+                "promotion_reserves": reserve_inventory,
+                "promotion_reserve_remaining": {
+                    piece: sum(
+                        1 for item in self.graveyard_inventory.values()
+                        if item["piece_type"] == piece
+                        and item["status"] in {"available", "placed"}
+                    )
+                    for piece in ("queen", "rook", "knight")
+                },
+                "promotion_reserve_remaining_by_color": {
+                    color: {
+                        piece: sum(
+                            1 for item in self.graveyard_inventory.values()
+                            if item["piece_type"] == piece
+                            and item["color"] == color
+                            and item["status"] in {"available", "placed"}
+                        )
+                        for piece in PROMOTION_PIECE_TYPES
+                    }
+                    for color in ("white", "black")
+                },
                 "error": self.error,
             }
 
@@ -184,28 +404,109 @@ class GameSession:
             if move not in self.board.legal_moves:
                 raise SessionError(f"Illegal external move: {uci}")
             event = encode_move(self.board, move, self.settings.board_id)
-            
+            promotion_piece = None
+            promotion_reserve_slot = None
+            if move.promotion and getattr(self.settings, "promotion_auto_enabled", False):
+                moving_piece = self.board.piece_at(move.from_square)
+                if moving_piece is None:
+                    raise SessionError("Promotion source square has no piece")
+                moving_color = chess.COLOR_NAMES[moving_piece.color]
+                promotion_piece = chess.piece_name(move.promotion)
+                promotion_reserve_slot = next(
+                    (
+                        slot for slot, item in sorted(self.graveyard_inventory.items())
+                        if item["piece_type"] == promotion_piece
+                        and item["color"] == moving_color
+                        and item["status"] in {"available", "placed"}
+                        and slot not in self.promotion_reserve_uncertain_slots
+                        and slot not in self.promotion_reserve_in_transit_slots
+                    ),
+                    None,
+                )
+                if promotion_reserve_slot is None:
+                    promotion_piece = None
+            available_graveyard_slots = [
+                slot for slot in range(GRAVEYARD_TOTAL_SLOTS)
+                if slot not in self.graveyard_inventory
+                and slot not in self.graveyard_untracked_slots
+            ]
             commands = plan_actions(event["atomic_actions"], self.sensors,
                                     allow_offboard=self.settings.allow_offboard,
-                                    next_capture_slot=self.capture_slot,
+                                    available_graveyard_slots=available_graveyard_slots,
                                     overhead=True,
-                                    cell_size_mm=getattr(self.settings, "cell_size_mm", 25.0),
-                                    origin_x_mm=getattr(self.settings, "board_origin_x_mm", 45.0),
-                                    origin_y_mm=getattr(self.settings, "board_origin_y_mm", 70.0),
-                                    board_color=self.board_color)
+                                    cell_size_mm=getattr(self.settings, "cell_size_mm", 27.5),
+                                    origin_x_mm=getattr(self.settings, "board_origin_x_mm", -1.0),
+                                    origin_y_mm=getattr(self.settings, "board_origin_y_mm", 18.75),
+                                    board_color=self.board_color,
+                                    promotion_piece=promotion_piece,
+                                    promotion_reserve_slot=promotion_reserve_slot)
             if not commands:
                 raise SessionError("Empty motion plan")
+            graveyard_entries = {}
+            promotion_pawn_entry = None
+            removal_index = 0
+            for command in commands:
+                action = command.get("action")
+                if action == "capture":
+                    if removal_index >= len(event["atomic_actions"]["removals"]):
+                        raise SessionError("Capture plan does not match the move's removed pieces")
+                    source_square = event["atomic_actions"]["removals"][removal_index]["at"]
+                    removal_index += 1
+                    piece = self.board.piece_at(chess.parse_square(source_square))
+                elif action == "promotion_pawn":
+                    source_square = chess.square_name(move.from_square)
+                    piece = self.board.piece_at(move.from_square)
+                else:
+                    continue
+                slot = command["waypoints"][-1].get("slot")
+                if piece is None or type(slot) is not int or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS:
+                    raise SessionError("Capture plan has invalid graveyard inventory metadata")
+                entry = {
+                    "piece_type": chess.piece_name(piece.piece_type),
+                    "color": chess.COLOR_NAMES[piece.color],
+                    "source_square": source_square,
+                    "move_uci": move.uci(),
+                    "source": "capture" if action == "capture" else "promotion_pawn",
+                    "status": "in_transit",
+                }
+                if action == "promotion_pawn":
+                    if slot != promotion_reserve_slot:
+                        raise SessionError("Promotion pawn must replace the selected reserve's slot")
+                    promotion_pawn_entry = entry
+                else:
+                    graveyard_entries[slot] = entry
+            if removal_index != len(event["atomic_actions"]["removals"]):
+                raise SessionError("Move capture list does not match the physical plan")
+            if promotion_reserve_slot is not None:
+                reserve = self.graveyard_inventory.get(promotion_reserve_slot)
+                if (reserve is None or promotion_pawn_entry is None
+                        or reserve["piece_type"] != promotion_piece
+                        or reserve["color"] != moving_color
+                        or reserve["status"] not in {"available", "placed"}):
+                    raise SessionError("Selected promotion stock changed during planning")
             expected = self.board.copy(stack=False)
             expected.push(move)
             self.pending = {"move": move, "source": source, "event": event,
-                            "needs_piece_swap": bool(move.promotion),
-                            "promotion_ack": False,
+                            "needs_piece_swap": bool(move.promotion and promotion_reserve_slot is None),
+                            "promotion_ack": promotion_reserve_slot is not None,
+                            "promotion_reserve_slot": promotion_reserve_slot,
+                            "promotion_pawn_entry": promotion_pawn_entry,
+                            "graveyard_slots": sorted(graveyard_entries),
                             "commands": commands, "index": 0,
                             "expected": occupied_squares(expected),
                             "state": "queued", "command_id": None}
+            self.graveyard_inventory.update(graveyard_entries)
+            if promotion_reserve_slot is not None:
+                reserve = dict(self.graveyard_inventory[promotion_reserve_slot])
+                reserve["status"] = "in_transit"
+                reserve["pending_replacement"] = promotion_pawn_entry
+                self.graveyard_inventory[promotion_reserve_slot] = reserve
+                self.promotion_reserve_in_transit_slots.add(promotion_reserve_slot)
+            self.capture_slot = self._next_free_graveyard_slot()
             try:
                 self._queue_command()
             except Exception as exc:
+                self._mark_pending_inventory_needs_inspection()
                 self.error = f"Motor command publish failed: {exc}"
                 self.pending["state"] = "error"
                 self._save()
@@ -252,6 +553,7 @@ class GameSession:
             if state == "accepted":
                 return
             if state in ("error", "rejected"):
+                self._mark_pending_inventory_needs_inspection()
                 self.error = "Motor failed: " + str(value.get("detail", "unknown"))[:180]
                 self.pending["state"] = "error"
                 self._save()
@@ -260,9 +562,25 @@ class GameSession:
                 try:
                     self._queue_command()
                 except Exception as exc:
+                    self._mark_pending_inventory_needs_inspection()
                     self.error = f"Failed to publish next transfer: {exc}"
                     self.pending["state"] = "error"
                     self._save()
+
+    def _mark_pending_inventory_needs_inspection(self):
+        if self.pending is None:
+            return
+        for slot in self.pending.get("graveyard_slots", []):
+            item = self.graveyard_inventory.get(slot)
+            if item is not None and item["status"] == "in_transit":
+                item["status"] = "needs_inspection"
+        reserve_slot = self.pending.get("promotion_reserve_slot")
+        if reserve_slot is not None and reserve_slot in self.promotion_reserve_in_transit_slots:
+            self.promotion_reserve_in_transit_slots.remove(reserve_slot)
+            self.promotion_reserve_uncertain_slots.add(reserve_slot)
+            reserve = self.graveyard_inventory.get(reserve_slot)
+            if reserve is not None:
+                reserve["status"] = "needs_inspection"
 
     def _try_finalize(self):
         if not self.pending or self.pending["state"] not in {"awaiting_sensors", "awaiting_promotion_confirmation"}:
@@ -274,9 +592,20 @@ class GameSession:
             self.pending["state"] = "awaiting_promotion_confirmation"
             return
         pending = self.pending
+        reserve_slot = pending.get("promotion_reserve_slot")
+        pawn_entry = pending.get("promotion_pawn_entry")
+        if reserve_slot is not None and pawn_entry is None:
+            raise SessionError("Promotion plan is missing its pawn inventory entry")
         move = pending["move"]
         self.board.push(move); self.history.append(move.uci())
-        self.capture_slot += len(pending["event"]["atomic_actions"]["removals"])
+        for slot in pending.get("graveyard_slots", []):
+            self.graveyard_inventory[slot]["status"] = "placed"
+        if reserve_slot is not None:
+            pawn_entry["status"] = "placed"
+            self.graveyard_inventory[reserve_slot] = pawn_entry
+            self.promotion_reserve_in_transit_slots.discard(reserve_slot)
+            self.promotion_reserve_uncertain_slots.discard(reserve_slot)
+        self.capture_slot = self._next_free_graveyard_slot()
         self.pending = None
         self._save()
 
@@ -298,6 +627,21 @@ class GameSession:
                 raise SessionError("Resynchronize pieces manually before clearing the fault")
             self.pending = None; self.error = ""; self._save()
 
+    def clear_graveyard_after_inspection(self):
+        """Restore the initial eight-piece promotion stock after manual inspection."""
+        with self.lock:
+            if self.pending or self.homing_id or self.error:
+                raise SessionError("Resolve the current board error before clearing the graveyard")
+            if self.sensors is None or self.sensors != occupied_squares(self.board):
+                raise SessionError("Synchronize the board before clearing the graveyard")
+            self.graveyard_inventory = _initial_graveyard_inventory()
+            self.graveyard_untracked_slots.clear()
+            self.promotion_reserve_used_slots.clear()
+            self.promotion_reserve_uncertain_slots.clear()
+            self.promotion_reserve_in_transit_slots.clear()
+            self.capture_slot = self._next_free_graveyard_slot()
+            self._save()
+
     def reset_new_game(self):
         with self.lock:
             if self.pending or self.homing_id:
@@ -305,4 +649,5 @@ class GameSession:
             if self.sensors != occupied_squares(chess.Board()):
                 raise SessionError("Set up all 32 pieces and re-scan before resetting")
             self.board = chess.Board(); self.history = []; self.error = ""
-            self.capture_slot = 0; self._save()
+            self.capture_slot = self._next_free_graveyard_slot()
+            self._save()
