@@ -1,8 +1,8 @@
-// ============================================================
-// MAGIC CHESS v6.2 - ZERO-SUPPORT STAUNTON + RANURA FONDO ANCHO
+﻿// ============================================================
+// MAGIC CHESS v6.3 - ZERO-SUPPORT STAUNTON + RANURA FONDO ANCHO
 // ============================================================
 
-pieza = "cabezal_prueba";
+pieza = "placa_tornillos_prueba";
 $fn = 64;
 
 // --- Parámetros calibrables de la horquilla ---
@@ -155,7 +155,7 @@ module dama() {
     translate([0, 0, 26.8]) sphere(d = 3.2);
 }
 
-// --- 6. REY (0 soportes) ---
+// --- 6. REY (0 soportes, cruz Staunton reforzada) ---
 module rey() {
     base_comun(15.4);
     translate([0, 0, 2.6]) cylinder(h = 8.6, d1 = 13.0, d2 = 8.8);
@@ -165,35 +165,25 @@ module rey() {
     translate([0, 0, 19.1]) cylinder(h = 6.0, d1 = 8.8, d2 = 11.4);
     translate([0, 0, 25.0]) cylinder(h = 1.0, d1 = 11.4, d2 = 7.0);
 
-    translate([-1.2, -1.2, 25.6]) cube([2.4, 2.4, 4.8]);
-    hull() {
-        translate([-1.2, -1.2, 26.8]) cube([2.4, 2.4, 0.1]);
-        translate([-3.2, -1.2, 28.8]) cube([6.4, 2.4, 1.4]);
-    }
-}
+    // Pedestal sobre la corona para asentar bien la cruz
+    translate([0, 0, 25.8]) cylinder(h = 0.6, d1 = 7.0, d2 = 4.6);
 
-// --- RANURA COMÚN CON FONDO MÁS ANCHO Y REDONDEADO (6.2 mm -> 6.7 mm) ---
-module ranura_horquilla(largo_ranura) {
-    r_fondo  = ranura_fondo_ancho / 2.0;
-    y_fin    = -2.6 + largo_ranura;
-    y_centro = y_fin - r_fondo;
-
-    // Embudo delantero de entrada
-    translate([0, -2.5, -0.1])
-        linear_extrude(height = grosor_z + 1.5)
-        polygon([
-            [-ranura_ancho/2 - 1.5, -0.1],
-            [ ranura_ancho/2 + 1.5, -0.1],
-            [ ranura_ancho/2,        1.5],
-            [-ranura_ancho/2,        1.5]
-        ]);
-
-    // Ensanchamiento progresivo hacia la parte más profunda + bolsillo redondeado
-    hull() {
-        translate([-ranura_ancho/2, -1.1, -0.1])
-            cube([ranura_ancho, 0.2, grosor_z + 1.5]);
-        translate([0, y_centro, -0.1])
-            cylinder(h = grosor_z + 1.5, d = ranura_fondo_ancho, $fn = 48);
+    // Cruz Staunton 0 soportes (espesor Y = 2.4 mm)
+    translate([0, 0, 26.2]) {
+        // Poste vertical (Z = 26.2 a Z = 32.0)
+        translate([-1.2, -1.2, 0.0]) cube([2.4, 2.4, 5.8]);
+        // Remate biselado superior (Z = 32.0 a Z = 32.4)
+        hull() {
+            translate([-1.2, -1.2, 5.7]) cube([2.4, 2.4, 0.1]);
+            translate([-0.8, -0.8, 6.2]) cube([1.6, 1.6, 0.1]);
+        }
+        // Cartelas a 45° bajo los brazos (sin voladizo de 90°)
+        hull() {
+            translate([-1.2, -1.2, 1.4]) cube([2.4, 2.4, 0.1]);
+            translate([-3.4, -1.2, 2.8]) cube([6.8, 2.4, 0.1]);
+        }
+        // Travesaño horizontal recto y bien definido
+        translate([-3.4, -1.2, 2.8]) cube([6.8, 2.4, 1.8]);
     }
 }
 
@@ -371,31 +361,33 @@ module tanda_prueba_completa() {
 }
 
 
-// --- PLACA DE PRUEBA: SOLO ZONA DE TORNILLOS (14 mm entre centros, pared 1.4 mm, ancho 22 mm) ---
+// --- PLACA DE PRUEBA v6.3: FORMA EN L (14 mm entre centros, pared 4.5 mm, base 2.0 mm x 5.0 mm saliente) ---
 module placa_tornillos_prueba() {
-    ancho_placa   = 22.0;
-    alto_placa    = 15.5;
-    grosor_pared  = 1.4;
-    labio_fondo   = 5.0;
-    labio_alto    = 1.8;
-    altura_huecos = 7.6;   // +2.0 mm más arriba que antes (antes 5.6 mm)
-    diam_tornillo = 3.5;
+    ancho_placa          = 22.0;  // Igual que antes
+    alto_placa           = 15.5;  // Igual que antes
+    grosor_pared         = 4.5;   // Antes 1.4 mm
+    labio_alto           = 2.0;   // Grosor de la base (antes 1.8 mm)
+    labio_saliente       = 5.0;   // Pestaña libre de 5.0 mm (medio centímetro)
+    labio_fondo          = grosor_pared + labio_saliente; // 9.5 mm totales
+    altura_huecos        = 7.6;   // Misma altura desde la base (Y = 0)
+    diam_tornillo        = 2.5;   // Antes 3.5 mm (-1.0 mm de alto)
+    slot_medio_recorrido = 0.1;   // Antes 1.1 mm -> ancho total 2.7 mm (-3.0 mm)
 
     difference() {
         union() {
-            // Pared frontal fina donde roscan los tornillos
+            // Pared donde entran los tornillos (apoyada plana en Z = 0 para 0 soportes)
             translate([-ancho_placa / 2, 0, 0])
                 cube([ancho_placa, alto_placa, grosor_pared]);
-            // Labio inferior de apoyo contra el carro
+            // Base inferior en L (grosor 2.0 mm, sobresale 5.0 mm desde la pared)
             translate([-ancho_placa / 2, 0, 0])
                 cube([ancho_placa, labio_alto, labio_fondo]);
         }
-        // Huecos correderos a 14.0 mm entre centros (X = -7.0 y +7.0)
+        // Huecos ajustados a 14.0 mm entre centros (X = -7.0 y +7.0)
         for (sx = [-7.0, 7.0]) {
             hull() {
-                translate([sx - 1.1, altura_huecos, -0.5])
+                translate([sx - slot_medio_recorrido, altura_huecos, -0.5])
                     cylinder(h = grosor_pared + 1.0, d = diam_tornillo, $fn = 32);
-                translate([sx + 1.1, altura_huecos, -0.5])
+                translate([sx + slot_medio_recorrido, altura_huecos, -0.5])
                     cylinder(h = grosor_pared + 1.0, d = diam_tornillo, $fn = 32);
             }
         }
