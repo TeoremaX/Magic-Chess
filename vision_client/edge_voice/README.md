@@ -158,3 +158,64 @@ Carga `../firmware/voice_tinyml/voice_tinyml.ino` actualizado con tu `voice_mode
 Son 60 pruebas (3 por cada una de las 20 clases), en orden reproducible aleatorio, con CSV local de clase esperada, predicha, confianza, RMS, pico y modo. Para comparar con la captura anterior, repite con `--legacy`; no se graba audio de estas pruebas. Etiqueta ruido/desconocido de manera honesta: ruido ambiente o una palabra ajena. Distingue rechazo (ruido/desconocido) y confusión (otra palabra). Prueba a 10–20 cm, ganancia PDM del entrenamiento y sin música/buzzer de fondo; RMS/picos son indicadores, no límites universales. Si hay recorte, saturación o nivel bajo, resuelve primero captura y volumen.
 
 Si después de la prueba guiada quedan clases problemáticas, añade 15–25 ejemplos REALES de esas clases por cada uno de 2–3 participantes diversos para train; graba con el mismo Sense, ganancia y distancia, con variaciones normales de pronunciación. Mantén otros participantes/capturas elegidos por separado para validación y test. No combines prueba con train. Conserva todos los WAV originales. La guía v2 ya compara aumento de datos y TTS español opcional; usa TTS solo como complemento y conserva arquitectura y modelo anterior si no mejora validación independiente. No hay un nuevo entrenamiento real sin tus grabaciones. 
+
+## 9. Práctica II: protocolo de mejora frente a ruido (comparación reproducible)
+
+Se sigue la **segunda opción** del enunciado facilitado: dataset propio etiquetado a partir del tablero. Entrenar y desplegar el modelo es trabajo adicional voluntario. No hay que implementar el enchufe para esta opción, salvo instrucción distinta del docente.
+
+### Comprobar la captura real antes de recoger más datos
+
+El CSV de evaluación del 20 de diciembre contenía 60 pruebas, todas en modo legado de 1,5 s: 42 etiquetas exactas, 38/54 comandos correctos, 15/54 comandos rechazados, 1/54 comando confundido (ocho → foxtrot), 6/6 negativas rechazadas como ruido o desconocido. Precisión de los comandos emitidos: 38/39. No es una evaluación de generalización ni de la nueva ventana guiada; no se conocen las condiciones por fila. Conserva este CSV como línea base de desarrollo, no como test independiente definitivo.
+
+Cierra Uvicorn y otros clientes MCVoice. Carga voice_tinyml.ino actualizado con tu voice_model.h local (sin regenerarlo). El siguiente comando exige que el Sense anuncie captura guiada; si no, aborta con mensaje en lugar de utilizar legado:
+
+```powershell
+..\server\.venv\Scripts\python.exe voice_ble_console.py --no-server --words --rounds 3 --require-guided --condition silencio --model-id cnn_v2 --participant E01
+```
+
+Repite con `--condition ruido` (ventilador/piezas/ruido ambiente reproducible) y, si es posible, `--condition conversacion` (habla de fondo con consentimiento, sin comandos del juego). Mantén distancia, ganancia, modelo y dispositivo constantes. Usa un identificador anónimo por participante, nunca nombres. Cambia la semilla con --seed si quieres otro orden. Para comparación previa al cambio de modelo, conserva los CSV y cuenta los errores de transporte aparte (no son filas clasificadas). Las palabras de ruido y desconocido son negativas operativamente: ambas deben bloquear el comando, aunque el modelo las confunda entre sí.
+
+Para producir un informe por sesión, usa la ruta real de su CSV:
+
+```powershell
+$csv = "results\live_ble_FECHA.csv"
+..\server\.venv\Scripts\python.exe live_report.py "$csv" --output "$csv.json"
+```
+
+### Plan de recogida pequeño y dirigido (72 WAV adicionales)
+
+Selecciona **dos participantes de entrenamiento ya asignados** entre P01–P04, no P05/P06. Con el grabador USB habitual, agrega por cada uno 6 audios nuevos de cada clase ocho, dos, eco y tres (24 por persona). Añade 6 de ruido (sin palabras) y 6 de desconocido (habla ajena al vocabulario; incluye frases breves si caben). Total 36 por persona. Graba con el Sense, misma ganancia, distancias naturales, parte en ambiente realista. No reemplaza ni borra grabaciones anteriores. No se etiquetan sonidos de otras palabras como comandos. Si solo tienes un participante libre, haz primero sus 36 y documenta esa limitación. Vuelve a cargar voice_tinyml.ino tras grabar con voice_pdm_test.ino.
+
+### Comparación de CNN frente a ruido
+
+En una PowerShell en edge_voice, cierra grabador y crea una nueva copia auditada. El script de síntesis es opcional, local, y almacena WAV de TTS aparte de los originales. No se cuentan como participantes reales. Un corpus externo como MLCommons Multilingual Spoken Words (CC BY 4.0, https://mlcommons.org/datasets/multilingual-spoken-words/) también puede aportar clips aislados del español; no se ha importado ni verificado la disponibilidad de todas nuestras etiquetas. Si posteriormente se incorpora, documentar edición, URL, licencia, atribución, etiqueta e identificador de clip; usar exclusivamente entrenamiento, sin mezclar con participantes propios o evaluar en esos clips.
+
+```powershell
+$clean = "results\dataset_depurado_$(Get-Date -Format yyyyMMdd_HHmmss)"
+..\server\.venv\Scripts\python.exe audit_dataset.py --output "$clean"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\generate_synthetic.ps1
+$run = "results\cnn_robust_$(Get-Date -Format yyyyMMdd_HHmmss)"
+..\server\.venv\Scripts\python.exe train_voice_cnn.py --dataset "$clean" --epochs 60 --augment 4 --pdm-gain 60 --synthetic "results\synthetic_tts" --robust --output "$run"
+```
+
+Si tu ganancia PDM real no es 60, sustituye ese argumento. El flag --robust compara el aumento anterior con mezclas de ruido/habla desconocida de TRAIN a SNR aleatorio 8–20 dB con el comando dominante; conserva originales y pesos por clase, no añade WAV falsos al manifest. El benchmark secundario aplica mezclas reproducibles de 12 dB en validación y test usando negativas exclusivamente de la misma partición y deja intactas las negativas de evaluación. Compara los candidatos con validación limpia y de estrés; umbral común >=0,8, coincidente con el controlador. Selección de arquitectura, perfil de ruido, TTS, época y umbral sin consultar las métricas de test. Test se puntúa después. No es separación de voces, ni permite conversar encima del comando con garantías. El dataset es pequeño; no confundir estrés simulado con una prueba en una habitación real.
+
+```powershell
+$r = Get-Content "$run\model_report.json" -Raw | ConvertFrom-Json
+$r.trials | Select-Object mode,noise_profile,shape,threshold,validation_target_met
+$r.partitions.validation | Select-Object correct_command_rate,accuracy_accepted,false_trigger_on_negatives
+$r.stress_conditions.partitions.validation | Select-Object correct_command_rate,accuracy_accepted,false_trigger_on_negatives
+$r.validation_target_met
+```
+
+Solo si los resultados justifican probar el candidato, conserva una copia del encabezado anterior e instala manualmente (paso 7). Repite exactamente el protocolo BLE con el nuevo identificador de modelo; no elijas hiperparámetros a partir del test definitivo. Una mejora válida aumenta la tasa de comandos correctos sin aumentar comandos confundidos ni activaciones negativas. Si no mejora, restaura la anterior.
+
+### Organización para la memoria y entrega
+
+- dataset/: WAV reales y manifest.csv (originales privados, sin subir a Git). Partición por hablante; cotas de recogida no son máximos.
+- results/dataset_depurado_FECHA/: copia auditada, informe de auditoría y recuentos.
+- results/synthetic_tts/: audios sintéticos separados con procedimiento documentado.
+- results/cnn_robust_FECHA/: modelo candidato, matrices, informes, arquitectura, umbral y procedencia (hash del manifest).
+- results/live_ble_*.csv y sus JSON: medidas reales del dispositivo, condición, modalidad, ID anónimo y versión de modelo.
+- Firmware TinyML: C++ de extracción, modelo cuantizado e inferencia local. Solo se transmite etiqueta/confianza por BLE.
+- Memoria: objetivo, clases, participantes, adquisición/consentimiento, distribución y particiones, preprocesamiento, CNN, aumento (solo train), resultados y errores, latencias, limitaciones, trabajo futuro. Entregar ZIP real con manifest y WAV mediante canal privado; separar si se incluyen sintéticos, reportes o corpus externo. No mezclar train/validación/test ni presentar métricas de simulación como medidas reales. El README describe el procedimiento; aún hace falta medir el nuevo modelo con los datos del usuario.
