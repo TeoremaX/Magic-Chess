@@ -43,6 +43,48 @@ Test-NetConnection 158.158.16.159 -Port 8883
 ```
 HTTPS y MQTT usan direcciones configurables distintas: TLS MQTT verifica CA y nombre/IP; HTTPS usa el certificado público del servidor elegido (o VISION_REMOTE_HTTPS_CA si es privado). La prueba MQTT es de lectura (CONNACK/SUBACK), no publica jugadas.
 
+## Arranque diario con una sola terminal (BLE automático)
+
+Enciende los tres periféricos y cierra las sesiones anteriores, incluidos
+`ble_probe.py`, `encoder_probe.py` y `voice_ble_console.py`. Desde
+`vision_client`:
+
+```powershell
+.\server\.venv\Scripts\python.exe .\start_magic_chess.py --auto-ble
+```
+
+El lanzador hace un escaneo de los tres roles, reutiliza Mosquitto si ya
+escucha, inicia Uvicorn, los dos puentes y Vite, y muestra su salida en una
+ventana. Entra en http://localhost:5173 y conecta con el token habitual.
+El micrófono se conecta desde SERVIDOR; su estado PDM/modelo se comprueba por BLE.
+Si falta un periférico, los puentes reintentan al encenderlo. Ctrl+C detiene
+los procesos de esta sesión, sin parar un broker preexistente. No salgas
+durante un envío de jugada pendiente. No instala dependencias, no cambia el
+firmware ni toca el historial, dataset, modelo local, certificados o `.env`.
+Si los puertos web/servidor ya están ocupados, no inicia una segunda sesión.
+
+Con `--auto-ble` las direcciones BLE guardadas se ignoran solo para este
+arranque; se busca por nombre o UUID de servicio, incluso si Windows no
+muestra el nombre. Si aparecen dos periféricos del mismo rol, no se elige
+uno arbitrariamente: fija la dirección del propio en Ajustes o `.env`
+y arranca sin `--auto-ble`. Las direcciones fijadas no se sustituyen
+silenciosamente por la de otro tablero. La detección automática no comprueba
+que una placa esté físicamente alimentada ni garantiza la recepción BLE.
+
+Para diagnosticar los tres sin ocupar las conexiones, cierra las sesiones y
+ejecuta (desde `vision_client`):
+
+```powershell
+.\server\.venv\Scripts\python.exe .\server\ble_health.py --auto-ble --seconds 20 --details
+```
+
+Un rol NO VISIBLE puede estar apagado, conectado a otro cliente o no
+anunciarse. Comprueba primero por USB directo, RESET y vuelve a escanear.
+DETECTADO acredita un anuncio, no una conexión GATT. Comprueba cada dispositivo
+con las pruebas individuales si es necesario. Para el micrófono, monitor serie
+115200 y comando `s`: PDM OK, BLE=OK, modelo=OK. Conserva el
+`voice_model.h` local. El encoder puede aparecer sin nombre pero con su UUID.
+
 ## Cinco terminales PowerShell
 Cada comando desde la carpeta indicada. Si ya hay otro broker local escuchando en 1883, no lances dos. Tampoco abras dos servidores, ni dos puentes del mismo BLE.
 1. Raíz vision_client: `& 'C:\Program Files\mosquitto\mosquitto.exe' -c "$PWD\deploy\mosquitto-local.conf" -v`

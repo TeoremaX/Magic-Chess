@@ -4,11 +4,13 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from dotenv import dotenv_values
-from bleak import BleakClient,BleakScanner
+from bleak import BleakClient
 from voice_ble_protocol import NAME,SERVICE,COMMAND,RESULT,command,decode
 from dataset_store import LABELS
 from voice_command import VoiceCommand
 from voice_console import validate,word_result
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'server'))
+from ble_common import find
 
 def save_report(rows):
     if not rows:return
@@ -26,11 +28,9 @@ def save_report(rows):
     print('CSV:',out)
 
 async def run(args):
-    addr=args.address or dotenv_values(Path(__file__).resolve().parents[1]/'server'/'.env').get('VISION_VOICE_BLE_ADDRESS')
+    addr=args.address or (None if args.auto_ble else dotenv_values(Path(__file__).resolve().parents[1]/'server'/'.env').get('VISION_VOICE_BLE_ADDRESS'))
     print('Buscando',NAME,'...',flush=True)
-    if addr:dev=await BleakScanner.find_device_by_address(addr,timeout=12)
-    else:dev=await BleakScanner.find_device_by_filter(lambda d,a:a.local_name==NAME or d.name==NAME or SERVICE in [x.lower() for x in a.service_uuids],timeout=12)
-    if not dev:raise RuntimeError('No se encuentra MCVoice. Comprueba carga, firmware y Bluetooth.')
+    dev=await find(NAME,SERVICE,addr)
     log=[];schedule=[]
     if args.rounds:
         for i in range(args.rounds):
@@ -98,7 +98,7 @@ async def run(args):
             await c.stop_notify(RESULT)
     finally:save_report(log)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--address');p.add_argument('--no-server',action='store_true');p.add_argument('--words',action='store_true')
+    p=argparse.ArgumentParser();p.add_argument('--address');p.add_argument('--auto-ble',action='store_true',help='Ignora direccion guardada; detecta un unico MCVoice');p.add_argument('--no-server',action='store_true');p.add_argument('--words',action='store_true')
     p.add_argument('--rounds',type=int,choices=range(1,11),help='Rondas etiquetadas de las 20 clases');p.add_argument('--seed',type=int,default=42);p.add_argument('--legacy',action='store_true')
     p.add_argument('--require-guided',action='store_true',help='No permite volver silenciosamente a captura de 1.5 s')
     p.add_argument('--condition',default='no_documentada',choices=('no_documentada','silencio','ruido','conversacion'))

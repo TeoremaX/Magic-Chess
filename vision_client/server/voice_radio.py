@@ -1,7 +1,7 @@
 """BLE central. Guided firmware acknowledges actual PDM start before the speech cue."""
-import asyncio,logging,os,secrets
+import asyncio,logging,os,secrets,random
 from edge_voice.voice_ble_protocol import NAME,SERVICE,COMMAND,RESULT,command,decode
-LOG=logging.getLogger('vision.voice')
+LOG=logging.getLogger('uvicorn.error.vision.voice')
 
 def process_result(core,controller,ticket,event):
     """Call under the core lock; the final BLE result and commit are atomic."""
@@ -87,4 +87,4 @@ async def run(core,controller):
             LOG.info('MCVoice BLE: %s; reintentando',str(exc)[:120])
         finally:
             await locked(controller.set_link,False,'MCVoice desconectado')
-        await asyncio.sleep(2)
+        await asyncio.sleep(2+random.random()*2)
