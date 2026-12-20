@@ -216,10 +216,11 @@ class KlipperPrinter:
             retreat = float(dest.get("retreat_mm", self.settings.fork_release_retreat_y_mm))
             approach_direction_y = origin.get("approach_direction_y", -1)
             retreat_direction_y = dest.get("retreat_direction_y", -1)
-            grab_height = self.settings.effective_z_grab_height
+            origin_z = float(origin.get("z_mm", self.settings.effective_z_grab_height))
+            dest_z = float(dest.get("z_mm", self.settings.effective_z_grab_height))
             lift_z = max(
                 self.settings.z_travel_safe,
-                grab_height + self.settings.z_lift_after_pick_mm,
+                origin_z + self.settings.z_lift_after_pick_mm,
             )
             if not self.settings.cell_size_mm > 0:
                 raise PrinterError("Fork approach requires a positive cell size")
@@ -231,7 +232,7 @@ class KlipperPrinter:
                 raise PrinterError(
                     "Fork approach/release distances must be positive and directions must be -1 or 1"
                 )
-            for z_mm in (self.settings.z_travel_safe, grab_height, lift_z):
+            for z_mm in (self.settings.z_travel_safe, origin_z, dest_z, lift_z):
                 self._machine_z_target(z_mm)
             for x_mm, y_mm in (
                 (ox, oy + approach_direction_y * approach),
@@ -248,12 +249,12 @@ class KlipperPrinter:
                 ox, oy + approach_direction_y * approach,
                 self.settings.fork_xy_travel_feedrate,
             )
-            self.move_z(grab_height, self.settings.fork_z_feedrate)
+            self.move_z(origin_z, self.settings.fork_z_feedrate)
             self.move_xy_board(ox, oy, self.settings.fork_xy_approach_feedrate)
             self.move_z(lift_z, self.settings.fork_z_feedrate)
 
             self.move_xy_board(dx, dy, self.settings.fork_xy_travel_feedrate)
-            self.move_z(grab_height, self.settings.fork_z_feedrate)
+            self.move_z(dest_z, self.settings.fork_z_feedrate)
             self.move_xy_board(
                 dx, dy + retreat_direction_y * retreat,
                 self.settings.fork_xy_release_feedrate,

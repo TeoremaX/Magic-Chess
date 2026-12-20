@@ -32,17 +32,30 @@ class Settings:
     remote_tls: bool = env_bool("MAGIC_REMOTE_TLS", True)
     storage_file: str = os.getenv("MAGIC_STORAGE_FILE", "magic_chess_state.json")
 
-    # --- Hardware: Artillery Sidewinder X2 (tablero 220x220 mm, casillas 27.5 mm) ---
+    # --- Hardware: Artillery Sidewinder X2 and static-fork calibration ---
     hmi_serial_port: str = os.getenv("MAGIC_HMI_SERIAL_PORT", "")
     hmi_serial_baud: int = int(os.getenv("MAGIC_HMI_SERIAL_BAUD", "115200"))
     printer_enabled: bool = env_bool("MAGIC_PRINTER_ENABLED", True)
     moonraker_url: str = os.getenv("MAGIC_MOONRAKER_URL", "http://joel.local")
     motion_calibrated: bool = env_bool("MAGIC_MOTION_CALIBRATED", False)
     cell_size_mm: float = float(os.getenv("MAGIC_CELL_SIZE_MM", "27.5"))
+    cell_size_x_mm: float | None = (
+        float(os.environ["MAGIC_CELL_SIZE_X_MM"])
+        if "MAGIC_CELL_SIZE_X_MM" in os.environ else None
+    )
+    cell_size_y_mm: float | None = (
+        float(os.environ["MAGIC_CELL_SIZE_Y_MM"])
+        if "MAGIC_CELL_SIZE_Y_MM" in os.environ else None
+    )
     board_origin_x_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_X_MM", "-1.0"))
     board_origin_y_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_Y_MM", "18.75"))
     board_border_x_mm: float = float(os.getenv("MAGIC_BOARD_BORDER_X_MM", "0.0"))
     board_border_y_mm: float = float(os.getenv("MAGIC_BOARD_BORDER_Y_MM", "0.0"))
+    board_z_delta_rank8_mm: float = float(os.getenv("MAGIC_BOARD_Z_DELTA_RANK8_MM", "0.0"))
+    graveyard_z_mm: float | None = (
+        float(os.environ["MAGIC_GRAVEYARD_Z_MM"])
+        if "MAGIC_GRAVEYARD_Z_MM" in os.environ else None
+    )
     tool_offset_x: float = float(os.getenv("MAGIC_TOOL_OFFSET_X", "0.0"))
     tool_offset_y: float = float(os.getenv("MAGIC_TOOL_OFFSET_Y", "0.0"))
     tool_offset_z_mm: float = float(os.getenv("MAGIC_TOOL_OFFSET_Z_MM", "0.0"))
@@ -91,6 +104,9 @@ class Settings:
             raise ValueError("MAGIC_BOARD_COLOR must be white|black")
         if self.cell_size_mm <= 0:
             raise ValueError("MAGIC_CELL_SIZE_MM must be positive")
+        if (self.cell_size_x_mm is not None and self.cell_size_x_mm <= 0
+                or self.cell_size_y_mm is not None and self.cell_size_y_mm <= 0):
+            raise ValueError("Axis-specific cell sizes must be positive")
         if self.board_border_x_mm < 0 or self.board_border_y_mm < 0:
             raise ValueError("Board borders cannot be negative")
         if self.graveyard_step_x_mm <= 0 or self.graveyard_step_y_mm <= 0:
@@ -114,6 +130,8 @@ class Settings:
             raise ValueError("Motion Z minimum must be below its maximum")
         if self.board_surface_z_mm < 0 or self.neck_engage_height_mm <= 0:
             raise ValueError("Board surface Z must be non-negative and neck engagement height positive")
+        if self.graveyard_z_mm is not None and self.graveyard_z_mm < 0:
+            raise ValueError("Graveyard Z must be non-negative")
         if self.z_grab_height is not None and self.z_grab_height < 0:
             raise ValueError("MAGIC_Z_GRAB_HEIGHT cannot be negative")
         if self.z_lift_after_pick_mm <= 0:
@@ -134,3 +152,11 @@ class Settings:
         if self.z_grab_height is not None:
             return self.z_grab_height
         return self.board_surface_z_mm + self.neck_engage_height_mm
+
+    @property
+    def effective_cell_size_x_mm(self) -> float:
+        return self.cell_size_mm if self.cell_size_x_mm is None else self.cell_size_x_mm
+
+    @property
+    def effective_cell_size_y_mm(self) -> float:
+        return self.cell_size_mm if self.cell_size_y_mm is None else self.cell_size_y_mm

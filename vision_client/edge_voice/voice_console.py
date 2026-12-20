@@ -1,4 +1,4 @@
-"""Prototype: recognizes coordinates and checks legal moves, never executes them."""
+"""Recognize voice moves; submit to the printer only when the bridge scope is all."""
 import argparse,json,os,time,urllib.request
 from pathlib import Path
 from dotenv import dotenv_values
@@ -7,14 +7,30 @@ from voice_command import VoiceCommand
 
 def validate(move):
     import chess
-    token=dotenv_values(Path(__file__).resolve().parents[1]/'server'/'.env').get('VISION_TOKEN','')
+    config=dotenv_values(Path(__file__).resolve().parents[1]/'server'/'.env')
+    token=config.get('VISION_TOKEN','')
     req=urllib.request.Request('http://127.0.0.1:8001/api/state',headers={'X-Magic-Token':token})
     with urllib.request.urlopen(req,timeout=2) as r:s=json.load(r)
     board=chess.Board(s['fen'])
     possibilities=[m for m in board.legal_moves if m.uci()[:4]==move]
     if len(possibilities)>1:return 'Coronacion: elige pieza en la interfaz (no ejecutado)'
     if not possibilities:return 'Ilegal en la posicion actual'
-    return f'Legal: {board.san(possibilities[0])}. Solo propuesta: no mueve motores ni modifica estado.'
+    selected=possibilities[0]
+    if config.get('VISION_PRINTER_MOVE_SCOPE','expected_only').strip().lower()!='all':
+        return f'Legal: {board.san(selected)}. Solo propuesta: VISION_PRINTER_MOVE_SCOPE no es all.'
+    if not config.get('VISION_PRINTER_BRIDGE_URL','').strip():
+        return f'Legal: {board.san(selected)}. Puente desactivado; no se ha enviado.'
+    if not config.get('VISION_PRINTER_BRIDGE_TOKEN','').strip():
+        return f'Legal: {board.san(selected)}. Falta VISION_PRINTER_BRIDGE_TOKEN; no se ha enviado.'
+    payload=json.dumps({'uci':selected.uci()}).encode('utf-8')
+    submit=urllib.request.Request(
+        'http://127.0.0.1:8001/api/voice/move',
+        data=payload,
+        headers={'X-Magic-Token':token,'Content-Type':'application/json'},
+        method='POST',
+    )
+    with urllib.request.urlopen(submit,timeout=5) as r:result=json.load(r)
+    return f'Legal: {board.san(selected)}. Voz enviada a impresora; estado: {result.get("printer_bridge",{}).get("state","queued")}.'
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--port',required=True);p.add_argument('--no-server',action='store_true');a=p.parse_args();parser=VoiceCommand()

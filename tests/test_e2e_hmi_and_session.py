@@ -87,6 +87,51 @@ def test_static_fork_full_cell_pick_and_place_sequence_gcode():
     ]
 
 
+def test_static_fork_uses_waypoint_heights_and_validates_both_before_motion():
+    settings = Settings(
+        actuator_type="static_fork",
+        z_travel_safe=88.0,
+        z_grab_height=48.0,
+        z_lift_after_pick_mm=40.0,
+        motion_z_max_mm=200.0,
+    )
+    sent_gcode = []
+    printer = MarlinPrinter(settings)
+    with patch.object(printer, "send_gcode", side_effect=sent_gcode.append):
+        printer.execute_transfer(
+            [
+                {"x_mm": 132.5, "y_mm": 232.5, "z_mm": 48.0},
+                {"x_mm": 132.5, "y_mm": 274.0, "z_mm": 41.5},
+            ],
+            park_after=False,
+        )
+
+    assert [command for command in sent_gcode if command.startswith("G1 Z")] == [
+        "G1 Z88.00 F300",
+        "G1 Z48.00 F300",
+        "G1 Z88.00 F300",
+        "G1 Z41.50 F300",
+        "G1 Z88.00 F300",
+    ]
+
+    sent_gcode.clear()
+    invalid_transfers = [
+        [
+            {"x_mm": 132.5, "y_mm": 232.5, "z_mm": 201.0},
+            {"x_mm": 132.5, "y_mm": 274.0, "z_mm": 41.5},
+        ],
+        [
+            {"x_mm": 132.5, "y_mm": 232.5, "z_mm": 48.0},
+            {"x_mm": 132.5, "y_mm": 274.0, "z_mm": 201.0},
+        ],
+    ]
+    for waypoints in invalid_transfers:
+        with patch.object(printer, "send_gcode", side_effect=sent_gcode.append):
+            with pytest.raises(PrinterError, match="outside safe Z bounds"):
+                printer.execute_transfer(waypoints, park_after=False)
+    assert sent_gcode == []
+
+
 def test_static_fork_rejects_lift_outside_z_range_before_moving():
     settings = Settings(
         actuator_type="static_fork",

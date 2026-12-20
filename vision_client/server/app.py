@@ -1,5 +1,5 @@
 """Local authoritative physical state. One process; no Hall impersonation/motors."""
-import os, io, json, hmac, logging, threading, time, copy
+import os, io, json, hmac, logging, threading, time, copy, urllib.error, urllib.request
 from pathlib import Path
 from collections import deque
 from contextlib import asynccontextmanager
@@ -16,11 +16,16 @@ load_dotenv(Path(__file__).with_name('.env'))
 LOG=logging.getLogger('vision')
 TOKEN=os.getenv('VISION_TOKEN',''); BOARD_ID=identifier(os.getenv('VISION_BOARD_ID','board_01'))
 PATH=Path(os.getenv('VISION_STATE','vision_state_v03.json')); TOPIC=f'magic/{BOARD_ID}/vision/button'
+PRINTER_MOVE_SCOPE=os.getenv('VISION_PRINTER_MOVE_SCOPE','expected_only').strip().lower()
+if PRINTER_MOVE_SCOPE not in ('expected_only','all'):
+    raise ValueError('VISION_PRINTER_MOVE_SCOPE must be expected_only or all')
 lock=threading.RLock(); gate=Gate(); board=chess.Board(); mode='local'; expected=None; page=0; revision=0
 match={}; outbox=None; fault=''; lichess_status=''; lichess_pending=None; used_games=set(); switching=False; reset_lock=threading.Lock()
 confirmation=None; confirmation_count=0; promotion=None; azure=None; azure_result=None; lichess_result=None
 local_result=None;action_busy=False;action_feedback=None
 seen_ids=deque(maxlen=256); mqtt_client=None; mqtt_online=False; remote=None; lichess=None; stop_event=threading.Event()
+printer_bridge_queue=deque(); printer_bridge_expected=None
+printer_bridge_status={'state':'disabled','uci':None,'detail':None}
 
 def history(b): return [m.uci() for m in b.move_stack]
 def piece_snapshot(b): return ''.join(b.piece_at(i).symbol() if b.piece_at(i) else '.' for i in chess.SQUARES)
@@ -32,15 +37,17 @@ def san_history(b):
     return ' '.join(out)
 def save():
     PATH.parent.mkdir(parents=True,exist_ok=True); tmp=PATH.with_suffix(PATH.suffix+'.tmp')
-    tmp.write_text(json.dumps({'moves':history(board),'mode':mode,'match':match,'expected':expected,'outbox':outbox,'fault':fault,'lichess_pending':lichess_pending,'used_games':sorted(used_games),'azure_result':azure_result,'lichess_result':lichess_result,'local_result':local_result},indent=2),encoding='utf-8'); os.replace(tmp,PATH)
+    tmp.write_text(json.dumps({'moves':history(board),'mode':mode,'match':match,'expected':expected,'printer_bridge_expected':printer_bridge_expected,'outbox':outbox,'fault':fault,'lichess_pending':lichess_pending,'used_games':sorted(used_games),'azure_result':azure_result,'lichess_result':lichess_result,'local_result':local_result},indent=2),encoding='utf-8'); os.replace(tmp,PATH)
 def load():
-    global board,mode,match,expected,outbox,fault,lichess_pending,used_games,azure_result,lichess_result,local_result
+    global board,mode,match,expected,printer_bridge_expected,outbox,fault,lichess_pending,used_games,azure_result,lichess_result,local_result,printer_bridge_status
     if PATH.exists():
         d=json.loads(PATH.read_text(encoding='utf-8')); b=chess.Board()
         for u in d['moves']: b.push_uci(u)
         if d['mode'] not in ('local','engine','remote','lichess','azure'): raise ValueError('Modo guardado no valido')
-        board=b; mode=d['mode']; match=d.get('match',{}); expected=d.get('expected'); outbox=d.get('outbox'); fault=d.get('fault',''); lichess_pending=d.get('lichess_pending')
+        board=b; mode=d['mode']; match=d.get('match',{}); expected=d.get('expected'); printer_bridge_expected=d.get('printer_bridge_expected'); outbox=d.get('outbox'); fault=d.get('fault',''); lichess_pending=d.get('lichess_pending')
         used_games=set(d.get('used_games',[])); azure_result=d.get('azure_result');lichess_result=d.get('lichess_result');local_result=d.get('local_result')
+        if printer_bridge_expected:
+            printer_bridge_status={'state':'interrupted','uci':printer_bridge_expected.get('uci'),'detail':'Revisa el estado físico antes de reintentar'}
         if mode in ('remote','lichess'): used_games.add(mode+':'+match.get('game',''))
         if mode in ('remote','lichess','azure') and match.get('board')!=BOARD_ID: raise ValueError('Estado pertenece a otro tablero')
 def local_turn(): return board.turn==(match.get('color','white')=='white')
@@ -66,11 +73,65 @@ def ready_reason():
 
 def status():
     with lock:
-        return {'fen':board.fen(),'moves':history(board),'san':san_history(board),'mode':mode,'match':match,'local_turn':local_turn(),'revision':revision,'turn':'white' if board.turn else 'black','last':board.peek().uci() if board.move_stack else None,'candidate':gate.candidate if gate.fresh() else None,'ready':gate.ready() and can_confirm(),'camera_connected':gate.fresh() and gate.active,'ready_reason':ready_reason(),'confirmation':confirmation,'message':gate.message if gate.fresh() else 'Sin observacion reciente','expected':expected,'page':page,'mqtt_connected':mqtt_online,'remote_connected':bool(remote and remote.subscribed),'azure_connected':bool(azure and azure.online),'promotion':promotion if gate.fresh() and gate.active else None,'lichess_connected':bool(lichess and lichess.online),'external_status':lichess_status,'fault':fault,'sending':bool(outbox or lichess_pending),'external_finished':bool((mode=='azure' and azure_result) or (mode=='lichess' and lichess_result)),'action_busy':action_busy,'action_feedback':action_feedback,'outcome':local_result or (board.result() if board.is_game_over() else (azure_result if mode=='azure' and not expected else (lichess_result if mode=='lichess' and not expected and not lichess_pending else None)))}
-def expected_required(): return mode=='engine' and not board.turn or mode in ('remote','lichess','azure') and not local_turn()
+        return {'fen':board.fen(),'moves':history(board),'san':san_history(board),'mode':mode,'match':match,'local_turn':local_turn(),'revision':revision,'turn':'white' if board.turn else 'black','last':board.peek().uci() if board.move_stack else None,'candidate':gate.candidate if gate.fresh() else None,'ready':gate.ready() and can_confirm(),'camera_connected':gate.fresh() and gate.active,'ready_reason':ready_reason(),'confirmation':confirmation,'message':gate.message if gate.fresh() else 'Sin observacion reciente','expected':expected,'printer_bridge':dict(printer_bridge_status),'page':page,'mqtt_connected':mqtt_online,'remote_connected':bool(remote and remote.subscribed),'azure_connected':bool(azure and azure.online),'promotion':promotion if gate.fresh() and gate.active else None,'lichess_connected':bool(lichess and lichess.online),'external_status':lichess_status,'fault':fault,'sending':bool(outbox or lichess_pending),'external_finished':bool((mode=='azure' and azure_result) or (mode=='lichess' and lichess_result)),'action_busy':action_busy,'action_feedback':action_feedback,'outcome':local_result or (board.result() if board.is_game_over() else (azure_result if mode=='azure' and not expected else (lichess_result if mode=='lichess' and not expected and not lichess_pending else None)))}
+def expected_required():
+    return expected is not None or (
+        mode=='engine' and not board.turn
+        or mode in ('remote','lichess','azure') and not local_turn()
+    )
+
+def expect_external_move(uci):
+    global expected,printer_bridge_expected,printer_bridge_status
+    with lock:
+        if expected==uci:
+            return
+        before_fen=board.fen()
+        expected=uci; gate.candidate=None; gate.since=gate.clock()
+        bridge_url=os.getenv('VISION_PRINTER_BRIDGE_URL','').strip()
+        if bridge_url:
+            printer_bridge_expected={'uci':uci,'before_fen':before_fen}
+            printer_bridge_queue.append({'action':'move','uci':uci,'before_fen':before_fen})
+            printer_bridge_status={'state':'queued','uci':uci,'detail':None}
+        else:
+            printer_bridge_expected=None
+            printer_bridge_status={'state':'disabled','uci':None,'detail':None}
+        save()
+
+def submit_voice_move(uci):
+    if PRINTER_MOVE_SCOPE!='all':
+        raise HTTPException(409,'La voz requiere VISION_PRINTER_MOVE_SCOPE=all')
+    if not os.getenv('VISION_PRINTER_BRIDGE_URL','').strip():
+        raise HTTPException(409,'Puente de impresora desactivado: VISION_PRINTER_BRIDGE_URL esta vacia')
+    if not os.getenv('VISION_PRINTER_BRIDGE_TOKEN','').strip():
+        raise HTTPException(409,'Falta VISION_PRINTER_BRIDGE_TOKEN')
+    with lock:
+        if switching or action_busy or fault or outbox or lichess_pending or board.is_game_over():
+            raise HTTPException(409,'La partida no esta lista para aceptar una jugada por voz')
+        if expected:
+            if expected==uci:
+                return status()
+            raise HTTPException(409,'Ya hay otra jugada esperada')
+        if not local_turn():
+            raise HTTPException(409,'No es el turno local para una jugada por voz')
+        try:
+            move=chess.Move.from_uci(uci)
+        except ValueError as exc:
+            raise HTTPException(400,'UCI no valido') from exc
+        if move not in board.legal_moves:
+            raise HTTPException(409,'Jugada ilegal en la posicion actual')
+        expect_external_move(move.uci())
+        return status()
+
 def push(m):
-    global action_feedback,revision,expected,promotion
+    global action_feedback,revision,expected,promotion,printer_bridge_expected,printer_bridge_status
+    uci=m.uci()
+    after=board.copy(stack=False); after.push(m); after_fen=after.fen()
+    bridge_ack=printer_bridge_expected if printer_bridge_expected and printer_bridge_expected.get('uci')==uci else None
     promotion=None; action_feedback=None; board.push(m); gate.candidate=None; gate.since=gate.clock(); gate.message='Jugada confirmada'; revision+=1; expected=None
+    if bridge_ack:
+        printer_bridge_queue.append({'action':'confirm','uci':uci,'after_fen':after_fen})
+        printer_bridge_expected=None
+        printer_bridge_status={'state':'camera_confirmed','uci':uci,'detail':'Esperando confirmacion de server_python'}
 
 def confirm():
     global outbox,lichess_pending
@@ -126,7 +187,7 @@ def remote_receive(t,raw,retain):
             if seq!=completed+1 or local_turn(): raise ValueError('Secuencia/turno remoto inesperado; revisar ambos historiales')
             m=decode(board,json.loads(raw),match['peer'])
             if expected and expected!=m.uci(): raise ValueError('Dos jugadas remotas contradictorias')
-            if expected!=m.uci(): expected=m.uci(); gate.candidate=None; gate.since=gate.clock(); save()
+            if expected!=m.uci(): expect_external_move(m.uci())
         except Exception as e:
             fault='MQTT remoto: '+str(e); save()
 
@@ -150,7 +211,7 @@ def lichess_receive(moves,external_status,winner=None,draw_offer=None):
             if len(tail)!=1 or local_turn(): fault='Varias jugadas sin sincronizar con Lichess'; save(); return
             m=chess.Move.from_uci(tail[0])
             if m not in board.legal_moves: fault='Jugada rival ilegal'; save(); return
-            if expected!=m.uci(): expected=m.uci(); gate.candidate=None; gate.since=gate.clock()
+            if expected!=m.uci(): expect_external_move(m.uci())
         if lichess_result and external_status not in ('mate','stalemate','draw'):
             expected=None;gate.clear()
         save()
@@ -179,7 +240,7 @@ def azure_receive(link,game):
             if tail:
                 if len(tail)!=1 or local_turn():raise ValueError('Historial Azure adelantado; revisa la partida')
                 if expected!=tail[0]:
-                    expected=tail[0];gate.candidate=None;gate.since=gate.clock();promotion=None
+                    expect_external_move(tail[0]);promotion=None
             match['draw_offer_by']=game.get('draw_offer_by')
             lichess_status=game['status'] if game['status']=='active' else str(game.get('result_reason') or 'Finalizada')
             azure_result=(game.get('result') or '*') if game['status']!='active' else None
@@ -210,6 +271,57 @@ def open_link():
             with lock:
                 if match.get('game')==game_id: lichess_receive(moves,state,winner,draw_offer)
         lichess=LichessLink(game_id,os.environ['VISION_LICHESS_TOKEN'],os.environ['VISION_LICHESS_USER'],match['color'],receive,lambda err:LOG.warning('%s',err))
+
+def post_printer_bridge(item):
+    base_url=os.getenv('VISION_PRINTER_BRIDGE_URL','').strip().rstrip('/')
+    token=os.getenv('VISION_PRINTER_BRIDGE_TOKEN','').strip()
+    if not base_url:
+        raise RuntimeError('VISION_PRINTER_BRIDGE_URL is empty')
+    if not token:
+        raise RuntimeError('VISION_PRINTER_BRIDGE_TOKEN is required when the bridge URL is set')
+    path='/api/vision/move' if item['action']=='move' else '/api/vision/confirm'
+    payload={key:item[key] for key in ('uci','before_fen','after_fen') if key in item}
+    request=urllib.request.Request(
+        base_url+path,
+        data=json.dumps(payload).encode('utf-8'),
+        headers={'Content-Type':'application/json','X-Magic-Token':token},
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(request,timeout=10) as response:
+            result=json.loads(response.read().decode('utf-8'))
+    except urllib.error.HTTPError as exc:
+        detail=exc.read().decode('utf-8',errors='replace')
+        try:
+            detail=json.loads(detail).get('detail',detail)
+        except (json.JSONDecodeError,AttributeError):
+            pass
+        raise RuntimeError(f'server_python rejected bridge request (HTTP {exc.code}): {detail}') from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f'Cannot reach server_python bridge: {exc.reason}') from exc
+    if not isinstance(result,dict):
+        raise RuntimeError('server_python returned an unexpected bridge response')
+    return result
+
+def printer_bridge_worker():
+    global printer_bridge_status
+    while not stop_event.wait(.1):
+        with lock:
+            item=printer_bridge_queue.popleft() if printer_bridge_queue else None
+            if item:
+                printer_bridge_status={'state':'sending','uci':item['uci'],'detail':None}
+        if not item:
+            continue
+        try:
+            result=post_printer_bridge(item)
+        except Exception as exc:
+            with lock:
+                printer_bridge_status={'state':'error','uci':item['uci'],'detail':str(exc)}
+            LOG.exception('Vision printer bridge request failed')
+        else:
+            with lock:
+                state='scheduled' if item['action']=='move' else 'confirmed'
+                printer_bridge_status={'state':state,'uci':item['uci'],'detail':result.get('status')}
 
 def worker():
     global outbox,lichess_pending,fault
@@ -269,8 +381,12 @@ async def lifespan(app):
     try: open_link()
     except Exception as e: LOG.error('Enlace externo no disponible: %s',type(e).__name__)
     stop_event.clear(); th=threading.Thread(target=worker,daemon=True); th.start()
+    bridge_th=None
+    if os.getenv('VISION_PRINTER_BRIDGE_URL','').strip():
+        bridge_th=threading.Thread(target=printer_bridge_worker,daemon=True); bridge_th.start()
     yield
     stop_event.set(); close_links(); th.join(timeout=15)
+    if bridge_th: bridge_th.join(timeout=15)
     if mqtt_client: mqtt_client.disconnect(); mqtt_client.loop_stop()
 app=FastAPI(title='Magic Chess Vision',lifespan=lifespan)
 def auth(x_magic_token:str|None=Header(default=None)):
@@ -338,6 +454,8 @@ def choose_promotion(piece,rev):
         return status()
 class PromotionChoice(BaseModel):
     piece:str;revision:int
+class VoiceMove(BaseModel):
+    uci:str
 @app.post('/api/promotion',dependencies=[Depends(auth)])
 def promotion_api(req:PromotionChoice):
     try:return choose_promotion(req.piece,req.revision)
@@ -347,6 +465,11 @@ def promotion_api(req:PromotionChoice):
 def confirm_api():
     try: return confirm_with_feedback('web')
     except ValueError as e: raise HTTPException(409,str(e))
+
+@app.post('/api/voice/move',dependencies=[Depends(auth)])
+def voice_move_api(req:VoiceMove):
+    return submit_voice_move(req.uci)
+
 @app.post('/api/reset',dependencies=[Depends(auth)])
 def reset_api(req:Reset):
     with reset_lock: return do_reset(req)
@@ -396,7 +519,7 @@ def engine_api():
         try:
             with chess.engine.SimpleEngine.popen_uci(os.getenv('VISION_STOCKFISH','stockfish'),timeout=5) as engine: result=engine.play(board,chess.engine.Limit(time=.3))
             if result.move not in board.legal_moves: raise ValueError('Motor no devuelve jugada legal')
-            expected=result.move.uci(); gate.candidate=None; gate.since=gate.clock(); save()
+            expect_external_move(result.move.uci())
         except Exception as e: raise HTTPException(503,f'Stockfish no disponible: {e}')
         return status()
 @app.get('/api/pgn',dependencies=[Depends(auth)])

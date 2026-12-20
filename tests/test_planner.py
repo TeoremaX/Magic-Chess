@@ -3,6 +3,7 @@ from server_python.path_planner import (
     grid,
     graveyard_slot_xy,
     logical_to_bed_mm,
+    logical_to_bed_z_mm,
     route,
     plan_actions,
     PathUnavailable,
@@ -18,6 +19,88 @@ def test_grid():
 def test_default_cell_size_maps_square_centers():
     assert logical_to_bed_mm(0, 0) == (12.75, 32.5)
     assert logical_to_bed_mm(7, 7) == (205.25, 225.0)
+
+
+def test_static_fork_calibration_maps_board_and_graveyard_exactly():
+    cell_x, cell_y = 27.428571, 26.857143
+    origin_x, origin_y = -0.714286, 34.571429
+
+    assert logical_to_bed_mm(
+        0, 0, 27.43, origin_x, origin_y,
+        cell_size_x_mm=cell_x, cell_size_y_mm=cell_y,
+    ) == (13.0, 48.0)
+    assert logical_to_bed_mm(
+        7, 7, 27.43, origin_x, origin_y,
+        cell_size_x_mm=cell_x, cell_size_y_mm=cell_y,
+    ) == (205.0, 236.0)
+    assert logical_to_bed_z_mm(0, "white", 48.0, -2.0) == 48.0
+    assert logical_to_bed_z_mm(7, "white", 48.0, -2.0) == 46.0
+
+    graveyard = {
+        "origin_y_mm": origin_y,
+        "cell_size_mm": 27.43,
+        "cell_size_y_mm": cell_y,
+        "first_x_mm": 10.0,
+        "step_x_mm": 18.0,
+        "columns": 12,
+        "rows": 2,
+        "gap_y_mm": 24.571429,
+        "step_y_mm": 18.0,
+        "piece_radius_mm": 7.7,
+        "x_min_mm": 0.0,
+        "x_max_mm": 218.0,
+        "y_min_mm": 0.0,
+        "y_max_mm": 300.0,
+    }
+    assert graveyard_slot_xy(0, **graveyard) == (10.0, 274.0)
+    assert graveyard_slot_xy(11, **graveyard) == (208.0, 274.0)
+    assert graveyard_slot_xy(12, **graveyard) == (10.0, 292.0)
+    assert graveyard_slot_xy(23, **graveyard) == (208.0, 292.0)
+
+
+def test_calibrated_capture_plan_uses_piece_specific_z_and_retreat():
+    commands = plan_actions(
+        {
+            "moves": [{"from": "e4", "to": "d5"}],
+            "removals": [{"at": "d5"}],
+        },
+        {"e4", "d5"},
+        allow_offboard=True,
+        overhead=True,
+        available_graveyard_slots=[12],
+        cell_size_mm=27.43,
+        cell_size_x_mm=27.428571,
+        cell_size_y_mm=26.857143,
+        origin_x_mm=-0.714286,
+        origin_y_mm=34.571429,
+        graveyard_first_x_mm=10.0,
+        graveyard_step_x_mm=18.0,
+        graveyard_columns=12,
+        graveyard_rows=2,
+        graveyard_side="back",
+        graveyard_gap_y_mm=24.571429,
+        graveyard_step_y_mm=18.0,
+        graveyard_piece_radius_mm=7.7,
+        x_min_mm=0.0,
+        x_max_mm=218.0,
+        y_min_mm=0.0,
+        y_max_mm=300.0,
+        fork_release_retreat_y_mm=12.0,
+        board_z_row1_mm=48.0,
+        board_z_delta_rank8_mm=-2.0,
+        graveyard_z_mm=41.5,
+    )
+
+    capture = commands[0]
+    assert capture["waypoints"][0]["z_mm"] == 46.86
+    assert capture["waypoints"][-1] == {
+        "slot": 12,
+        "x_mm": 10.0,
+        "y_mm": 292.0,
+        "z_mm": 41.5,
+        "retreat_mm": 12.0,
+        "retreat_direction_y": -1,
+    }
 
 
 def test_graveyard_slots_use_two_rows_and_keep_promotion_reserves():

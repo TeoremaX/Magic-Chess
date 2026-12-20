@@ -3,6 +3,7 @@ import pytest
 chess = pytest.importorskip("chess")
 from types import SimpleNamespace
 from server_python.session_manager import GameSession, SessionError
+from server_python.config import Settings
 from server_python.occupancy import occupied_squares
 import server_python.session_manager as session_manager
 
@@ -73,6 +74,46 @@ def test_external_physical_completion(tmp_path):
     after=s.board.copy();after.push_uci("e2e4")
     s.receive_sensors(sensor_message(occupied_squares(after), 2))
     assert s.history==["e2e4"]
+
+
+def test_vision_move_requires_matching_fens_and_camera_ack_after_motor(tmp_path):
+    settings = Settings(
+        board_id="a",
+        game_id="test",
+        storage_file=str(tmp_path / "vision-game.json"),
+        printer_enabled=True,
+        motion_calibrated=True,
+    )
+    sent = []
+    session = GameSession(settings, motor_publish=sent.append)
+    before_fen = session.board.fen()
+
+    with pytest.raises(SessionError, match="positions do not match"):
+        session.accept_external(
+            "e2e4", "vision", vision_before_fen="not-the-current-fen"
+        )
+    assert sent == []
+
+    result = session.accept_external("e2e4", "vision", vision_before_fen=before_fen)
+    assert result["status"] == "scheduled"
+    assert session.sensors is None
+
+    expected_board = session.board.copy()
+    expected_board.push_uci("e2e4")
+    with pytest.raises(SessionError, match="has not completed"):
+        session.confirm_vision_move("e2e4", expected_board.fen())
+
+    session.receive_motor_status({
+        "command_id": sent[0]["command_id"],
+        "state": "completed",
+    })
+    assert session.history == []
+    with pytest.raises(SessionError, match="does not match"):
+        session.confirm_vision_move("e2e4", session.board.fen())
+    session.confirm_vision_move("e2e4", expected_board.fen())
+
+    assert session.history == ["e2e4"]
+    assert session.pending is None
 
 
 def test_remote_cannot_move_local_turn(tmp_path):

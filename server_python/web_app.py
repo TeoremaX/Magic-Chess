@@ -39,6 +39,16 @@ class ExternalMoveRequest(BaseModel):
     uci: str
 
 
+class VisionMoveRequest(BaseModel):
+    uci: str
+    before_fen: str
+
+
+class VisionMoveConfirmationRequest(BaseModel):
+    uci: str
+    after_fen: str
+
+
 class ClearGraveyardRequest(BaseModel):
     confirm: bool = False
 
@@ -65,6 +75,28 @@ def create_app(session, engine_action=None, azure_adapter=None):
         check(x_magic_token)
         try:
             return session.confirm_human(req.uci)
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/vision/move")
+    def vision_move(req: VisionMoveRequest, x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        try:
+            return session.accept_external(
+                req.uci, "vision", vision_before_fen=req.before_fen
+            )
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/vision/confirm")
+    def vision_move_confirmed(
+        req: VisionMoveConfirmationRequest,
+        x_magic_token: str | None = Header(default=None),
+    ):
+        check(x_magic_token)
+        try:
+            session.confirm_vision_move(req.uci, req.after_fen)
+            return {"status": "confirmed", "uci": req.uci}
         except (SessionError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 

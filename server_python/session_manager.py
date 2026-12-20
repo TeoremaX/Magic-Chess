@@ -243,6 +243,10 @@ class GameSession:
             x_max_mm=getattr(self.settings, "motion_x_max_mm", 218.0),
             y_min_mm=getattr(self.settings, "motion_y_min_mm", 0.0),
             y_max_mm=getattr(self.settings, "motion_y_max_mm", 300.0),
+            cell_size_y_mm=getattr(
+                self.settings, "effective_cell_size_y_mm",
+                getattr(self.settings, "cell_size_mm", 27.5),
+            ),
         )
 
     def set_board_color(self, color: str) -> None:
@@ -256,10 +260,18 @@ class GameSession:
         with self.lock:
             observed = self.sensors
             reserve_inventory = []
-            cell_size = getattr(self.settings, "cell_size_mm", 27.5)
+            cell_size_x = getattr(
+                self.settings, "effective_cell_size_x_mm",
+                getattr(self.settings, "cell_size_mm", 27.5),
+            )
+            cell_size_y = getattr(
+                self.settings, "effective_cell_size_y_mm",
+                getattr(self.settings, "cell_size_mm", 27.5),
+            )
             origin_x = getattr(self.settings, "board_origin_x_mm", -1.0)
             origin_y = getattr(self.settings, "board_origin_y_mm", 18.75)
-            board_width = 8 * cell_size
+            board_width_x = 8 * cell_size_x
+            board_width_y = 8 * cell_size_y
             grab_height = getattr(
                 self.settings,
                 "effective_z_grab_height",
@@ -292,18 +304,20 @@ class GameSession:
                 captured_inventory.append({"slot": slot, **item, "x_mm": x_mm, "y_mm": y_mm})
             return {
                 "calibration_geometry": {
-                    "cell_size_mm": cell_size,
+                    "cell_size_mm": getattr(self.settings, "cell_size_mm", 27.5),
+                    "cell_size_x_mm": cell_size_x,
+                    "cell_size_y_mm": cell_size_y,
                     "board_playable_bounds_mm": {
                         "x_min": origin_x,
-                        "x_max": origin_x + board_width,
+                        "x_max": origin_x + board_width_x,
                         "y_min": origin_y,
-                        "y_max": origin_y + board_width,
+                        "y_max": origin_y + board_width_y,
                     },
                     "board_outer_bounds_mm": {
                         "x_min": origin_x - getattr(self.settings, "board_border_x_mm", 0.0),
-                        "x_max": origin_x + board_width + getattr(self.settings, "board_border_x_mm", 0.0),
+                        "x_max": origin_x + board_width_x + getattr(self.settings, "board_border_x_mm", 0.0),
                         "y_min": origin_y - getattr(self.settings, "board_border_y_mm", 0.0),
-                        "y_max": origin_y + board_width + getattr(self.settings, "board_border_y_mm", 0.0),
+                        "y_max": origin_y + board_width_y + getattr(self.settings, "board_border_y_mm", 0.0),
                     },
                     "safe_motion_bounds_mm": {
                         "x_min": getattr(self.settings, "motion_x_min_mm", 0.0),
@@ -315,6 +329,8 @@ class GameSession:
                     },
                     "z_calibration_mm": {
                         "board_surface": getattr(self.settings, "board_surface_z_mm", 0.0),
+                        "rank8_delta": getattr(self.settings, "board_z_delta_rank8_mm", 0.0),
+                        "graveyard": getattr(self.settings, "graveyard_z_mm", None),
                         "neck_engage_above_board": getattr(
                             self.settings, "neck_engage_height_mm", 24.5
                         ),
@@ -450,16 +466,31 @@ class GameSession:
         self._save()  # Crash marker before the external physical side effect.
         self.motor_publish(cmd)
 
-    def accept_external(self, uci: str, source: str) -> dict:
+    def accept_external(
+        self, uci: str, source: str, *, vision_before_fen: str | None = None
+    ) -> dict:
         """Schedule legal engine/remote/Lichess move without trusting external actions.
 
-        A real sensor snapshot matching the PRE-move board is mandatory.
+        Sensor-driven moves require a matching snapshot; the vision bridge instead
+        requires a matching pre-move FEN and confirms the post-move FEN after motion.
         """
         with self.lock:
             if self.pending or self.homing_id or self.error:
                 raise SessionError("Board busy or must be inspected")
-            if self.sensors is None or self.sensors != occupied_squares(self.board):
-                raise SessionError("Hardware not synchronized; no remote motion allowed")
+            if vision_before_fen is None:
+                if self.sensors is None or self.sensors != occupied_squares(self.board):
+                    raise SessionError("Hardware not synchronized; no remote motion allowed")
+                planning_occupied = self.sensors
+                verification = "sensors"
+            else:
+                if not getattr(self.settings, "printer_enabled", False):
+                    raise SessionError("Printer bridge is disabled")
+                if not getattr(self.settings, "motion_calibrated", False):
+                    raise SessionError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
+                if vision_before_fen != self.board.fen():
+                    raise SessionError("Vision and printer board positions do not match")
+                planning_occupied = occupied_squares(self.board)
+                verification = "vision"
             try:
                 move = chess.Move.from_uci(uci)
             except ValueError as exc:
@@ -493,14 +524,32 @@ class GameSession:
                 if slot not in self.graveyard_inventory
                 and slot not in self.graveyard_untracked_slots
             ]
-            commands = plan_actions(event["atomic_actions"], self.sensors,
+            board_z_delta_rank8_mm = getattr(self.settings, "board_z_delta_rank8_mm", 0.0)
+            graveyard_z_mm = getattr(self.settings, "graveyard_z_mm", None)
+            board_z_row1_mm = (
+                self.settings.effective_z_grab_height
+                if board_z_delta_rank8_mm != 0.0 or graveyard_z_mm is not None
+                else None
+            )
+            commands = plan_actions(event["atomic_actions"], planning_occupied,
                                     allow_offboard=self.settings.allow_offboard,
                                     available_graveyard_slots=available_graveyard_slots,
                                     overhead=True,
                                     cell_size_mm=getattr(self.settings, "cell_size_mm", 27.5),
+                                    cell_size_x_mm=getattr(
+                                        self.settings, "effective_cell_size_x_mm",
+                                        getattr(self.settings, "cell_size_mm", 27.5),
+                                    ),
+                                    cell_size_y_mm=getattr(
+                                        self.settings, "effective_cell_size_y_mm",
+                                        getattr(self.settings, "cell_size_mm", 27.5),
+                                    ),
                                     origin_x_mm=getattr(self.settings, "board_origin_x_mm", -1.0),
                                     origin_y_mm=getattr(self.settings, "board_origin_y_mm", 18.75),
                                     board_color=self.board_color,
+                                    board_z_row1_mm=board_z_row1_mm,
+                                    board_z_delta_rank8_mm=board_z_delta_rank8_mm,
+                                    graveyard_z_mm=graveyard_z_mm,
                                     graveyard_first_x_mm=getattr(self.settings, "graveyard_first_x_mm", 10.0),
                                     graveyard_step_x_mm=getattr(self.settings, "graveyard_step_x_mm", 18.0),
                                     graveyard_columns=getattr(self.settings, "graveyard_columns", 12),
@@ -574,6 +623,7 @@ class GameSession:
                             "graveyard_slots": sorted(graveyard_entries),
                             "commands": commands, "index": 0,
                             "expected": occupied_squares(expected),
+                            "verification": verification, "vision_confirmed": False,
                             "state": "queued", "command_id": None}
             self.graveyard_inventory.update(graveyard_entries)
             if promotion_reserve_slot is not None:
@@ -665,7 +715,10 @@ class GameSession:
     def _try_finalize(self):
         if not self.pending or self.pending["state"] not in {"awaiting_sensors", "awaiting_promotion_confirmation"}:
             return
-        if self.sensors != self.pending["expected"]:
+        if self.pending.get("verification") == "vision":
+            if not self.pending.get("vision_confirmed"):
+                return
+        elif self.sensors != self.pending["expected"]:
             return  # Wait for a new stable snapshot; never guess.
         if self.pending.get("needs_piece_swap") and not self.pending.get("promotion_ack"):
             # A3144 cannot identify physical piece type. Human must replace pawn.
@@ -688,6 +741,26 @@ class GameSession:
         self.capture_slot = self._next_free_graveyard_slot()
         self.pending = None
         self._save()
+
+    def confirm_vision_move(self, uci: str, after_fen: str) -> dict:
+        """Finalize a printer move only after the camera confirms its resulting FEN."""
+        with self.lock:
+            if not self.pending or self.pending.get("verification") != "vision":
+                raise SessionError("No vision-verified printer move is pending")
+            if self.pending["state"] != "awaiting_sensors":
+                raise SessionError("Printer transfer has not completed")
+            move = self.pending["move"]
+            if uci != move.uci():
+                raise SessionError("Camera confirmation does not match the pending UCI move")
+            expected_board = self.board.copy(stack=False)
+            expected_board.push(move)
+            if after_fen != expected_board.fen():
+                raise SessionError("Camera-confirmed position does not match the pending move")
+            self.pending["vision_confirmed"] = True
+            if self.pending.get("needs_piece_swap"):
+                self.pending["promotion_ack"] = True
+            self._try_finalize()
+            return self.status()
 
     def confirm_promotion_swap(self):
         """Explicit user attestation: promoted pawn was replaced with correct piece."""

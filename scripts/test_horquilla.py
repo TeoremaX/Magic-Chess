@@ -6,6 +6,7 @@ interactive confirmation; inspect every coordinate before authorizing a move.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 from pathlib import Path
 import sys
@@ -22,8 +23,10 @@ SETTINGS = Settings()
 
 MOONRAKER_URL = SETTINGS.moonraker_url
 CELL_SIZE_MM = SETTINGS.cell_size_mm
-A1_CENTER_X = SETTINGS.board_origin_x_mm + CELL_SIZE_MM / 2
-A1_CENTER_Y = SETTINGS.board_origin_y_mm + CELL_SIZE_MM / 2
+CELL_X_MM = SETTINGS.effective_cell_size_x_mm
+CELL_Y_MM = SETTINGS.effective_cell_size_y_mm
+A1_CENTER_X = SETTINGS.board_origin_x_mm + CELL_X_MM / 2
+A1_CENTER_Y = SETTINGS.board_origin_y_mm + CELL_Y_MM / 2
 
 Z_BOARD_SURFACE = SETTINGS.board_surface_z_mm
 Z_GRAB = SETTINGS.effective_z_grab_height
@@ -49,7 +52,7 @@ GRAVEYARD_FIRST_X = SETTINGS.graveyard_first_x_mm
 GRAVEYARD_STEP_X = SETTINGS.graveyard_step_x_mm
 GRAVEYARD_ROW1_Y = (
     SETTINGS.board_origin_y_mm
-    + 8 * CELL_SIZE_MM
+    + 8 * CELL_Y_MM
     + SETTINGS.board_border_y_mm
     + SETTINGS.graveyard_gap_y_mm
 )
@@ -61,7 +64,7 @@ PROMOTION_RESERVE_SLOTS = {
 
 
 def configure(settings: Settings) -> None:
-    global SETTINGS, MOONRAKER_URL, CELL_SIZE_MM, A1_CENTER_X, A1_CENTER_Y
+    global SETTINGS, MOONRAKER_URL, CELL_SIZE_MM, CELL_X_MM, CELL_Y_MM, A1_CENTER_X, A1_CENTER_Y
     global Z_BOARD_SURFACE, Z_GRAB, Z_TRAVEL, FORK_SLIDE_Y, FORK_APPROACH_Y
     global XY_TRAVEL_FEED, XY_APPROACH_FEED, XY_RELEASE_FEED, Z_FEED
     global X_MIN, X_MAX, Y_MIN, Y_MAX, Z_MIN, Z_MAX_SAFE
@@ -72,8 +75,10 @@ def configure(settings: Settings) -> None:
     SETTINGS = settings
     MOONRAKER_URL = settings.moonraker_url
     CELL_SIZE_MM = settings.cell_size_mm
-    A1_CENTER_X = settings.board_origin_x_mm + CELL_SIZE_MM / 2
-    A1_CENTER_Y = settings.board_origin_y_mm + CELL_SIZE_MM / 2
+    CELL_X_MM = settings.effective_cell_size_x_mm
+    CELL_Y_MM = settings.effective_cell_size_y_mm
+    A1_CENTER_X = settings.board_origin_x_mm + CELL_X_MM / 2
+    A1_CENTER_Y = settings.board_origin_y_mm + CELL_Y_MM / 2
     Z_BOARD_SURFACE = settings.board_surface_z_mm
     Z_GRAB = settings.effective_z_grab_height
     Z_TRAVEL = settings.z_travel_safe
@@ -92,7 +97,7 @@ def configure(settings: Settings) -> None:
     GRAVEYARD_STEP_X = settings.graveyard_step_x_mm
     GRAVEYARD_ROW1_Y = (
         settings.board_origin_y_mm
-        + 8 * CELL_SIZE_MM
+        + 8 * CELL_Y_MM
         + settings.board_border_y_mm
         + settings.graveyard_gap_y_mm
     )
@@ -140,6 +145,15 @@ def resolve_point(label: str, args: argparse.Namespace) -> tuple[float, float]:
 def is_graveyard_point(label: str) -> bool:
     lowered = label.strip().lower()
     return lowered.startswith("cap") or lowered in PROMOTION_RESERVE_SLOTS
+
+
+def resolve_z(label: str, args: argparse.Namespace) -> float:
+    if is_graveyard_point(label):
+        return SETTINGS.graveyard_z_mm if SETTINGS.graveyard_z_mm is not None else args.z_grab
+    rank_index = int(label.strip().lower()[1]) - 1
+    if args.black:
+        rank_index = 7 - rank_index
+    return args.z_grab + rank_index * SETTINGS.board_z_delta_rank8_mm / 7.0
 
 
 def square_to_xy(
@@ -291,16 +305,24 @@ def build_move_steps(
 ) -> list[tuple[str, list[str]]]:
     if src.lower() == dst.lower():
         raise ValueError("Origen y destino son la misma casilla.")
+    origin_z = resolve_z(src, args)
+    dest_z = resolve_z(dst, args)
     z_min = args.z_board
-    if not (args.z_travel > args.z_grab >= z_min):
+    if not (args.z_travel > max(origin_z, dest_z) >= z_min and min(origin_z, dest_z) >= z_min):
         raise ValueError(
-            f"Alturas invalidas: se requiere z_travel ({args.z_travel}) > "
-            f"z_grab ({args.z_grab}) >= z_board ({z_min})"
+            f"Alturas invalidas: z_travel ({args.z_travel}) debe superar "
+            f"Z origen/destino ({origin_z}, {dest_z}) >= z_board ({z_min})"
         )
-    grab_machine_z = args.z_grab + SETTINGS.tool_offset_z_mm
+    origin_machine_z = origin_z + SETTINGS.tool_offset_z_mm
+    dest_machine_z = dest_z + SETTINGS.tool_offset_z_mm
     travel_machine_z = args.z_travel + SETTINGS.tool_offset_z_mm
-    check_z(grab_machine_z, Z_MIN, "Z_GRAB")
+    lift_machine_z = max(
+        args.z_travel, origin_z + SETTINGS.z_lift_after_pick_mm
+    ) + SETTINGS.tool_offset_z_mm
+    check_z(origin_machine_z, Z_MIN, "Z_ORIGIN")
+    check_z(dest_machine_z, Z_MIN, "Z_DESTINATION")
     check_z(travel_machine_z, Z_MIN, "Z_TRAVEL")
+    check_z(lift_machine_z, Z_MIN, "Z_LIFT")
 
     ox, oy = resolve_point(src, args)
     dx, dy = resolve_point(dst, args)
@@ -324,16 +346,16 @@ def build_move_steps(
          [f"G1 Z{travel_machine_z:.2f} F{Z_FEED}", "M400"]),
         (f"Colocar frente a {src.upper()} ({ox:.2f}, {oy + approach_direction * approach:.2f})",
          [f"G1 X{ox:.2f} Y{oy + approach_direction * approach:.2f} F{XY_TRAVEL_FEED}", "M400"]),
-        (f"Bajar al cuello ({grab_machine_z:.2f} mm)",
-         [f"G1 Z{grab_machine_z:.2f} F{Z_FEED}", "M400"]),
+        (f"Bajar al cuello en origen ({origin_machine_z:.2f} mm)",
+         [f"G1 Z{origin_machine_z:.2f} F{Z_FEED}", "M400"]),
         (f"Abrazar {src.upper()} ({ox:.2f}, {oy:.2f})",
          [f"G1 X{ox:.2f} Y{oy:.2f} F{XY_APPROACH_FEED}", "M400"]),
-        (f"Levantar pieza ({travel_machine_z:.2f} mm)",
-         [f"G1 Z{travel_machine_z:.2f} F{Z_FEED}", "M400"]),
+        (f"Levantar pieza ({lift_machine_z:.2f} mm)",
+         [f"G1 Z{lift_machine_z:.2f} F{Z_FEED}", "M400"]),
         (f"Viajar sobre {dst.upper()} ({dx:.2f}, {dy:.2f})",
          [f"G1 X{dx:.2f} Y{dy:.2f} F{XY_TRAVEL_FEED}", "M400"]),
-        (f"Apoyar pieza ({grab_machine_z:.2f} mm)",
-         [f"G1 Z{grab_machine_z:.2f} F{Z_FEED}", "M400"]),
+        (f"Apoyar pieza en destino ({dest_machine_z:.2f} mm)",
+         [f"G1 Z{dest_machine_z:.2f} F{Z_FEED}", "M400"]),
         (f"Soltar rapido ({retreat_direction * retreat:+.1f} mm) "
          f"({dx:.2f}, {dy + retreat_direction * retreat:.2f})",
          [f"G1 X{dx:.2f} Y{dy + retreat_direction * retreat:.2f} F{XY_RELEASE_FEED}", "M400"]),
@@ -356,7 +378,7 @@ def cmd_calibrate(vals: list[float], slide_y: float) -> None:
     print("=== RESULTADO DE CALIBRACION (2 puntos: A1 y H8) ===")
     print(f"Paso medido en X: {cell_x:.3f} mm | Paso medido en Y: {cell_y:.3f} mm")
     if abs(cell_x - cell_y) > 0.5:
-        print("AVISO: hay mas de 0.5 mm de diferencia entre X e Y; revisa si el tablero esta girado o mal medido.")
+        print("AVISO: X e Y difieren mas de 0.5 mm; se conservaran ambos pasos por separado.")
     print(f"A1_CENTER_X = {ax:.2f}")
     print(f"A1_CENTER_Y = {ay:.2f}")
     print(f"CELL_SIZE_MM = {cell_avg:.3f}")
@@ -366,9 +388,12 @@ def cmd_calibrate(vals: list[float], slide_y: float) -> None:
     print(f"  OK: centros X=[{ax:.2f}..{hx:.2f}], Y=[{ay:.2f}..{hy:.2f}], retirada A1 Y={ay - slide_y:.2f}")
 
     print("\nEquivalente para server_python/config.py / .env (calibrando directamente con la horquilla):")
-    print(f"MAGIC_CELL_SIZE_MM={cell_avg:.2f}")
-    print(f"MAGIC_BOARD_ORIGIN_X_MM={origin_x:.2f}")
-    print(f"MAGIC_BOARD_ORIGIN_Y_MM={origin_y:.2f}")
+    print("# MAGIC_CELL_SIZE_MM is the legacy X fallback; the axis-specific values override it.")
+    print(f"MAGIC_CELL_SIZE_MM={cell_x:.6f}")
+    print(f"MAGIC_CELL_SIZE_X_MM={cell_x:.6f}")
+    print(f"MAGIC_CELL_SIZE_Y_MM={cell_y:.6f}")
+    print(f"MAGIC_BOARD_ORIGIN_X_MM={origin_x:.6f}")
+    print(f"MAGIC_BOARD_ORIGIN_Y_MM={origin_y:.6f}")
     print("MAGIC_TOOL_OFFSET_X=0.0")
     print("MAGIC_TOOL_OFFSET_Y=0.0")
     print(f"MAGIC_FORK_RELEASE_RETREAT_Y_MM={slide_y:.1f}")
@@ -376,12 +401,13 @@ def cmd_calibrate(vals: list[float], slide_y: float) -> None:
 
 def main() -> None:
     from scripts._env import load_local_env
+    import server_python.config as config_module
 
     try:
         load_local_env(str(ROOT / ".env"))
     except FileNotFoundError:
         pass
-    configure(Settings())
+    configure(importlib.reload(config_module).Settings())
 
     p = argparse.ArgumentParser(description="Pruebas seguras de horquilla contra Klipper/Moonraker.")
     p.add_argument("--url", default=MOONRAKER_URL, help="URL de Moonraker/Mainsail")
@@ -391,8 +417,8 @@ def main() -> None:
     p.add_argument("--black", action="store_true", help="Rotar coordenadas 180° (jugar con negras)")
     p.add_argument("--a1-x", type=float, default=A1_CENTER_X)
     p.add_argument("--a1-y", type=float, default=A1_CENTER_Y)
-    p.add_argument("--cell-x", type=float, default=CELL_SIZE_MM)
-    p.add_argument("--cell-y", type=float, default=CELL_SIZE_MM)
+    p.add_argument("--cell-x", type=float, default=CELL_X_MM)
+    p.add_argument("--cell-y", type=float, default=CELL_Y_MM)
     p.add_argument("--z-board", type=float, default=Z_BOARD_SURFACE)
     p.add_argument("--z-grab", type=float, default=Z_GRAB)
     p.add_argument("--z-travel", type=float, default=Z_TRAVEL)

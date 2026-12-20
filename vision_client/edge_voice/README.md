@@ -49,7 +49,7 @@ Cierra el grabador o desconecta su puerto. Sube ../firmware/voice_tinyml/voice_t
 ```powershell
 ..\server\.venv\Scripts\python.exe voice_console.py --port COM6 --no-server
 ```
-Pulsa Enter, di la palabra, mira VOICE|clase|confianza|ms. Con modelo completo repite con una palabra por grabación: eco, dos, eco, cuatro, confirmar. Sale propuesta e2e4. Cancelar borra entrada. Si confianza baja o palabra desconocida, repite. Para consultar legalidad con servidor local de visión arrancado, omite --no-server. No realiza todavía movimientos ni actualiza la partida. Para usar voz y display simultáneamente, recomendamos dos placas; no se ha probado aún la coexistencia PDM y BLE/pantalla en una sola.
+Pulsa Enter, di la palabra, mira VOICE|clase|confianza|ms. Con modelo completo repite con una palabra por grabación: eco, dos, eco, cuatro, confirmar. Cancelar borra entrada. Si confianza baja o palabra desconocida, repite. Por defecto, `VISION_PRINTER_MOVE_SCOPE=expected_only` solo valida y propone la jugada. Para mover sin tocar las piezas, configura en `vision_client/server/.env` `VISION_PRINTER_MOVE_SCOPE=all`, `VISION_PRINTER_BRIDGE_URL` y `VISION_PRINTER_BRIDGE_TOKEN`; al decir «confirmar», la jugada legal del turno local se programa en la impresora. Las jugadas externas/negras también se ejecutan al asignarse `expected`. La cámara debe seguir activa para verificar la posición final, y una URL vacía deja el puente desactivado. Para usar voz y display simultáneamente, recomendamos dos placas; no se ha probado aún la coexistencia PDM y BLE/pantalla en una sola.
 
 ## 6. Entrega
 ```powershell
