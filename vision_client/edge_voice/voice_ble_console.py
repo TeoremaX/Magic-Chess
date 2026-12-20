@@ -64,6 +64,10 @@ async def run(args):
             st=await ask('s');guided=st['guided'] and not args.legacy
             print('PDM:', 'OK' if st['pdm'] else 'ERROR','| Modelo:', 'OK' if st['model'] else 'sin entrenar','| Captura:', 'guiada 3 s' if guided else 'legado 1.5 s',flush=True)
             if not st['pdm']:return
+            if args.require_guided and not guided:
+                raise RuntimeError('El Sense no anuncia captura guiada: carga voice_tinyml.ino actualizado y verifica que estas conectado al dispositivo correcto.')
+            if args.require_guided and not st['model']:
+                raise RuntimeError('El Sense no tiene modelo; conserva voice_model.h y recompila.')
             total=len(schedule);step=0
             while c.is_connected:
                 expected=''
@@ -85,7 +89,7 @@ async def run(args):
                     label=out['label']
                     if args.words or args.rounds:
                         print(label,word_result(label,expected),f"confianza {out['confidence']:.3f}",flush=True)
-                        if expected:log.append(dict(expected=expected,predicted=label,confidence=out['confidence'],rms=out['rms'],peak=out['peak'],ms=out['ms'],mode='guided' if guided else 'legacy',correct=int(label==expected)))
+                        if expected:log.append(dict(expected=expected,predicted=label,confidence=out['confidence'],rms=out['rms'],peak=out['peak'],ms=out['ms'],mode='guided' if guided else 'legacy',correct=int(label==expected),condition=args.condition,model_id=args.model_id,participant=args.participant))
                     else:
                         status,move=parser.feed(label,out['confidence']);print(label,out['confidence'],status,move or '',flush=True)
                         if move and not args.no_server:
@@ -96,7 +100,11 @@ async def run(args):
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--address');p.add_argument('--no-server',action='store_true');p.add_argument('--words',action='store_true')
     p.add_argument('--rounds',type=int,choices=range(1,11),help='Rondas etiquetadas de las 20 clases');p.add_argument('--seed',type=int,default=42);p.add_argument('--legacy',action='store_true')
+    p.add_argument('--require-guided',action='store_true',help='No permite volver silenciosamente a captura de 1.5 s')
+    p.add_argument('--condition',default='no_documentada',choices=('no_documentada','silencio','ruido','conversacion'))
+    p.add_argument('--model-id',default='no_documentado');p.add_argument('--participant',default='no_documentado',help='Identificador anonimo, no nombre')
     a=p.parse_args()
+    if a.require_guided and a.legacy:p.error('--require-guided y --legacy son incompatibles')
     try:asyncio.run(run(a))
     except KeyboardInterrupt:pass
     except Exception as e:print('ERROR:',e);sys.exit(1)

@@ -1,4 +1,4 @@
-"""One authoritative referee: voice proposes, physical vision proves, confirmation commits.
+"""One authoritative referee: voice proposes, vision or explicit voice consent proves, confirmation commits.
 All controller methods run under core.lock. No IO, board mutation or motor commands."""
 import os
 import time
@@ -9,7 +9,7 @@ root=str(Path(__file__).resolve().parents[1])
 if root not in sys.path:sys.path.insert(0,root)
 from edge_voice.dataset_store import FILES, RANKS
 
-MODES=('auto','vision','assisted')
+MODES=('auto','vision','assisted','fallback')
 PROMOTION={'q':'Dama','r':'Torre','b':'Alfil','n':'Caballo'}
 PROMPTS=('Columna origen','Fila origen','Columna destino','Fila destino')
 
@@ -23,6 +23,9 @@ class HybridVoice:
         self.session=0;self.request=0;self.phase='idle';self.note=''
         self.partial='';self.choices=[];self.index=0;self.last=None
         self.owner=None;self.origin=None;self.deadline=0;self.not_before=0;self.retries=0
+        self.manual_ack=False;self.origin_expected=None
+    @property
+    def manual(self):return self.mode=='fallback'
     @property
     def active(self):return self.phase!='idle'
     @property
@@ -31,40 +34,61 @@ class HybridVoice:
         c=self.core
         return (c.revision,c.mode,(c.match or {}).get('game'),c.board.fen())
     def cancel(self,note='Dictado cancelado'):
-        self.session+=1;self.phase='idle';self.partial='';self.choices=[];self.index=0;self.origin=None;self.note=note
+        self.session+=1;self.phase='idle';self.partial='';self.choices=[];self.index=0;self.origin=None;self.note=note;self.manual_ack=False;self.origin_expected=None
     def set_link(self,ready,message,guided=False):
         self.connected=bool(ready);self.link_message=message;self.guided=bool(ready and guided)
         if not ready and self.active and self.phase!='physical':self.cancel('Microfono desconectado; repite o juega a mano')
     def set_mode(self,mode):
         if mode not in MODES:raise ValueError('Modo de entrada no valido')
         if self.mode!=mode:
+            if self.manual and not self.synchronized():
+                raise ValueError('Antes de volver a vision, recoloca el tablero y espera sincronizacion completa')
             self.cancel('Modo de entrada cambiado');self.mode=mode
     def eligible(self):
         c=self.core
-        return c.can_confirm() and not c.expected_required() and not c.expected and (c.mode!='lichess' or getattr(c,'lichess_status','')=='started')
+        if not c.can_confirm():return False
+        if self.manual and c.expected_required():
+            # Only acknowledge the exact move already received from the rival/motor.
+            return bool(c.expected and any(m.uci()==c.expected for m in c.board.legal_moves))
+        return not c.expected_required() and not c.expected and (c.mode!='lichess' or getattr(c,'lichess_status','')=='started')
     def synchronized(self):
         return self.core.gate.synchronized(self.core.piece_snapshot(self.core.board))
+    def capture_allowed(self):
+        return self.manual or self.synchronized()
+    def prompt(self):
+        return 'Di CONFIRMAR o CANCELAR' if self.manual_ack else PROMPTS[len(self.partial)]
     def start_reason(self):
         c=self.core
         if self.mode=='vision':return 'Modo solo vision'
         if self.active:return 'Ya hay una sesion de voz'
         if not self.eligible():return 'Espera tu turno o la conexion'
         if not self.connected:return self.link_message
+        if self.manual:return ''
         if c.promotion or c.gate.candidate:return 'Confirma o estabiliza primero la jugada visual'
         if not self.synchronized():return c.gate.diagnostics(c.piece_snapshot(c.board))['reason']
         return ''
     def start(self):
         why=self.start_reason()
         if why:raise ValueError(why)
-        self.session+=1;self.origin=self.signature();self.owner=self.core.gate.owner
+        self.session+=1;self.origin=self.signature();self.owner=self.core.gate.owner;self.origin_expected=self.core.expected
         self.partial='';self.choices=[];self.index=0;self.last=None;self.retries=0
-        self.deadline=self.clock()+100;self.prepare('No muevas piezas durante el dictado')
+        self.manual_ack=False
+        self.deadline=self.clock()+100
+        if self.manual and self.core.expected_required():
+            self.partial=self.core.expected[:4];self.choices=[self.core.expected]
+            self.prepare_manual('Reproduce la jugada recibida y comprueba su posicion')
+        else:self.prepare('Dictado sin verificacion visual' if self.manual else 'No muevas piezas durante el dictado')
     def prepare(self,note):
         self.phase='prepare';self.note=note;self.not_before=self.clock()+2.5
+    def prepare_manual(self,note):
+        self.manual_ack=True;self.retries=0
+        self.deadline=self.clock()+100
+        self.prepare(note)
+        self.not_before=self.clock()+4
     def refresh(self):
         if not self.active:return
         c=self.core
-        if self.signature()!=self.origin:
+        if self.signature()!=self.origin or (self.manual and c.expected!=self.origin_expected):
             self.cancel('Sesion cerrada: cambio de partida o turno');return
         if self.phase=='physical':
             # A lost camera or a different move BLOCKS confirmation. Never
@@ -74,6 +98,7 @@ class HybridVoice:
             self.cancel('Dictado cancelado: partida o turno no disponible');return
         if self.clock()>=self.deadline:
             self.cancel('Tiempo agotado; revisa el tablero');return
+        if self.manual:return
         if not c.gate.fresh() or not c.gate.active or c.gate.owner!=self.owner:
             self.cancel('Camara no disponible; dictado cancelado');return
         raw=c.gate.current_snapshot()
@@ -82,7 +107,7 @@ class HybridVoice:
             self.cancel('Tablero ha cambiado; repite la jugada o confirma visualmente');return
     def claim(self):
         self.refresh()
-        if self.phase!='prepare' or self.clock()<self.not_before or not self.connected or not self.synchronized():return None
+        if self.phase!='prepare' or self.clock()<self.not_before or not self.connected or not self.capture_allowed():return None
         self.phase='arming';self.note='Iniciando microfono; espera la senal';self.request+=1
         return (self.session,self.request)
     def ticket_live(self,ticket):
@@ -102,7 +127,7 @@ class HybridVoice:
         if not self.ticket_live(ticket):return
         if self.phase=='arming':
             self.retry('No llego confirmacion de inicio; repite');return
-        if not self.synchronized():
+        if not self.capture_allowed():
             self.prepare('Lectura visual incierta; retira la mano');return
         if event.get('kind')!=2:
             self.retry('Error de audio; repite');return
@@ -112,6 +137,13 @@ class HybridVoice:
             self.retry('No reconocido; repite mas cerca');return
         if label=='cancelar':
             self.cancel();return
+        if self.manual_ack:
+            if label!='confirmar':
+                self.retry('Repite CONFIRMAR o CANCELAR');return
+            # A distinct capture after the complete proposal. No generic encoder
+            # or web confirmation can produce this state.
+            self.phase='manual_approved';self.note='Confirmacion de voz recibida'
+            return True
         vocabulary=FILES if len(self.partial)%2==0 else RANKS
         if label not in vocabulary:
             self.retry('Palabra inesperada; repite');return
@@ -124,16 +156,23 @@ class HybridVoice:
         if len(prefix)<4:self.prepare('Reconocida: '+label);return
         self.choices=sorted(legal,key=lambda u:'qrbn'.find(u[-1]) if len(u)==5 else 0)
         self.index=0;self.phase='proposal';self.note='Comprueba la jugada; pulsa para autorizar'
+        if self.manual:
+            if len(self.choices)>1:self.note='Elige la pieza y autoriza antes de decir CONFIRMAR'
+            else:self.prepare_manual('Comprueba '+self.proposed+'; di CONFIRMAR si es correcta')
     def rewind(self):
         self.refresh()
         if self.phase not in ('prepare','arming','listening','processing','proposal') or not self.partial:
             raise ValueError('No hay coordenada que corregir')
         # Invalidate the in-flight capture even if the BLE response arrives later.
+        if self.manual and self.core.expected_required():raise ValueError('La jugada recibida no se puede cambiar')
+        self.manual_ack=False
         self.request+=1;self.partial=self.partial[:-1];self.choices=[];self.index=0;self.retries=0
         self.deadline=self.clock()+60;self.prepare('Repite la ultima coordenada')
     def authorize(self):
         self.refresh()
         if self.phase!='proposal':raise ValueError('No hay propuesta de voz')
+        if self.manual:
+            self.prepare_manual('Comprueba '+self.proposed+'; di CONFIRMAR si es correcta');return
         if not self.synchronized():raise ValueError('Espera tablero sincronizado antes de autorizar')
         self.phase='physical';self.deadline=self.clock()+120;self.note='Mueve la pieza fisicamente; luego confirma'
     def choose(self,piece):
@@ -153,12 +192,23 @@ class HybridVoice:
         if target is None:return False
         copy=c.board.copy();copy.push(target)
         return c.gate.physical_ready(self.proposed,c.piece_snapshot(copy))
+    def manual_ready_move(self):
+        self.refresh()
+        if not self.manual or self.phase!='manual_approved' or not self.manual_ack or not self.eligible():
+            raise ValueError('Se requiere confirmacion de voz independiente')
+        if self.proposed not in [m.uci() for m in self.core.board.legal_moves]:
+            raise ValueError('Jugada de voz ilegal o caducada')
+        if self.core.expected_required() and self.proposed!=self.core.expected:
+            raise ValueError('No coincide con la jugada recibida')
+        return self.proposed
     def complete(self):
-        if self.phase=='physical':self.cancel('Jugada de voz verificada y confirmada')
+        if self.phase=='manual_approved':self.cancel('Jugada confirmada por voz; sin verificacion visual')
+        elif self.phase=='physical':self.cancel('Jugada de voz verificada y confirmada')
     def guard_confirmation(self):
         # Do not let an expired/cancelled active session fall through on this same request.
         was_active=self.active
         self.refresh()
+        if self.manual:raise ValueError('Respaldo por voz: di CONFIRMAR tras comprobar la propuesta')
         if was_active and not self.active:raise ValueError(self.note)
         if self.active and not self.physical_ready():
             raise ValueError('Confirma solo la jugada fisica exacta autorizada por voz')
@@ -177,11 +227,12 @@ class HybridVoice:
     def view(self):
         if not self.active:return None
         if self.phase in ('prepare','arming','listening','processing'):
-            self.capture_phase();waiting=self.phase=='prepare' and not self.synchronized()
-            return dict(title='VOZ / DICTADO',pos=f'{len(self.partial)+1}/4  {self.partial}',prev='',next='Gira: cancelar',selected='ESPERA' if waiting else 'HABLA AHORA' if self.phase=='listening' else 'PROCESANDO' if self.phase=='processing' else 'PREPARATE',detail=PROMPTS[len(self.partial)],hint='Retira la mano' if waiting else 'Una palabra cada vez',accent='G' if self.phase=='listening' else 'Y' if self.phase=='processing' else 'B')
+            self.capture_phase();waiting=self.phase=='prepare' and not self.capture_allowed()
+            return dict(title='VOZ SIN CAMARA' if self.manual else 'VOZ / DICTADO',pos=self.proposed if self.manual_ack else f'{len(self.partial)+1}/4  {self.partial}',prev='',next='Gira: cancelar',selected='ESPERA' if waiting else 'HABLA AHORA' if self.phase=='listening' else 'PROCESANDO' if self.phase=='processing' else 'PREPARATE',detail=self.prompt(),hint='Comprueba jugada' if self.manual_ack else 'Retira la mano' if waiting else 'Una palabra cada vez',accent='G' if self.phase=='listening' else 'Y' if self.phase=='processing' else 'B')
         if self.phase=='proposal':
             selected=PROMOTION[self.proposed[-1]].upper() if len(self.choices)>1 else self.proposed.upper()
-            return dict(title='PROPUESTA DE VOZ',pos=self.proposed,prev='',next='Gira: elegir' if len(self.choices)>1 else 'Gira: cancelar',selected=selected,detail='No muevas aun la pieza',hint='PULSA PARA AUTORIZAR',accent='Y')
+            return dict(title='PROPUESTA DE VOZ',pos=self.proposed,prev='',next='Gira: elegir' if len(self.choices)>1 else 'Gira: cancelar',selected=selected,detail='Elige pieza correcta' if self.manual else 'No muevas aun la pieza',hint='PULSA PARA AUTORIZAR',accent='Y')
+        if self.phase=='manual_approved':return dict(title='VOZ SIN CAMARA',pos=self.proposed,prev='',next='',selected='CONFIRMADA',detail='Procesando jugada',hint='Sin verificacion visual',accent='Y')
         ready=self.physical_ready()
         wrong=self.core.gate.candidate not in (None,self.proposed)
         expired=self.clock()>=self.deadline
@@ -198,5 +249,6 @@ class HybridVoice:
         reason=self.start_reason()
         return dict(mode=self.mode,phase=self.phase,connected=self.connected,link=self.link_message,can_start=not reason,start_reason=reason,
                     guided=self.guided,capture_seconds=round(max(0,self.capture_until-self.clock()),1) if self.phase=='listening' else 0,
-                    prompt=PROMPTS[len(self.partial)] if self.phase in ('prepare','arming','listening','processing') else '',partial=self.partial,proposal=self.proposed,
+                    manual=self.manual,manual_ack=self.manual_ack,expected_ack=bool(self.manual and self.active and self.origin_expected),
+                    prompt=self.prompt() if self.phase in ('prepare','arming','listening','processing') else '',partial=self.partial,proposal=self.proposed,
                     promotions=[u[-1] for u in self.choices] if len(self.choices)>1 else [],message=note,ready=ready,last=self.last,session=self.session)

@@ -149,6 +149,71 @@ class TestHybrid(unittest.TestCase):
         self.propose();self.v.rewind();self.assertEqual(self.v.partial,'e2e')
         self.assertEqual(self.v.phase,'prepare');self.word('tres')
         self.assertEqual(self.v.proposed,'e2e3');self.assertEqual(self.c.board.s,START)
+    def manual_word(self,label,confidence=.99,process=None):
+        self.t+=5
+        ticket=self.v.claim();self.assertIsNotNone(ticket)
+        self.v.capture_started(ticket,3)
+        self.t+=3
+        event=dict(kind=2,label=label,confidence=confidence)
+        output=process(ticket,event) if process else self.v.result(ticket,event)
+        return ticket,output
+    def manual_propose(self):
+        self.v.set_mode('fallback');self.v.start()
+        for w in ('eco','dos','eco','cuatro'):self.manual_word(w)
+        self.assertEqual(self.v.proposed,'e2e4')
+        self.assertTrue(self.v.manual_ack)
+    def test_fallback_requires_distinct_spoken_confirmation(self):
+        self.manual_propose()
+        self.assertEqual(self.c.board.s,START)
+        self.assertFalse(self.v.encoder('confirm',0))
+        self.assertRaises(ValueError,self.v.guard_confirmation)
+        self.assertRaises(ValueError,self.v.manual_ready_move)
+        self.manual_word('confirmar',.6)
+        self.manual_word('uno')
+        self.assertRaises(ValueError,self.v.manual_ready_move)
+        _,result=self.manual_word('confirmar')
+        self.assertTrue(result);self.assertEqual(self.v.manual_ready_move(),'e2e4')
+    def test_fallback_cancels_stale_confirmation_and_blocks_return(self):
+        self.manual_propose()
+        self.assertRaises(ValueError,self.v.set_mode,'auto')
+        ticket,_=self.manual_word('confirmar')
+        self.c.revision+=1
+        self.assertRaises(ValueError,self.v.manual_ready_move)
+        self.assertIsNone(self.v.result(ticket,dict(kind=2,label='confirmar',confidence=1)))
+        self.stable()
+        self.v.set_mode('auto');self.assertEqual(self.v.mode,'auto')
+    def test_fallback_ignores_noisy_camera_but_not_remote_expected(self):
+        self.v.set_mode('fallback');self.c.rival=True
+        self.assertRaises(ValueError,self.v.start)
+        self.c.expected='e2e4';self.v.start()
+        self.assertTrue(self.v.manual_ack);self.assertEqual(self.v.proposed,'e2e4')
+        self.frame(after('d2d4'),'d2d4',False);self.v.refresh();self.assertTrue(self.v.active)
+        self.manual_word('confirmar')
+        self.c.expected='d2d4'
+        self.assertRaises(ValueError,self.v.manual_ready_move)
+    def test_fallback_correction_and_cancel(self):
+        self.manual_propose();self.v.rewind();self.assertFalse(self.v.manual_ack)
+        self.manual_word('tres');self.assertEqual(self.v.proposed,'e2e3')
+        self.manual_word('cancelar');self.assertFalse(self.v.active)
+    def test_fallback_promotion_explicit_choice(self):
+        initial='....K...' + '.'*40+'P.......'+'....k...'
+        self.c.board=Board(initial,tuple('a7a8'+p for p in 'qrbn'))
+        self.v.set_mode('fallback');self.v.start()
+        for w in ('alfa','siete','alfa','ocho'):self.manual_word(w)
+        self.assertEqual(self.v.phase,'proposal');self.assertFalse(self.v.manual_ack)
+        self.v.choose('n');self.v.authorize()
+        self.manual_word('confirmar')
+        self.assertEqual(self.v.manual_ready_move(),'a7a8n')
+    def test_radio_only_commits_once(self):
+        from voice_radio import process_result
+        self.manual_propose()
+        calls=[]
+        def commit(source):
+            calls.append((source,self.v.manual_ready_move()));self.v.complete()
+        self.c.confirm_with_feedback=commit
+        ticket,_=self.manual_word('confirmar',process=lambda t,e:process_result(self.c,self.v,t,e))
+        process_result(self.c,self.v,ticket,dict(kind=2,label='confirmar',confidence=1))
+        self.assertEqual(calls,[('voice-manual','e2e4')])
     def test_protocol(self):
         self.assertEqual(decode(PACKET.pack(b'V\x01',2,3,7,10,999,265,700,4000,24000))['label'],'tres')
 

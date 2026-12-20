@@ -58,7 +58,7 @@ def handle(core,menu,d):
                 core.confirm_with_feedback('encoder')
             return
         promo=s.get('promotion')
-        if promo:
+        if promo and not (voice and voice.manual):
             if menu.phase!='closed':menu.close()
             if promo['fixed']:
                 if typ=='confirm':core.confirm_with_feedback('encoder')
@@ -72,7 +72,7 @@ def handle(core,menu,d):
             return
         action,data=menu.event(typ,delta,s)
         if action=='confirm':
-            if voice and voice.mode=='auto' and not s.get('ready') and not voice.start_reason():
+            if voice and (voice.manual or voice.mode=='auto' and not s.get('ready')) and not voice.start_reason():
                 voice.start();return
             if hasattr(core,'confirm_with_feedback'):core.confirm_with_feedback('encoder')
             else:core.confirm()
@@ -120,6 +120,11 @@ def create_app():
             s['menu_phase']=menu.phase
             s['voice']['can_start']=s['voice']['can_start'] and menu.phase=='closed'
             if menu.phase!='closed':s['voice']['start_reason']='Cierra el menu fisico'
+            if voice.manual:
+                # Quality diagnostics stay visible; a visual proposal cannot be
+                # committed in explicit fallback mode.
+                s['ready']=False;s['candidate']=None;s['promotion']=None
+                s['ready_reason']='Respaldo de voz: comprueba la jugada y di CONFIRMAR'
             p=s.get('promotion')
             if voice.active:
                 s['ready']=s['ready'] and voice.physical_ready()

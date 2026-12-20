@@ -9,3 +9,5 @@
 .voice-panel .section-heading{align-items:flex-start}.voice-panel .tag{max-width:57%;text-align:right}.voice-online{color:#bbd99e;border-color:#587442}.voice-session{margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:7px;background:#1e2021;overflow-wrap:anywhere}.voice-session.listening{border-color:#9cbe70;background:#313d29}.voice-coords{font-size:clamp(1.3rem,4vw,2rem);font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:.07em;margin-bottom:8px;color:#c5dca9}.voice-session strong{display:block;font-size:.86rem}.voice-session label{display:grid;gap:6px;margin-top:8px}.voice-panel .controls{margin-bottom:4px}
 
 .sync-box{display:grid;gap:4px;padding:10px 12px;border:1px solid #675b3d;background:#312d24;border-radius:7px;margin:10px 0;color:#e3c88a;overflow-wrap:anywhere}.sync-box:has(.sync-good){border-color:#536f3c;background:#293626;color:#c6dfa7}.sync-box strong{font-size:.82rem}.sync-box small{font-size:.75rem;color:var(--muted)}
+
+.voice-fallback-notice{margin:10px 0;padding:10px 12px;border:1px solid #d5aa5b;border-radius:8px;color:#ffdc9b;background:rgba(183,125,33,.12);font-size:.88rem;line-height:1.45}

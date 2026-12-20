@@ -32,6 +32,7 @@ def frame(s, rejected=False):
     elif rejected: status = 'RECHAZADA'
     elif s.get('sending'): status = 'ENVIANDO'
     elif s.get('mode')=='azure' and not (s.get('match') or {}).get('game'): status = 'BUSCANDO RIVAL'
+    elif (s.get('voice') or {}).get('manual'): status = 'VOZ RESPALDO'
     elif not s.get('camera_connected'): status = 'SIN CAMARA'
     elif s.get('ready'): status = 'CONFIRMA'
     elif s.get('expected'): status = 'MUEVE RIVAL'

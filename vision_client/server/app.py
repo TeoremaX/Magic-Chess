@@ -72,31 +72,45 @@ def push(m):
     global action_feedback,revision,expected,promotion
     promotion=None; action_feedback=None; board.push(m); gate.candidate=None; gate.since=gate.clock(); gate.clear_evidence(); gate.message='Jugada confirmada'; revision+=1; expected=None
 
-def confirm():
+def confirm(manual=False):
+    # manual=True is internal to the trusted BLE voice handler, not a web input.
     global outbox,lichess_pending
     with lock:
         if not can_confirm(): raise ValueError(fault or 'Esperando conexion o confirmacion externa')
-        if voice_controller is not None: voice_controller.guard_confirmation()
-        if not gate.ready(): raise ValueError('No hay jugada visual estable; espera y vuelve a confirmar')
-        move=chess.Move.from_uci(gate.candidate)
+        if manual:
+            if voice_controller is None:raise ValueError('Control de voz no disponible')
+            uci=voice_controller.manual_ready_move()
+        else:
+            if voice_controller is not None: voice_controller.guard_confirmation()
+            if not gate.ready(): raise ValueError('No hay jugada visual estable; espera y vuelve a confirmar')
+            uci=gate.candidate
+        move=chess.Move.from_uci(uci)
         if move not in board.legal_moves: raise ValueError('Jugada ilegal')
         if expected_required() and move.uci()!=expected: raise ValueError('No coincide con la jugada recibida')
+        def consume():
+            if manual:
+                # Not visual evidence: discard it rather than fabricating a candidate.
+                gate.candidate=None;gate.samples=0;gate.frame=None;gate.clear_evidence()
+                gate.message='Jugada confirmada por voz; sin verificacion visual'
+            else:gate.consume()
         if mode=='azure' and local_turn():
             event=make_event(board,move,BOARD_ID);event['uci']=move.uci();event['ply']=len(board.move_stack)+1
             lichess_pending={'uci':move.uci(),'attempted':False,'event':event,'topic':topic(match['game'],BOARD_ID,len(board.move_stack)+1)}
-            gate.consume();save()
+            consume();save()
             if voice_controller:voice_controller.complete()
             return status()
         if mode=='lichess' and local_turn():
             if lichess_status!='started': raise ValueError('La partida Lichess no esta activa')
-            lichess_pending={'uci':move.uci(),'attempted':False}; gate.consume(); save()
+            lichess_pending={'uci':move.uci(),'attempted':False}; consume(); save()
             if voice_controller:voice_controller.complete()
             return status()
         if mode=='remote' and local_turn():
             # Persist the exact event together with the local move before publishing.
             seq=len(board.move_stack)//2+1
             outbox={'topic':topic(match['game'],BOARD_ID,seq),'event':make_event(board,move,BOARD_ID)}
-        push(move); save()
+        push(move)
+        if manual:gate.message='Jugada confirmada por voz; sin verificacion visual'
+        save()
         if voice_controller:voice_controller.complete()
         return status()
 
@@ -106,14 +120,18 @@ def confirm_with_feedback(source):
         confirmation_count+=1
         try:
             before=len(board.move_stack)
-            confirm()
+            manual=source=='voice-manual'
+            confirm(manual=manual)
             msg='Jugada confirmada: '+board.peek().uci() if len(board.move_stack)>before else 'Enviada; esperando confirmacion externa'
+            if manual:msg+=' (sin verificacion visual)'
             confirmation={'count':confirmation_count,'source':source,'ok':True,'message':msg}
             LOG.info('%s: %s',source,msg)
             return status()
         except (ValueError,OSError) as exc:
             msg=str(exc)
-            if not gate.ready() and not gate.candidate: msg=ready_reason()
+            if source=='voice-manual':
+                if voice_controller:voice_controller.cancel('Confirmacion de voz rechazada: '+msg)
+            elif not gate.ready() and not gate.candidate: msg=ready_reason()
             confirmation={'count':confirmation_count,'source':source,'ok':False,'message':msg}
             LOG.warning('%s rechazado: %s',source,msg)
             raise

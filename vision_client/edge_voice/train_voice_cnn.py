@@ -12,6 +12,7 @@ from dataset_store import DATA, LABELS, FILES, RANKS, SAMPLES, RATE
 from train_voice import load, recorder_gain, participant_stats, emit_array, float_literal
 from features_v2 import extract, STEPS, MELS
 from temporal_cnn import fit, restore, predict
+from voice_noise import mix, pools, choose, stress_items
 
 HERE=Path(__file__).resolve().parent
 CLASSES=np.array(LABELS)
@@ -64,14 +65,18 @@ def read_synthetic(folder):
 def plain(items):
     return np.stack([extract(a[0]) for a in items]),np.array([LABELS.index(a[1]) for a in items])
 
-def make_training(items,aug_count,synthetic,seed=42):
+def make_training(items,aug_count,synthetic,seed=42,robust=False):
     rng=np.random.default_rng(seed)
-    noise=[a[0] for a in items if a[1]=='ruido']
+    noise=[a[0] for a in items if a[1]=='ruido']; backgrounds=pools(items)
     X=[];y=[];src=[]
     for pcm,label,speaker,source in items:
         X.append(extract(pcm));y.append(LABELS.index(label));src.append(source)
-        for _ in range(aug_count):
-            X.append(extract(augment(pcm,rng,noise)));y.append(LABELS.index(label));src.append(source)
+        for i in range(aug_count):
+            sample=augment(pcm,rng,noise)
+            if robust and label not in NEG and i%3!=0:
+                bg=choose(backgrounds,rng)
+                if bg is not None:sample=mix(sample,bg,rng,rng.uniform(8,20))
+            X.append(extract(sample));y.append(LABELS.index(label));src.append(source)
     for pcm,label in synthetic:
         for x in (pcm,augment(pcm,rng,noise)):
             X.append(extract(x));y.append(LABELS.index(label));src.append('tts')
@@ -87,12 +92,14 @@ def make_training(items,aug_count,synthetic,seed=42):
 
 def norm(x,mean,inv):return np.clip((x-mean)*inv,-5,5).astype(np.float32)
 
-def sweep(prob,y):
+def sweep(prob,y,min_threshold=.35):
     pred=prob.argmax(1);conf=prob.max(1);neg=np.isin(CLASSES[y],NEG);known=~neg
     possible=~np.isin(CLASSES[pred],NEG);correct=pred==y
     options=[]
     for t in np.arange(.35,1.,.05):
-        t=float(round(t,2));a=(conf>=np.float32(t))&possible
+        t=float(round(t,2))
+        if t<min_threshold:continue
+        a=(conf>=np.float32(t))&possible
         options.append(dict(threshold=t,coverage=float(a[known].mean()),correct_command_rate=float((a&correct)[known].mean()),
             accuracy_accepted=float(correct[a].mean()) if a.any() else None,
             false_trigger_on_negatives=float(a[neg].mean()),accepted=int(a.sum())))
@@ -103,6 +110,22 @@ def sweep(prob,y):
     fallback=[r for r in options if r['false_trigger_on_negatives']==0 and (r['accuracy_accepted'] or 0)>=.80 and r['accepted']>0]
     best=max(good or fallback,key=lambda r:(r['correct_command_rate'],r['threshold'])) if good or fallback else next(r for r in options if r['threshold']==.95)
     return best['threshold'],options,bool(good),best
+
+def paired_sweep(clean,noisy,y):
+    # Match the hybrid voice server's confidence floor (0.8).
+    _,c,_,_=sweep(clean,y,.8);_,n,_,_=sweep(noisy,y,.8)
+    pairs=[]
+    for x,z in zip(c,n):
+        ok=all(r['false_trigger_on_negatives']==0 and (r['accuracy_accepted'] or 0)>=.90 and r['coverage']>=.20 for r in (x,z))
+        safe=all(r['false_trigger_on_negatives']==0 and (r['accuracy_accepted'] or 0)>=.80 and r['accepted']>0 for r in (x,z))
+        # Prefer achieving goals in both conditions; then conservative
+        # rejection of negatives before command success. No test score used.
+        rank=(int(ok),int(safe),-max(x['false_trigger_on_negatives'],z['false_trigger_on_negatives']),
+              min(x['accuracy_accepted'] or 0,z['accuracy_accepted'] or 0) if not safe else min(x['correct_command_rate'],z['correct_command_rate']),
+              min(x['correct_command_rate'],z['correct_command_rate']),x['threshold'])
+        pairs.append(dict(threshold=x['threshold'],clean=x,noisy=z,ok=ok,rank=rank))
+    best=max(pairs,key=lambda r:r['rank'])
+    return best,pairs
 
 def export_header(path,shape,mean,inv,q,b,threshold,gain):
     c1,c2,h=shape
@@ -138,8 +161,10 @@ def main():
     p.add_argument('--epochs',type=int,default=60);p.add_argument('--augment',type=int,default=3)
     p.add_argument('--pdm-gain',type=int);p.add_argument('--synthetic',type=Path,help='Optional separate Windows TTS directory')
     p.add_argument('--output',type=Path)
+    p.add_argument('--robust',action='store_true',help='Compare baseline and noise/chatter training; independent held-out noise stress tests')
     p.add_argument('--quick',action='store_true',help='Only first architecture (smoke test)')
     a=p.parse_args()
+    if a.robust and a.augment<2:p.error('--robust necesita al menos dos aumentos')
     if not 1<=a.epochs<=150 or not 0<=a.augment<=8:p.error('epochs 1..150, augment 0..8')
     gain=a.pdm_gain if a.pdm_gain is not None else recorder_gain(HERE.parent/'firmware'/'voice_pdm_test'/'voice_pdm_test.ino')
     if not 0<=gain<=80:p.error('PDM gain 0..80')
@@ -154,33 +179,44 @@ def main():
         # Fit normalization on real training data only, no validation/test.
         mean=tx.mean((0,1)).astype(np.float32);inv=(1/np.maximum(tx.std((0,1)),.03)).astype(np.float32)
         vx=norm(vx,mean,inv)
-        X,y,weights,src=make_training(data['train'],a.augment,synth)
-        X=norm(X,mean,inv)
-        print('Reales train:',len(ty),'| ejemplos train incluidos aumentos:',len(y),'| TTS (incl. aumentos):',sum(src=='tts'),flush=True)
         trials=[];best=None
-        modes=[('real',src!='tts')]
-        if synth:modes.append(('real+tts',np.ones(len(src),dtype=bool)))
         shapes=[(16,24,32)] if a.quick else [(16,24,32),(24,32,48)]
-        # Keep TTS selection independent: compare same compact architecture
-        # real vs real+TTS, plus a larger real-only candidate.
-        for mode,mask in modes:
-            for shape in (shapes if mode=='real' else shapes[:1]):
-                m=fit(X[mask],y[mask],weights[mask],vx,vy,shape,a.epochs,42)
-                prob=predict(vx,restore(m['q'],m['b']))
-                threshold,options,ok,chosen=sweep(prob,vy)
-                score=(int(ok),chosen['correct_command_rate'] if ok else m['score'][0],*m['score'])
-                record=dict(mode=mode,shape=shape,epoch=m['epoch'],balanced_accuracy=m['score'][0],threshold=threshold,
-                            validation_target_met=ok,selected_operating_point=chosen,examples=int(mask.sum()))
-                trials.append(record);print('Candidato:',record,flush=True)
-                m.update(mode=mode,threshold=threshold,options=options,ok=ok,rank=score)
-                if best is None or score>best['rank']:best=m
+        if a.robust:
+            nvx,nvy=plain(stress_items(data['validation'],seed=701,snr_db=12))
+            nvx=norm(nvx,mean,inv)
+            # All candidates use the same held-out stress set for epoch selection.
+            fvx=np.concatenate([vx,nvx]);fvy=np.concatenate([vy,nvy])
+        else:fvx,fvy=vx,vy
+        for robust in ([False,True] if a.robust else [False]):
+            X,y,weights,src=make_training(data['train'],a.augment,synth,robust=robust)
+            X=norm(X,mean,inv)
+            print('Reales train:',len(ty),'| ejemplos train incluidos aumentos:',len(y),'| TTS (incl. aumentos):',sum(src=='tts'),'| ruido robusto:',robust,flush=True)
+            modes=[('real',src!='tts')]
+            if synth:modes.append(('real+tts',np.ones(len(src),dtype=bool)))
+            for mode,mask in modes:
+                for shape in (shapes if mode=='real' and not robust else shapes[:1]):
+                    m=fit(X[mask],y[mask],weights[mask],fvx,fvy,shape,a.epochs,42)
+                    model=restore(m['q'],m['b'])
+                    prob=predict(vx,model)
+                    if a.robust:
+                        chosen,options=paired_sweep(prob,predict(nvx,model),vy)
+                        threshold,ok=chosen['threshold'],chosen['ok']
+                        score=(*chosen['rank'],*m['score'])
+                    else:
+                        threshold,options,ok,chosen=sweep(prob,vy)
+                        score=(int(ok),chosen['correct_command_rate'] if ok else m['score'][0],*m['score'])
+                    record=dict(mode=mode,noise_profile='robust' if robust else 'baseline',shape=shape,epoch=m['epoch'],balanced_accuracy=m['score'][0],threshold=threshold,
+                                validation_target_met=ok,selected_operating_point=chosen,examples=int(mask.sum()))
+                    trials.append(record);print('Candidato:',record,flush=True)
+                    m.update(mode=mode,noise_profile=record['noise_profile'],threshold=threshold,options=options,ok=ok,rank=score)
+                    if best is None or score>best['rank']:best=m
         # Test is read for features and scored only now, after fixed selection.
         q,b,shape,threshold=best['q'],best['b'],best['shape'],best['threshold'];model=restore(q,b)
         out.mkdir(parents=True,exist_ok=False)
         report=dict(version=2,architecture=['logmel_aligned_32x24',f'Conv1D5:{shape[0]}','avgpool2',f'Conv1D3:{shape[1]}','avgpool2',f'Dense:{shape[2]}','Dense:20'],
             labels=LABELS,dataset=str(a.dataset.resolve()),manifest_sha256=hashlib.sha256((a.dataset/'manifest.csv').read_bytes()).hexdigest(),
             pdm_gain=gain,weight_bytes=sum(w.nbytes for w,_ in q),threshold=threshold,source='mixed',eval_source='nrf52840',
-            validation_target_met=best['ok'],mode=best['mode'],trials=trials,validation_sweep=best['options'],
+            validation_target_met=best['ok'],mode=best['mode'],noise_profile=best['noise_profile'],robust_comparison=a.robust,trials=trials,validation_sweep=best['options'],
             synthetic_wavs=dict(Counter(l for _,l in synth)),augmentation_per_real=a.augment,
             all_real_training_wavs=len(ty),partitions={})
         for split,items in data.items():
@@ -192,6 +228,14 @@ def main():
                 w=csv.writer(f);w.writerow(['real / pred',*LABELS]);w.writerows([[l,*r] for l,r in zip(LABELS,cm)])
             print(split,'N',m['n'],'accuracy',round(m['accuracy'],3),'cobertura',round(m['command_coverage'],3),
                 'correctos de todos los comandos',round(m['correct_command_rate'],3),'numeros',round(m['numbers']['accuracy'],3),flush=True)
+        if a.robust:
+            report['stress_conditions']={'snr_db':12,'mixed_labels':'18 command classes','negative_examples':'unchanged',
+                 'noise_sources':'ruido/desconocido exclusively from same held-out split','partitions':{}}
+            for split,seed in [('validation',701),('test',702)]:
+                sx,sy=plain(stress_items(data[split],seed=seed,snr_db=12))
+                m=metrics(predict(norm(sx,mean,inv),model),sy,threshold)
+                report['stress_conditions']['partitions'][split]=m
+                print('Stress',split,'correctos',round(m['correct_command_rate'],3),'precision aceptadas',m['accuracy_accepted'],flush=True)
         audit=a.dataset/'audit_report.json'
         if audit.is_file():report['dataset_audit']=json.loads(audit.read_text(encoding='utf-8'))
         (out/'model_report.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
