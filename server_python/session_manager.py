@@ -225,6 +225,26 @@ class GameSession:
             GRAVEYARD_TOTAL_SLOTS,
         )
 
+    def _graveyard_xy(self, slot: int) -> tuple[float, float]:
+        return graveyard_slot_xy(
+            slot,
+            cell_size_mm=getattr(self.settings, "cell_size_mm", 27.5),
+            origin_y_mm=getattr(self.settings, "board_origin_y_mm", 18.75),
+            first_x_mm=getattr(self.settings, "graveyard_first_x_mm", 10.0),
+            step_x_mm=getattr(self.settings, "graveyard_step_x_mm", 18.0),
+            columns=getattr(self.settings, "graveyard_columns", 12),
+            rows=getattr(self.settings, "graveyard_rows", 2),
+            side=getattr(self.settings, "graveyard_side", "back"),
+            board_border_y_mm=getattr(self.settings, "board_border_y_mm", 0.0),
+            gap_y_mm=getattr(self.settings, "graveyard_gap_y_mm", 13.75),
+            step_y_mm=getattr(self.settings, "graveyard_step_y_mm", 27.5),
+            piece_radius_mm=getattr(self.settings, "graveyard_piece_radius_mm", 7.7),
+            x_min_mm=getattr(self.settings, "motion_x_min_mm", 0.0),
+            x_max_mm=getattr(self.settings, "motion_x_max_mm", 218.0),
+            y_min_mm=getattr(self.settings, "motion_y_min_mm", 0.0),
+            y_max_mm=getattr(self.settings, "motion_y_max_mm", 300.0),
+        )
+
     def set_board_color(self, color: str) -> None:
         if color not in ("white", "black"):
             raise ValueError("board_color must be 'white' or 'black'")
@@ -235,13 +255,20 @@ class GameSession:
     def status(self) -> dict:
         with self.lock:
             observed = self.sensors
-            cell_size = getattr(self.settings, "cell_size_mm", 27.5)
-            origin_y = getattr(self.settings, "board_origin_y_mm", 18.75)
             reserve_inventory = []
+            cell_size = getattr(self.settings, "cell_size_mm", 27.5)
+            origin_x = getattr(self.settings, "board_origin_x_mm", -1.0)
+            origin_y = getattr(self.settings, "board_origin_y_mm", 18.75)
+            board_width = 8 * cell_size
+            grab_height = getattr(
+                self.settings,
+                "effective_z_grab_height",
+                getattr(self.settings, "z_grab_height", 24.5),
+            )
             for slot, item in sorted(self.graveyard_inventory.items()):
                 if item["piece_type"] not in PROMOTION_PIECE_TYPES:
                     continue
-                x_mm, y_mm = graveyard_slot_xy(slot, cell_size, origin_y)
+                x_mm, y_mm = self._graveyard_xy(slot)
                 reserve_inventory.append({
                     "slot": slot,
                     **item,
@@ -251,7 +278,7 @@ class GameSession:
             captured_inventory = []
             untracked_inventory = []
             for slot in sorted(self.graveyard_untracked_slots):
-                x_mm, y_mm = graveyard_slot_xy(slot, cell_size, origin_y)
+                x_mm, y_mm = self._graveyard_xy(slot)
                 untracked_inventory.append({
                     "slot": slot,
                     "piece_type": "unknown",
@@ -261,9 +288,45 @@ class GameSession:
                     "status": "identity_unknown",
                 })
             for slot, item in sorted(self.graveyard_inventory.items()):
-                x_mm, y_mm = graveyard_slot_xy(slot, cell_size, origin_y)
+                x_mm, y_mm = self._graveyard_xy(slot)
                 captured_inventory.append({"slot": slot, **item, "x_mm": x_mm, "y_mm": y_mm})
             return {
+                "calibration_geometry": {
+                    "cell_size_mm": cell_size,
+                    "board_playable_bounds_mm": {
+                        "x_min": origin_x,
+                        "x_max": origin_x + board_width,
+                        "y_min": origin_y,
+                        "y_max": origin_y + board_width,
+                    },
+                    "board_outer_bounds_mm": {
+                        "x_min": origin_x - getattr(self.settings, "board_border_x_mm", 0.0),
+                        "x_max": origin_x + board_width + getattr(self.settings, "board_border_x_mm", 0.0),
+                        "y_min": origin_y - getattr(self.settings, "board_border_y_mm", 0.0),
+                        "y_max": origin_y + board_width + getattr(self.settings, "board_border_y_mm", 0.0),
+                    },
+                    "safe_motion_bounds_mm": {
+                        "x_min": getattr(self.settings, "motion_x_min_mm", 0.0),
+                        "x_max": getattr(self.settings, "motion_x_max_mm", 218.0),
+                        "y_min": getattr(self.settings, "motion_y_min_mm", 0.0),
+                        "y_max": getattr(self.settings, "motion_y_max_mm", 300.0),
+                        "z_min": getattr(self.settings, "motion_z_min_mm", 0.0),
+                        "z_max": getattr(self.settings, "motion_z_max_mm", 380.0),
+                    },
+                    "z_calibration_mm": {
+                        "board_surface": getattr(self.settings, "board_surface_z_mm", 0.0),
+                        "neck_engage_above_board": getattr(
+                            self.settings, "neck_engage_height_mm", 24.5
+                        ),
+                        "effective_grab_height": grab_height,
+                        "tool_offset": getattr(self.settings, "tool_offset_z_mm", 0.0),
+                        "travel_safe": getattr(self.settings, "z_travel_safe", 62.0),
+                        "lift_after_pick": getattr(self.settings, "z_lift_after_pick_mm", 100.0),
+                    },
+                    "graveyard_first_center_mm": self._graveyard_xy(0),
+                    "graveyard_last_center_mm": self._graveyard_xy(GRAVEYARD_TOTAL_SLOTS - 1),
+                    "graveyard_side": getattr(self.settings, "graveyard_side", "back"),
+                },
                 "mode": self.mode, "fen": self.board.fen(), "moves": list(self.history),
                 "homing": self.homing_state,
                 "motion_calibrated": bool(getattr(self.settings, "motion_calibrated", False)),
@@ -438,6 +501,23 @@ class GameSession:
                                     origin_x_mm=getattr(self.settings, "board_origin_x_mm", -1.0),
                                     origin_y_mm=getattr(self.settings, "board_origin_y_mm", 18.75),
                                     board_color=self.board_color,
+                                    graveyard_first_x_mm=getattr(self.settings, "graveyard_first_x_mm", 10.0),
+                                    graveyard_step_x_mm=getattr(self.settings, "graveyard_step_x_mm", 18.0),
+                                    graveyard_columns=getattr(self.settings, "graveyard_columns", 12),
+                                    graveyard_rows=getattr(self.settings, "graveyard_rows", 2),
+                                    graveyard_side=getattr(self.settings, "graveyard_side", "back"),
+                                    board_border_y_mm=getattr(self.settings, "board_border_y_mm", 0.0),
+                                    graveyard_gap_y_mm=getattr(self.settings, "graveyard_gap_y_mm", 13.75),
+                                    graveyard_step_y_mm=getattr(self.settings, "graveyard_step_y_mm", 27.5),
+                                    graveyard_piece_radius_mm=getattr(self.settings, "graveyard_piece_radius_mm", 7.7),
+                                    fork_approach_mm=getattr(self.settings, "fork_approach_mm", 27.5),
+                                    fork_release_retreat_y_mm=getattr(
+                                        self.settings, "fork_release_retreat_y_mm", 12.0
+                                    ),
+                                    x_min_mm=getattr(self.settings, "motion_x_min_mm", 0.0),
+                                    x_max_mm=getattr(self.settings, "motion_x_max_mm", 218.0),
+                                    y_min_mm=getattr(self.settings, "motion_y_min_mm", 0.0),
+                                    y_max_mm=getattr(self.settings, "motion_y_max_mm", 300.0),
                                     promotion_piece=promotion_piece,
                                     promotion_reserve_slot=promotion_reserve_slot)
             if not commands:

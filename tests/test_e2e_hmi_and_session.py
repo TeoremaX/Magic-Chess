@@ -106,6 +106,68 @@ def test_static_fork_rejects_lift_outside_z_range_before_moving():
     assert sent_gcode == []
 
 
+def test_static_fork_uses_measured_board_and_neck_heights_with_tool_offset():
+    settings = Settings(
+        actuator_type="static_fork",
+        board_surface_z_mm=114.0,
+        neck_engage_height_mm=9.0,
+        tool_offset_z_mm=33.0,
+        z_travel_safe=177.0,
+        z_lift_after_pick_mm=100.0,
+    )
+    sent_gcode = []
+    printer = MarlinPrinter(settings)
+    with patch.object(printer, "send_gcode", side_effect=sent_gcode.append):
+        printer.execute_transfer(
+            [{"x_mm": 132.5, "y_mm": 232.5}, {"x_mm": 132.5, "y_mm": 182.5}],
+            park_after=False,
+        )
+
+    z_moves = [command for command in sent_gcode if command.startswith("G1 Z")]
+    assert z_moves == [
+        "G1 Z210.00 F300",
+        "G1 Z156.00 F300",
+        "G1 Z256.00 F300",
+        "G1 Z156.00 F300",
+        "G1 Z210.00 F300",
+    ]
+
+
+def test_static_fork_uses_front_graveyard_release_direction():
+    printer = MarlinPrinter(Settings(actuator_type="static_fork"))
+    sent_gcode = []
+    with patch.object(printer, "send_gcode", side_effect=sent_gcode.append):
+        printer.execute_transfer(
+            [
+                {"x_mm": 132.5, "y_mm": 100.0},
+                {"slot": 0, "x_mm": 132.5, "y_mm": 30.0,
+                 "retreat_mm": 12.0, "retreat_direction_y": 1},
+            ],
+            park_after=False,
+        )
+
+    assert "G1 X132.50 Y42.00 F3600" in sent_gcode
+
+
+def test_printer_driver_uses_configured_xy_motion_limits():
+    settings = Settings(motion_x_max_mm=130.0)
+    printer = MarlinPrinter(settings)
+
+    with pytest.raises(PrinterError, match=r"X=\[0,130\]"):
+        printer._machine_xy_target(132.5, 100.0)
+
+
+def test_settings_reject_inverted_motion_limits():
+    with pytest.raises(ValueError, match="Motion X minimum"):
+        Settings(motion_x_min_mm=220.0, motion_x_max_mm=218.0)
+
+
+def test_graveyard_layout_must_preserve_physical_inventory_capacity():
+    assert Settings(graveyard_columns=8, graveyard_rows=3).graveyard_columns == 8
+    with pytest.raises(ValueError, match="exactly 24 slots"):
+        Settings(graveyard_columns=10, graveyard_rows=2)
+
+
 def test_moonraker_driver_posts_gcode_as_script():
     printer = MarlinPrinter(Settings(moonraker_url="http://printer.local/"))
     response = MagicMock()

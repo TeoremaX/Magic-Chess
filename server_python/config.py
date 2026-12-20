@@ -41,14 +41,36 @@ class Settings:
     cell_size_mm: float = float(os.getenv("MAGIC_CELL_SIZE_MM", "27.5"))
     board_origin_x_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_X_MM", "-1.0"))
     board_origin_y_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_Y_MM", "18.75"))
+    board_border_x_mm: float = float(os.getenv("MAGIC_BOARD_BORDER_X_MM", "0.0"))
+    board_border_y_mm: float = float(os.getenv("MAGIC_BOARD_BORDER_Y_MM", "0.0"))
     tool_offset_x: float = float(os.getenv("MAGIC_TOOL_OFFSET_X", "0.0"))
     tool_offset_y: float = float(os.getenv("MAGIC_TOOL_OFFSET_Y", "0.0"))
     tool_offset_z_mm: float = float(os.getenv("MAGIC_TOOL_OFFSET_Z_MM", "0.0"))
+    motion_x_min_mm: float = float(os.getenv("MAGIC_MOTION_X_MIN_MM", "0.0"))
+    motion_x_max_mm: float = float(os.getenv("MAGIC_MOTION_X_MAX_MM", "218.0"))
+    motion_y_min_mm: float = float(os.getenv("MAGIC_MOTION_Y_MIN_MM", "0.0"))
+    motion_y_max_mm: float = float(os.getenv("MAGIC_MOTION_Y_MAX_MM", "300.0"))
+    motion_z_min_mm: float = float(os.getenv("MAGIC_MOTION_Z_MIN_MM", "0.0"))
+    motion_z_max_mm: float = float(os.getenv("MAGIC_MOTION_Z_MAX_MM", "380.0"))
+    board_surface_z_mm: float = float(os.getenv("MAGIC_BOARD_SURFACE_Z_MM", "0.0"))
+    neck_engage_height_mm: float = float(os.getenv("MAGIC_NECK_ENGAGE_HEIGHT_MM", "24.5"))
+    graveyard_first_x_mm: float = float(os.getenv("MAGIC_GRAVEYARD_FIRST_X_MM", "10.0"))
+    graveyard_step_x_mm: float = float(os.getenv("MAGIC_GRAVEYARD_STEP_X_MM", "18.0"))
+    graveyard_step_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_STEP_Y_MM", "27.5"))
+    graveyard_columns: int = int(os.getenv("MAGIC_GRAVEYARD_COLUMNS", "12"))
+    graveyard_rows: int = int(os.getenv("MAGIC_GRAVEYARD_ROWS", "2"))
+    graveyard_side: str = os.getenv("MAGIC_GRAVEYARD_SIDE", "back").lower()
+    graveyard_gap_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_GAP_Y_MM", "13.75"))
+    graveyard_piece_radius_mm: float = float(os.getenv("MAGIC_GRAVEYARD_PIECE_RADIUS_MM", "7.7"))
     z_engage_height: float = float(os.getenv("MAGIC_Z_ENGAGE_HEIGHT", "34.0"))
     z_travel_safe: float = float(os.getenv("MAGIC_Z_TRAVEL_SAFE", "62.0"))
-    z_grab_height: float = float(os.getenv("MAGIC_Z_GRAB_HEIGHT", "24.5"))
+    z_grab_height: float | None = (
+        float(os.environ["MAGIC_Z_GRAB_HEIGHT"])
+        if "MAGIC_Z_GRAB_HEIGHT" in os.environ else None
+    )
     z_lift_after_pick_mm: float = float(os.getenv("MAGIC_Z_LIFT_AFTER_PICK_MM", "100.0"))
     promotion_auto_enabled: bool = env_bool("MAGIC_PROMOTION_AUTO", False)
+    fork_approach_mm: float = float(os.getenv("MAGIC_FORK_APPROACH_MM", "27.5"))
     fork_release_retreat_y_mm: float = float(os.getenv("MAGIC_FORK_RELEASE_RETREAT_Y_MM", "12.0"))
     fork_xy_travel_feedrate: int = int(os.getenv("MAGIC_FORK_XY_TRAVEL_FEEDRATE", "1800"))
     fork_xy_approach_feedrate: int = int(os.getenv("MAGIC_FORK_XY_APPROACH_FEEDRATE", "900"))
@@ -69,8 +91,35 @@ class Settings:
             raise ValueError("MAGIC_BOARD_COLOR must be white|black")
         if self.cell_size_mm <= 0:
             raise ValueError("MAGIC_CELL_SIZE_MM must be positive")
+        if self.board_border_x_mm < 0 or self.board_border_y_mm < 0:
+            raise ValueError("Board borders cannot be negative")
+        if self.graveyard_step_x_mm <= 0 or self.graveyard_step_y_mm <= 0:
+            raise ValueError("Graveyard slot spacing must be positive")
+        if (self.graveyard_columns <= 0 or self.graveyard_rows <= 0
+                or self.graveyard_columns * self.graveyard_rows != 24):
+            raise ValueError("Graveyard columns and rows must define exactly 24 slots")
+        if self.graveyard_side not in {"front", "back"}:
+            raise ValueError("MAGIC_GRAVEYARD_SIDE must be 'front' or 'back'")
+        if self.graveyard_gap_y_mm < 0 or self.graveyard_piece_radius_mm < 0:
+            raise ValueError("Graveyard gap and piece radius cannot be negative")
+        if (self.graveyard_gap_y_mm < self.graveyard_piece_radius_mm
+                or self.graveyard_step_x_mm < 2 * self.graveyard_piece_radius_mm
+                or self.graveyard_step_y_mm < 2 * self.graveyard_piece_radius_mm):
+            raise ValueError("Graveyard layout must clear the configured piece radius")
+        if not self.motion_x_min_mm < self.motion_x_max_mm:
+            raise ValueError("Motion X minimum must be below its maximum")
+        if not self.motion_y_min_mm < self.motion_y_max_mm:
+            raise ValueError("Motion Y minimum must be below its maximum")
+        if not self.motion_z_min_mm < self.motion_z_max_mm:
+            raise ValueError("Motion Z minimum must be below its maximum")
+        if self.board_surface_z_mm < 0 or self.neck_engage_height_mm <= 0:
+            raise ValueError("Board surface Z must be non-negative and neck engagement height positive")
+        if self.z_grab_height is not None and self.z_grab_height < 0:
+            raise ValueError("MAGIC_Z_GRAB_HEIGHT cannot be negative")
         if self.z_lift_after_pick_mm <= 0:
             raise ValueError("MAGIC_Z_LIFT_AFTER_PICK_MM must be positive")
+        if self.fork_approach_mm <= 0:
+            raise ValueError("MAGIC_FORK_APPROACH_MM must be positive")
         if self.fork_release_retreat_y_mm <= 0:
             raise ValueError("MAGIC_FORK_RELEASE_RETREAT_Y_MM must be positive")
         if self.mode == "remote" and (not self.remote_peer_id or self.remote_peer_id == self.board_id):
@@ -79,3 +128,9 @@ class Settings:
             raise ValueError("Lichess requires an access token and game ID")
         if self.actuator_type not in {"static_fork", "gripper", "magnet"}:
             raise ValueError("MAGIC_ACTUATOR_TYPE must be 'static_fork', 'gripper', or 'magnet'")
+
+    @property
+    def effective_z_grab_height(self) -> float:
+        if self.z_grab_height is not None:
+            return self.z_grab_height
+        return self.board_surface_z_mm + self.neck_engage_height_mm

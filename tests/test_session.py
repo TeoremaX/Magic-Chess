@@ -282,6 +282,30 @@ def test_status_lists_reserve_piece_color_and_provisional_slot(tmp_path):
     }
 
 
+def test_status_uses_configured_graveyard_geometry(tmp_path):
+    cfg = config(tmp_path)
+    cfg.cell_size_mm = 27.5
+    cfg.board_origin_y_mm = 20.0
+    cfg.board_border_x_mm = 15.0
+    cfg.board_border_y_mm = 15.0
+    cfg.graveyard_gap_y_mm = 10.0
+    cfg.graveyard_step_y_mm = 18.0
+    s = GameSession(cfg)
+    s.graveyard_inventory[0] = {
+        "piece_type": "queen",
+        "color": "white",
+        "source_square": "d5",
+        "move_uci": "e4d5",
+        "source": "capture",
+        "status": "available",
+    }
+
+    status = s.status()
+    assert status["graveyard_inventory"][0]["y_mm"] == 265.0
+    assert status["calibration_geometry"]["board_outer_bounds_mm"]["y_max"] == 255.0
+    assert status["calibration_geometry"]["graveyard_last_center_mm"] == (208.0, 283.0)
+
+
 def test_new_game_does_not_reuse_graveyard_slots_until_explicitly_cleared(tmp_path):
     cfg = config(tmp_path)
     s = GameSession(cfg)

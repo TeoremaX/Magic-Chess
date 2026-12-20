@@ -1,66 +1,124 @@
-"""Banco de pruebas en VS Code para la horquilla estatica (Klipper / Moonraker).
+"""Staged, environment-configured test utility for the static fork.
 
-No modifica printer.cfg ni server_python/printer_driver.py.
-Por defecto corre en modo simulacion (dry-run): solo imprime el G-code y valida limites.
-Sus valores Y/Z son provisionales y no coinciden con todos los valores del servidor;
-no uses --send hasta medir la caja y reconciliar la calibracion.
+Defaults are provisional. Physical sends require --step, initialized XYZ, and
+interactive confirmation; inspect every coordinate before authorizing a move.
 """
 from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import sys
 import urllib.error
 import urllib.request
 
-# === CONEXION CON KLIPPER / MOONRAKER (Mainsail) ===
-MOONRAKER_URL = "http://joel.local"  # o "http://joel.local:7125" si no pasa por nginx
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-# === TABLERO 22x22 cm (PROVISIONALES — calibrar con la caja puesta) ===
-CELL_SIZE_MM = 27.5       # 220 / 8 mm por casilla
-A1_CENTER_X = 12.75       # tablero centrado en X=0..218 -> a1=12.75, h8=205.25
-A1_CENTER_Y = 18.0        # provisional: deja margen de sobra en -Y para soltar fila 1
+from server_python.config import Settings
 
-# === ALTURAS Z EN MM (PROVISIONALES — medir con regla desde la cama) ===
-Z_BOARD_SURFACE = 110.0   # ~100 mm caja + ~10 mm tablero sobresaliendo
-Z_GRAB = 120.0            # provisional: Z_BOARD_SURFACE + altura hasta cuello
-Z_TRAVEL = 160.0          # provisional: 110 + 30.45 (rey) + ~20 mm de despeje
+SETTINGS = Settings()
 
-# === HORQUILLA (static_fork) Y VELOCIDADES ===
-FORK_SLIDE_Y = 12.0       # retroceso corto (-Y) para soltar sin chocar con la fila anterior
-XY_TRAVEL_FEED = 1800     # 30 mm/s viajando con pieza
-XY_APPROACH_FEED = 900    # 15 mm/s entrando a abrazar la pieza
-XY_RELEASE_FEED = 3600    # 60 mm/s saliendo rapido para vencer friccion y soltar
-Z_FEED = 300              # 5 mm/s subiendo y bajando
+MOONRAKER_URL = SETTINGS.moonraker_url
+CELL_SIZE_MM = SETTINGS.cell_size_mm
+A1_CENTER_X = SETTINGS.board_origin_x_mm + CELL_SIZE_MM / 2
+A1_CENTER_Y = SETTINGS.board_origin_y_mm + CELL_SIZE_MM / 2
 
-# === LIMITES DE SEGURIDAD ===
-X_MIN, X_MAX = 0.0, 218.0 # recorrido util real confirmado con la horquilla montada
-Y_MIN, Y_MAX = 0.0, 300.0
-Z_MAX_SAFE = 380.0
+Z_BOARD_SURFACE = SETTINGS.board_surface_z_mm
+Z_GRAB = SETTINGS.effective_z_grab_height
+Z_TRAVEL = SETTINGS.z_travel_safe
 
-# === CEMENTERIO (2 filas x 12 columnas detras de la fila 8) ===
-GRAVEYARD_COLS = 12
-GRAVEYARD_ROWS = 2
+FORK_SLIDE_Y = SETTINGS.fork_release_retreat_y_mm
+FORK_APPROACH_Y = SETTINGS.fork_approach_mm
+XY_TRAVEL_FEED = SETTINGS.fork_xy_travel_feedrate
+XY_APPROACH_FEED = SETTINGS.fork_xy_approach_feedrate
+XY_RELEASE_FEED = SETTINGS.fork_xy_release_feedrate
+Z_FEED = SETTINGS.fork_z_feedrate
+
+X_MIN, X_MAX = SETTINGS.motion_x_min_mm, SETTINGS.motion_x_max_mm
+Y_MIN, Y_MAX = SETTINGS.motion_y_min_mm, SETTINGS.motion_y_max_mm
+Z_MIN, Z_MAX_SAFE = SETTINGS.motion_z_min_mm, SETTINGS.motion_z_max_mm
+
+# === CEMENTERIO (24 slots en el lado configurado del tablero) ===
+GRAVEYARD_COLS = SETTINGS.graveyard_columns
+GRAVEYARD_ROWS = SETTINGS.graveyard_rows
 GRAVEYARD_CAPTURE_CAPACITY = 16
-GRAVEYARD_FIRST_X = 10.0   # centrado en X=0..218 con paso 18 mm -> 10..208
-GRAVEYARD_STEP_X = 18.0
-GRAVEYARD_ROW1_Y = 238.0   # provisional: fila 8 (210.5) + 27.5 mm
-GRAVEYARD_STEP_Y = 27.5    # mismo paso que casillas para librar el retroceso -12 mm
+GRAVEYARD_SIDE = SETTINGS.graveyard_side
+GRAVEYARD_FIRST_X = SETTINGS.graveyard_first_x_mm
+GRAVEYARD_STEP_X = SETTINGS.graveyard_step_x_mm
+GRAVEYARD_ROW1_Y = (
+    SETTINGS.board_origin_y_mm
+    + 8 * CELL_SIZE_MM
+    + SETTINGS.board_border_y_mm
+    + SETTINGS.graveyard_gap_y_mm
+)
+GRAVEYARD_STEP_Y = SETTINGS.graveyard_step_y_mm
 PROMOTION_RESERVE_SLOTS = {
     "reswq1": 16, "reswq2": 17, "reswr": 18, "reswn": 19,
     "resbq1": 20, "resbq2": 21, "resbr": 22, "resbn": 23,
 }
 
 
+def configure(settings: Settings) -> None:
+    global SETTINGS, MOONRAKER_URL, CELL_SIZE_MM, A1_CENTER_X, A1_CENTER_Y
+    global Z_BOARD_SURFACE, Z_GRAB, Z_TRAVEL, FORK_SLIDE_Y, FORK_APPROACH_Y
+    global XY_TRAVEL_FEED, XY_APPROACH_FEED, XY_RELEASE_FEED, Z_FEED
+    global X_MIN, X_MAX, Y_MIN, Y_MAX, Z_MIN, Z_MAX_SAFE
+    global GRAVEYARD_COLS, GRAVEYARD_ROWS, GRAVEYARD_SIDE
+    global GRAVEYARD_FIRST_X, GRAVEYARD_STEP_X
+    global GRAVEYARD_ROW1_Y, GRAVEYARD_STEP_Y
+
+    SETTINGS = settings
+    MOONRAKER_URL = settings.moonraker_url
+    CELL_SIZE_MM = settings.cell_size_mm
+    A1_CENTER_X = settings.board_origin_x_mm + CELL_SIZE_MM / 2
+    A1_CENTER_Y = settings.board_origin_y_mm + CELL_SIZE_MM / 2
+    Z_BOARD_SURFACE = settings.board_surface_z_mm
+    Z_GRAB = settings.effective_z_grab_height
+    Z_TRAVEL = settings.z_travel_safe
+    FORK_SLIDE_Y = settings.fork_release_retreat_y_mm
+    FORK_APPROACH_Y = settings.fork_approach_mm
+    XY_TRAVEL_FEED = settings.fork_xy_travel_feedrate
+    XY_APPROACH_FEED = settings.fork_xy_approach_feedrate
+    XY_RELEASE_FEED = settings.fork_xy_release_feedrate
+    Z_FEED = settings.fork_z_feedrate
+    X_MIN, X_MAX = settings.motion_x_min_mm, settings.motion_x_max_mm
+    Y_MIN, Y_MAX = settings.motion_y_min_mm, settings.motion_y_max_mm
+    Z_MIN, Z_MAX_SAFE = settings.motion_z_min_mm, settings.motion_z_max_mm
+    GRAVEYARD_COLS, GRAVEYARD_ROWS = settings.graveyard_columns, settings.graveyard_rows
+    GRAVEYARD_SIDE = settings.graveyard_side
+    GRAVEYARD_FIRST_X = settings.graveyard_first_x_mm
+    GRAVEYARD_STEP_X = settings.graveyard_step_x_mm
+    GRAVEYARD_ROW1_Y = (
+        settings.board_origin_y_mm
+        + 8 * CELL_SIZE_MM
+        + settings.board_border_y_mm
+        + settings.graveyard_gap_y_mm
+    )
+    GRAVEYARD_STEP_Y = settings.graveyard_step_y_mm
+
+
 def graveyard_slot_xy(slot: int) -> tuple[float, float]:
     max_slots = GRAVEYARD_COLS * GRAVEYARD_ROWS
     if not (0 <= slot < max_slots):
         raise ValueError(f"Hueco invalido: {slot} (rango 0..{max_slots - 1}; retirar a mano si se llena)")
+    radius = SETTINGS.graveyard_piece_radius_mm
+    if (SETTINGS.graveyard_gap_y_mm < radius
+            or GRAVEYARD_STEP_X < 2 * radius or GRAVEYARD_STEP_Y < 2 * radius):
+        raise ValueError("La geometria del cementerio solapa la base de las piezas")
     row, col = divmod(slot, GRAVEYARD_COLS)
-    return (
-        GRAVEYARD_FIRST_X + col * GRAVEYARD_STEP_X,
-        GRAVEYARD_ROW1_Y + row * GRAVEYARD_STEP_Y,
+    x_mm = GRAVEYARD_FIRST_X + col * GRAVEYARD_STEP_X
+    y_mm = (
+        GRAVEYARD_ROW1_Y + row * GRAVEYARD_STEP_Y
+        if GRAVEYARD_SIDE == "back"
+        else SETTINGS.board_origin_y_mm - SETTINGS.board_border_y_mm
+        - SETTINGS.graveyard_gap_y_mm - row * GRAVEYARD_STEP_Y
     )
+    if not (X_MIN + radius <= x_mm <= X_MAX - radius
+            and Y_MIN + radius <= y_mm <= Y_MAX - radius):
+        raise ValueError(f"cap{slot} ({x_mm:.1f}, {y_mm:.1f}) supera el margen seguro del cementerio")
+    return x_mm, y_mm
 
 def resolve_point(label: str, args: argparse.Namespace) -> tuple[float, float]:
     s = label.strip().lower()
@@ -77,6 +135,12 @@ def resolve_point(label: str, args: argparse.Namespace) -> tuple[float, float]:
     if s in PROMOTION_RESERVE_SLOTS:
         return graveyard_slot_xy(PROMOTION_RESERVE_SLOTS[s])
     return square_to_xy(s, args.a1_x, args.a1_y, args.cell_x, args.cell_y, args.black)
+
+
+def is_graveyard_point(label: str) -> bool:
+    lowered = label.strip().lower()
+    return lowered.startswith("cap") or lowered in PROMOTION_RESERVE_SLOTS
+
 
 def square_to_xy(
     sq: str,
@@ -137,6 +201,20 @@ def send_gcode(base_url: str, script: str) -> None:
     moonraker_request(base_url, "POST", "/printer/gcode/script", {"script": script})
 
 
+def require_homed_axes(base_url: str) -> None:
+    info = moonraker_request(base_url, "GET", "/printer/info")
+    response = moonraker_request(base_url, "GET", "/printer/objects/query?toolhead")
+    status = response["result"]["status"]["toolhead"]
+    homed_axes = status.get("homed_axes", "")
+    if info["result"]["state"] != "ready":
+        raise RuntimeError(f"Klipper is not ready: {info['result']['state_message']}")
+    if not isinstance(homed_axes, str) or not set("xyz").issubset(homed_axes):
+        raise RuntimeError(
+            "Physical test blocked: XYZ coordinates are not initialized. "
+            "Use the staged manual calibration procedure; do not home X automatically."
+        )
+
+
 def run_steps(
     steps: list[tuple[str, list[str]]],
     url: str,
@@ -150,8 +228,24 @@ def run_steps(
             print(f"[{i}] {label}")
             for cmd in cmds:
                 print(f"    {cmd}")
-        print("\nTodo dentro de limites seguros. Anade --send (y mejor --step) para ejecutarlo.")
+        print(
+            "\nEl plan respeta los limites numericos configurados; esto no valida "
+            "el espacio fisico ni la calibracion."
+        )
+        print(
+            "El movimiento requiere --send --step, MAGIC_MOTION_CALIBRATED=1, "
+            "XYZ inicializados y confirmacion."
+        )
         return
+
+    if not step_mode:
+        raise RuntimeError("Physical tests must use --step so each movement can be checked separately")
+    if not SETTINGS.motion_calibrated:
+        raise RuntimeError(
+            "Physical transfer blocked until the geometry has been calibrated "
+            "and MAGIC_MOTION_CALIBRATED=1"
+        )
+    require_homed_axes(url)
 
     if confirm:
         print("ATENCION: Asegurate de que X/Y/Z estan referenciados (SET_KINEMATIC_POSITION),")
@@ -203,33 +297,48 @@ def build_move_steps(
             f"Alturas invalidas: se requiere z_travel ({args.z_travel}) > "
             f"z_grab ({args.z_grab}) >= z_board ({z_min})"
         )
-    check_z(args.z_grab, z_min, "Z_GRAB")
-    check_z(args.z_travel, z_min, "Z_TRAVEL")
+    grab_machine_z = args.z_grab + SETTINGS.tool_offset_z_mm
+    travel_machine_z = args.z_travel + SETTINGS.tool_offset_z_mm
+    check_z(grab_machine_z, Z_MIN, "Z_GRAB")
+    check_z(travel_machine_z, Z_MIN, "Z_TRAVEL")
 
     ox, oy = resolve_point(src, args)
     dx, dy = resolve_point(dst, args)
-    s = args.slide_y
+    approach = args.approach
+    retreat = args.slide_y
+    approach_direction = (
+        -1 if SETTINGS.graveyard_side == "back" else 1
+    ) if is_graveyard_point(src) else -1
+    retreat_direction = (
+        -1 if SETTINGS.graveyard_side == "back" else 1
+    ) if is_graveyard_point(dst) else -1
 
-    check_xy(ox, oy - s, f"Aproximacion {src}")
+    check_xy(ox, oy + approach_direction * approach, f"Aproximacion {src}")
     check_xy(ox, oy, f"Origen {src}")
     check_xy(dx, dy, f"Destino {dst}")
-    check_xy(dx, dy - s, f"Retirada {dst}")
+    check_xy(dx, dy + retreat_direction * retreat, f"Retirada {dst}")
 
     return [
         ("Modo absoluto", ["G90"]),
-        (f"Subir a Z viaje ({args.z_travel:.2f} mm)", [f"G1 Z{args.z_travel:.2f} F{Z_FEED}", "M400"]),
-        (f"Colocar frente a {src.upper()} ({ox:.2f}, {oy - s:.2f})",
-         [f"G1 X{ox:.2f} Y{oy - s:.2f} F{XY_TRAVEL_FEED}", "M400"]),
-        (f"Bajar al cuello ({args.z_grab:.2f} mm)", [f"G1 Z{args.z_grab:.2f} F{Z_FEED}", "M400"]),
+        (f"Subir a Z viaje ({travel_machine_z:.2f} mm)",
+         [f"G1 Z{travel_machine_z:.2f} F{Z_FEED}", "M400"]),
+        (f"Colocar frente a {src.upper()} ({ox:.2f}, {oy + approach_direction * approach:.2f})",
+         [f"G1 X{ox:.2f} Y{oy + approach_direction * approach:.2f} F{XY_TRAVEL_FEED}", "M400"]),
+        (f"Bajar al cuello ({grab_machine_z:.2f} mm)",
+         [f"G1 Z{grab_machine_z:.2f} F{Z_FEED}", "M400"]),
         (f"Abrazar {src.upper()} ({ox:.2f}, {oy:.2f})",
          [f"G1 X{ox:.2f} Y{oy:.2f} F{XY_APPROACH_FEED}", "M400"]),
-        (f"Levantar pieza ({args.z_travel:.2f} mm)", [f"G1 Z{args.z_travel:.2f} F{Z_FEED}", "M400"]),
+        (f"Levantar pieza ({travel_machine_z:.2f} mm)",
+         [f"G1 Z{travel_machine_z:.2f} F{Z_FEED}", "M400"]),
         (f"Viajar sobre {dst.upper()} ({dx:.2f}, {dy:.2f})",
          [f"G1 X{dx:.2f} Y{dy:.2f} F{XY_TRAVEL_FEED}", "M400"]),
-        (f"Apoyar pieza ({args.z_grab:.2f} mm)", [f"G1 Z{args.z_grab:.2f} F{Z_FEED}", "M400"]),
-        (f"Soltar rapido -{s:.1f} mm ({dx:.2f}, {dy - s:.2f})",
-         [f"G1 X{dx:.2f} Y{dy - s:.2f} F{XY_RELEASE_FEED}", "M400"]),
-        (f"Despejar arriba ({args.z_travel:.2f} mm)", [f"G1 Z{args.z_travel:.2f} F{Z_FEED}", "M400"]),
+        (f"Apoyar pieza ({grab_machine_z:.2f} mm)",
+         [f"G1 Z{grab_machine_z:.2f} F{Z_FEED}", "M400"]),
+        (f"Soltar rapido ({retreat_direction * retreat:+.1f} mm) "
+         f"({dx:.2f}, {dy + retreat_direction * retreat:.2f})",
+         [f"G1 X{dx:.2f} Y{dy + retreat_direction * retreat:.2f} F{XY_RELEASE_FEED}", "M400"]),
+        (f"Despejar arriba ({travel_machine_z:.2f} mm)",
+         [f"G1 Z{travel_machine_z:.2f} F{Z_FEED}", "M400"]),
     ]
 
 
@@ -262,14 +371,23 @@ def cmd_calibrate(vals: list[float], slide_y: float) -> None:
     print(f"MAGIC_BOARD_ORIGIN_Y_MM={origin_y:.2f}")
     print("MAGIC_TOOL_OFFSET_X=0.0")
     print("MAGIC_TOOL_OFFSET_Y=0.0")
-    print(f"MAGIC_FORK_SLIDE_Y_MM={slide_y:.1f}")
+    print(f"MAGIC_FORK_RELEASE_RETREAT_Y_MM={slide_y:.1f}")
 
 
 def main() -> None:
+    from scripts._env import load_local_env
+
+    try:
+        load_local_env(str(ROOT / ".env"))
+    except FileNotFoundError:
+        pass
+    configure(Settings())
+
     p = argparse.ArgumentParser(description="Pruebas seguras de horquilla contra Klipper/Moonraker.")
     p.add_argument("--url", default=MOONRAKER_URL, help="URL de Moonraker/Mainsail")
-    p.add_argument("--send", action="store_true", help="Enviar G-code real (sin esto es simulacion)")
-    p.add_argument("--step", action="store_true", help="Pedir Enter antes de cada paso")
+    p.add_argument("--send", action="store_true",
+                   help="Enviar G-code; requiere calibración, --step y XYZ inicializados")
+    p.add_argument("--step", action="store_true", help="Obligatorio al enviar: confirmar cada movimiento")
     p.add_argument("--black", action="store_true", help="Rotar coordenadas 180° (jugar con negras)")
     p.add_argument("--a1-x", type=float, default=A1_CENTER_X)
     p.add_argument("--a1-y", type=float, default=A1_CENTER_Y)
@@ -279,6 +397,7 @@ def main() -> None:
     p.add_argument("--z-grab", type=float, default=Z_GRAB)
     p.add_argument("--z-travel", type=float, default=Z_TRAVEL)
     p.add_argument("--slide-y", type=float, default=FORK_SLIDE_Y)
+    p.add_argument("--approach", type=float, default=FORK_APPROACH_Y)
 
     act = p.add_mutually_exclusive_group(required=True)
     act.add_argument("--table", action="store_true", help="Mostrar la matriz 8x8 de centros")
@@ -304,20 +423,35 @@ def main() -> None:
             print(f"Posicion actual: X={pos[0]:.2f}, Y={pos[1]:.2f}, Z={pos[2]:.3f}")
         elif args.set_pos:
             x, y, z = args.set_pos
+            check_xy(x, y, "SET_KINEMATIC_POSITION")
+            check_z(z, Z_MIN, "SET_KINEMATIC_POSITION Z")
             steps = [("Fijar posicion sin mover motores", [
                 "BED_MESH_CLEAR",
                 "SET_GCODE_OFFSET Z=0",
                 "G90",
                 f"SET_KINEMATIC_POSITION X={x:.2f} Y={y:.2f} Z={z:.2f}",
             ])]
-            run_steps(steps, args.url, args.send, step_mode=False, confirm=False)
+            if args.send:
+                print("Esto no mueve motores, pero cambia el marco de coordenadas de Klipper.")
+                print("Hazlo solo si has colocado físicamente la horquilla en ese punto medido.")
+                if input("Escribe SET para confirmar: ").strip() != "SET":
+                    print("Cancelado.")
+                    return
+                for _, commands in steps:
+                    for command in commands:
+                        send_gcode(args.url, command)
+                        print(f"    -> {command}")
+            else:
+                run_steps(steps, args.url, send=False, step_mode=False, confirm=False)
         elif args.hover:
             x, y = resolve_point(args.hover, args)
             check_xy(x, y, f"Hover {args.hover}")
-            check_z(args.z_travel, args.z_board, "Z_TRAVEL")
+            travel_machine_z = args.z_travel + SETTINGS.tool_offset_z_mm
+            check_z(travel_machine_z, Z_MIN, "Z_TRAVEL")
             steps = [
                 ("Modo absoluto", ["G90"]),
-                (f"Subir a Z viaje ({args.z_travel:.2f} mm)", [f"G1 Z{args.z_travel:.2f} F{Z_FEED}", "M400"]),
+                (f"Subir a Z viaje ({travel_machine_z:.2f} mm)",
+                 [f"G1 Z{travel_machine_z:.2f} F{Z_FEED}", "M400"]),
                 (f"Situarse sobre {args.hover.upper()} ({x:.2f}, {y:.2f})",
                  [f"G1 X{x:.2f} Y{y:.2f} F{XY_TRAVEL_FEED}", "M400"]),
             ]

@@ -155,8 +155,13 @@ class KlipperPrinter:
 
     def _machine_z_target(self, z_mm: float) -> float:
         machine_z = z_mm + self.settings.tool_offset_z_mm
-        if not (0.0 <= machine_z <= Z_MAX_MM):
-            raise PrinterError(f"Z target {machine_z} mm is outside safe Z bounds after tool offset")
+        z_min = getattr(self.settings, "motion_z_min_mm", 0.0)
+        z_max = getattr(self.settings, "motion_z_max_mm", Z_MAX_MM)
+        if not (z_min <= machine_z <= z_max):
+            raise PrinterError(
+                f"Z target {machine_z} mm is outside safe Z bounds "
+                f"[{z_min:.1f}, {z_max:.1f}] after tool offset"
+            )
         return machine_z
 
     def move_z(self, z_mm: float, feedrate: int | None = None) -> None:
@@ -168,10 +173,14 @@ class KlipperPrinter:
     def _machine_xy_target(self, board_x_mm: float, board_y_mm: float) -> tuple[float, float]:
         target_x = board_x_mm - self.settings.tool_offset_x
         target_y = board_y_mm - self.settings.tool_offset_y
-        if not (BED_MIN_MM <= target_x <= BED_MAX_X_MM and BED_MIN_MM <= target_y <= BED_MAX_Y_MM):
+        x_min = getattr(self.settings, "motion_x_min_mm", BED_MIN_MM)
+        x_max = getattr(self.settings, "motion_x_max_mm", BED_MAX_X_MM)
+        y_min = getattr(self.settings, "motion_y_min_mm", BED_MIN_MM)
+        y_max = getattr(self.settings, "motion_y_max_mm", BED_MAX_Y_MM)
+        if not (x_min <= target_x <= x_max and y_min <= target_y <= y_max):
             raise PrinterError(
                 f"Target ({target_x:.1f}, {target_y:.1f}) mm exceeds safe XY range "
-                f"X=[{BED_MIN_MM:.0f},{BED_MAX_X_MM:.0f}], Y=[{BED_MIN_MM:.0f},{BED_MAX_Y_MM:.0f}]"
+                f"X=[{x_min:.0f},{x_max:.0f}], Y=[{y_min:.0f},{y_max:.0f}]"
             )
         return target_x, target_y
 
@@ -200,38 +209,55 @@ class KlipperPrinter:
             oy = float(origin["y_mm"])
             dx = float(dest["x_mm"])
             dy = float(dest["y_mm"])
-            cell_size = self.settings.cell_size_mm
-            approach = float(origin.get("approach_mm", cell_size))
+            approach = float(origin.get(
+                "approach_mm",
+                getattr(self.settings, "fork_approach_mm", self.settings.cell_size_mm),
+            ))
             retreat = float(dest.get("retreat_mm", self.settings.fork_release_retreat_y_mm))
+            approach_direction_y = origin.get("approach_direction_y", -1)
+            retreat_direction_y = dest.get("retreat_direction_y", -1)
+            grab_height = self.settings.effective_z_grab_height
             lift_z = max(
                 self.settings.z_travel_safe,
-                self.settings.z_grab_height + self.settings.z_lift_after_pick_mm,
+                grab_height + self.settings.z_lift_after_pick_mm,
             )
-            if not cell_size > 0:
+            if not self.settings.cell_size_mm > 0:
                 raise PrinterError("Fork approach requires a positive cell size")
-            if not approach > 0 or not retreat > 0:
-                raise PrinterError("Fork approach and release distances must be positive")
-            for z_mm in (self.settings.z_travel_safe, self.settings.z_grab_height, lift_z):
+            if (not approach > 0 or not retreat > 0
+                    or type(approach_direction_y) is not int
+                    or type(retreat_direction_y) is not int
+                    or approach_direction_y not in {-1, 1}
+                    or retreat_direction_y not in {-1, 1}):
+                raise PrinterError(
+                    "Fork approach/release distances must be positive and directions must be -1 or 1"
+                )
+            for z_mm in (self.settings.z_travel_safe, grab_height, lift_z):
                 self._machine_z_target(z_mm)
             for x_mm, y_mm in (
-                (ox, oy - approach),
+                (ox, oy + approach_direction_y * approach),
                 (ox, oy),
                 (dx, dy),
-                (dx, dy - retreat),
+                (dx, dy + retreat_direction_y * retreat),
             ):
                 self._machine_xy_target(x_mm, y_mm)
 
             self.send_gcode("G21")
             self.send_gcode("G90")
             self.move_z(self.settings.z_travel_safe, self.settings.fork_z_feedrate)
-            self.move_xy_board(ox, oy - approach, self.settings.fork_xy_travel_feedrate)
-            self.move_z(self.settings.z_grab_height, self.settings.fork_z_feedrate)
+            self.move_xy_board(
+                ox, oy + approach_direction_y * approach,
+                self.settings.fork_xy_travel_feedrate,
+            )
+            self.move_z(grab_height, self.settings.fork_z_feedrate)
             self.move_xy_board(ox, oy, self.settings.fork_xy_approach_feedrate)
             self.move_z(lift_z, self.settings.fork_z_feedrate)
 
             self.move_xy_board(dx, dy, self.settings.fork_xy_travel_feedrate)
-            self.move_z(self.settings.z_grab_height, self.settings.fork_z_feedrate)
-            self.move_xy_board(dx, dy - retreat, self.settings.fork_xy_release_feedrate)
+            self.move_z(grab_height, self.settings.fork_z_feedrate)
+            self.move_xy_board(
+                dx, dy + retreat_direction_y * retreat,
+                self.settings.fork_xy_release_feedrate,
+            )
             self.move_z(self.settings.z_travel_safe, self.settings.fork_z_feedrate)
         else:
             ox = float(origin["x_mm"])
@@ -239,7 +265,7 @@ class KlipperPrinter:
             dx = float(dest["x_mm"])
             dy = float(dest["y_mm"])
             self._machine_z_target(self.settings.z_travel_safe)
-            self._machine_z_target(self.settings.z_grab_height)
+            self._machine_z_target(self.settings.effective_z_grab_height)
             self._machine_xy_target(ox, oy)
             self._machine_xy_target(dx, dy)
             self.send_gcode("G21")
@@ -247,12 +273,12 @@ class KlipperPrinter:
             self.actuator.release()
             self.move_z(self.settings.z_travel_safe)
             self.move_xy_board(ox, oy)
-            self.move_z(self.settings.z_grab_height)
+            self.move_z(self.settings.effective_z_grab_height)
             self.actuator.grab()
             self.move_z(self.settings.z_travel_safe)
 
             self.move_xy_board(dx, dy)
-            self.move_z(self.settings.z_grab_height)
+            self.move_z(self.settings.effective_z_grab_height)
             self.actuator.release()
             self.move_z(self.settings.z_travel_safe)
 
