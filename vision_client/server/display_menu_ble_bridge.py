@@ -1,5 +1,5 @@
 """Same display state projection as display_pro_bridge, using BLE instead of COM."""
-import argparse,asyncio,os,json,time,urllib.request
+import argparse,asyncio,os,json,time,urllib.request,random
 from pathlib import Path
 from dotenv import load_dotenv
 from bleak import BleakClient
@@ -35,7 +35,7 @@ async def run(a):
                         if msg!=last:print(msg.strip(),flush=True);last=msg
                     await asyncio.sleep(.08)
         except Exception as exc:print('Pantalla BLE: reconectando:',exc,flush=True)
-        await asyncio.sleep(2)
+        await asyncio.sleep(2+random.random()*2)
 
 if __name__=='__main__':
     load_dotenv(Path(__file__).with_name('.env'))

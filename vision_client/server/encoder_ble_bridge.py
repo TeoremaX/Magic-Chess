@@ -1,5 +1,5 @@
 """BLE encoder -> existing local MQTT, official state -> buzzer. One bridge/board."""
-import argparse,asyncio,os,json,threading,urllib.request,time
+import argparse,asyncio,os,json,threading,urllib.request,time,random
 from pathlib import Path
 from dotenv import load_dotenv
 from bleak import BleakClient
@@ -56,7 +56,7 @@ async def run(a):
                             last_led=light;led_at=time.monotonic()
                         await asyncio.sleep(.17)
             except Exception as exc:print('Encoder BLE: reconectando:',exc,flush=True)
-            await asyncio.sleep(2)
+            await asyncio.sleep(2+random.random()*2)
     finally:m.disconnect();m.loop_stop()
 
 if __name__=='__main__':
