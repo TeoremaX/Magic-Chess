@@ -3,6 +3,13 @@ import asyncio,logging,os,secrets
 from edge_voice.voice_ble_protocol import NAME,SERVICE,COMMAND,RESULT,command,decode
 LOG=logging.getLogger('vision.voice')
 
+def process_result(core,controller,ticket,event):
+    """Call under the core lock; the final BLE result and commit are atomic."""
+    if controller.result(ticket,event):
+        try:return core.confirm_with_feedback('voice-manual')
+        except (ValueError,OSError) as exc:LOG.warning('Voz de respaldo rechazada: %s',str(exc)[:120])
+    return None
+
 async def run(core,controller):
     async def locked(fn,*args):
         def call():
@@ -65,11 +72,11 @@ async def run(core,controller):
                     ticket=await locked(controller.claim)
                     if ticket:
                         if not await locked(controller.ticket_live,ticket):continue
-                        if not await locked(controller.synchronized):
+                        if not await locked(controller.capture_allowed):
                             await locked(controller.result,ticket,{})
                             continue
                         result=await ask('g' if guided else 'r',ticket)
-                        await locked(controller.result,ticket,result)
+                        await locked(process_result,core,controller,ticket,result)
                         last_health=loop.time()
                     elif loop.time()-last_health>=8:
                         await health();last_health=loop.time()

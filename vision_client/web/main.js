@@ -54,7 +54,7 @@ function onlineActions(s){
 function render(s){state=s;if(running&&recorder&&anchor!==historyAnchor(s)){startRecorder(s)}draw(s.fen,s.last);$('connection').textContent='Servidor conectado';$('connection').classList.add('online');$('turn').textContent=s.outcome?'Resultado: '+s.outcome:'Turno: '+(s.turn==='white'?'blancas':'negras');$('white-player').classList.toggle('active',s.turn==='white'&&!s.outcome);$('black-player').classList.toggle('active',s.turn==='black'&&!s.outcome);$('active-mode').textContent=modeNames[s.mode]||s.mode;
 const remoteMode=['remote','lichess','azure'].includes(s.mode), rival=s.mode==='azure'?(s.match?.opponent||'Buscando rival'):s.mode==='remote'?(s.match?.peer||'Rival'): 'Lichess';showPromotion(s);onlineActions(s);renderVoice(s);renderVisionQuality(s);
 $('black-name').textContent=s.mode==='engine'?'Stockfish · movimiento manual':remoteMode&&s.match?.color==='white'?rival:'Jugador local';$('white-name').textContent=remoteMode&&s.match?.color==='black'?rival:'Jugador local';$('move-count').textContent=s.moves.length+' medias jugadas';
-$('proposal').textContent=s.fault|| (s.outcome?'Partida finalizada · '+s.outcome:s.mode==='azure'&&!s.match?.game?'Buscando partida en Azure':s.sending?'Envío pendiente · espera confirmación':s.expected?`Reproduce ${s.expected}`+(s.ready?' · listo para confirmar':''):s.candidate?s.candidate+(s.ready?' · listo para confirmar':' · estabilizando'):remoteMode&&!s.local_turn?'Esperando jugada rival':s.message);$('proposal').classList.toggle('ready',s.ready);$('confirm').disabled=!s.ready;$('referee').textContent='Arbitro: '+(s.ready?'Jugada legal y estable. Pulsa el encoder.':s.ready_reason||s.message);const cf=s.confirmation;$('encoder-feedback').textContent=cf?`${cf.source==='encoder'?'Encoder':'Confirmacion web'}: ${cf.ok?'ACEPTADA':'RECHAZADA'} · ${cf.message} (#${cf.count})`:'Encoder: esperando primera pulsacion';$('engine').disabled=s.mode!=='engine'||s.turn!=='black'||!!s.expected||!!s.outcome;showHistory(s.san,s.moves);
+$('proposal').textContent=s.fault|| (s.outcome?'Partida finalizada · '+s.outcome:s.mode==='azure'&&!s.match?.game?'Buscando partida en Azure':s.sending?'Envío pendiente · espera confirmación':s.expected?`Reproduce ${s.expected}`+(s.ready?' · listo para confirmar':''):s.candidate?s.candidate+(s.ready?' · listo para confirmar':' · estabilizando'):remoteMode&&!s.local_turn?'Esperando jugada rival':s.message);$('proposal').classList.toggle('ready',s.ready);$('confirm').disabled=!s.ready;$('referee').textContent='Arbitro: '+(s.ready?'Jugada legal y estable. Pulsa el encoder.':s.ready_reason||s.message);const cf=s.confirmation;$('encoder-feedback').textContent=cf?`${cf.source==='encoder'?'Encoder':cf.source==='voice-manual'?'Voz (sin visión)':'Confirmacion web'}: ${cf.ok?'ACEPTADA':'RECHAZADA'} · ${cf.message} (#${cf.count})`:'Encoder: esperando primera pulsacion';$('engine').disabled=s.mode!=='engine'||s.turn!=='black'||!!s.expected||!!s.outcome;showHistory(s.san,s.moves);
 $('status').textContent=`Cámara: ${s.camera_connected?'activa':'sin lectura reciente'} · MQTT local: ${s.mqtt_connected?'conectado':'sin conexión'} · ${modeNames[s.mode]}${remoteMode?' · enlace: '+((s.mode==='azure'?s.azure_connected:s.mode==='remote'?s.remote_connected:s.lichess_connected)?'conectado':'desconectado')+' · partida: '+(s.match?.game||'')+(s.external_status?' · '+s.external_status:''):''}`}
 function renderVisionQuality(s){
  const q=s.vision_quality; if(!q)return;
@@ -69,16 +69,18 @@ function renderVoice(s){
  const v=s.voice;$('voice-panel').hidden=!v;if(!v)return;
  const active=v.phase!=='idle';
  $('voice-mode').value=v.mode;$('voice-mode').disabled=active;
+ $('voice-fallback-notice').hidden=!v.manual;
+ $('voice-start').textContent=v.manual&&s.expected?'Confirmar jugada recibida por voz':'Dictar jugada';
  $('voice-link').textContent=v.connected?(v.guided?'MCVoice · 3 s':'MCVoice · 1,5 s (legado)'):v.link;
  $('voice-link').classList.toggle('voice-online',v.connected);
  $('voice-session').hidden=!active;$('voice-start').hidden=active||v.mode==='vision';
  $('voice-start').disabled=!v.can_start;$('voice-start').title=v.start_reason||'Iniciar dictado';$('voice-cancel').hidden=!active;
  $('voice-authorize').hidden=v.phase!=='proposal';
- $('voice-rewind').hidden=!v.partial||!active||v.phase==='physical';
+ $('voice-rewind').hidden=!v.partial||!active||v.phase==='physical'||v.expected_ack||v.phase==='manual_approved';
  $('voice-coords').textContent=(v.proposal||v.partial||'').padEnd(4,'–').toUpperCase().split('').join(' ');
- $('voice-prompt').textContent=v.phase==='prepare'?'Prepárate · '+v.prompt:v.phase==='arming'?'Espera al micrófono…':v.phase==='listening'?'HABLA AHORA · '+v.prompt:v.phase==='processing'?'Procesando en el Sense…':v.phase==='proposal'?'Comprueba la propuesta':v.ready?'Listo: pulsa Confirmar jugada':'Reproduce la jugada en el tablero';
+ $('voice-prompt').textContent=v.phase==='prepare'?'Prepárate · '+v.prompt:v.phase==='arming'?'Espera al micrófono…':v.phase==='listening'?'HABLA AHORA · '+v.prompt:v.phase==='processing'?'Procesando en el Sense…':v.phase==='proposal'?'Comprueba la propuesta':v.phase==='manual_approved'?'Confirmación de voz recibida':v.ready?'Listo: pulsa Confirmar jugada':'Reproduce la jugada en el tablero';
  $('voice-session').classList.toggle('listening',v.phase==='listening');
- $('voice-message').textContent=active?v.message:(v.message?v.message+' · ':'')+(v.can_start?(v.mode==='auto'?'Pulsa el encoder sin mover piezas para dictar.':'Pulsa Dictar jugada.'):v.start_reason);
+ $('voice-message').textContent=active?v.message:(v.message?v.message+' · ':'')+(v.can_start?(v.manual?'Pulsa el encoder o el botón para dictar o confirmar la jugada recibida.':v.mode==='auto'?'Pulsa el encoder sin mover piezas para dictar.':'Pulsa Dictar jugada.'):v.start_reason);
  $('voice-last').textContent=v.last?'Última lectura: '+v.last.label+' · confianza '+Math.round(v.last.confidence*100)+' % · RMS '+(v.last.rms??'–'):'';
  $('voice-promotion-label').hidden=v.phase!=='proposal'||!v.promotions.length;
  if(v.promotions.length&&v.proposal)$('voice-promotion').value=v.proposal.slice(-1);
@@ -161,5 +163,5 @@ action('voice-start',()=>voiceAction('start'));
 action('voice-authorize',()=>voiceAction('authorize'));
 action('voice-cancel',()=>voiceAction('cancel'));
 action('voice-rewind',()=>voiceAction('rewind'));
-$('voice-mode').onchange=()=>{const value=$('voice-mode').value;runAction(()=>voiceAction('mode',value));};
+$('voice-mode').onchange=()=>{const value=$('voice-mode').value;if(value==='fallback'&&!window.confirm('En este modo la cámara no verifica jugadas. Comprueba las coordenadas y la posición física personalmente antes de decir CONFIRMAR. ¿Activar respaldo?')){$('voice-mode').value=state.voice.mode;return;}runAction(()=>voiceAction('mode',value));};
 $('voice-promotion').onchange=()=>{const value=$('voice-promotion').value;runAction(()=>voiceAction('promotion',value));};
