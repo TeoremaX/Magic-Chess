@@ -47,6 +47,7 @@ class TestHybrid(unittest.TestCase):
     def word(self,label,confidence=.99):
         for _ in range(3):self.frame(delta=1)
         ticket=self.v.claim();self.assertIsNotNone(ticket)
+        self.assertEqual(self.v.phase,'arming');self.v.capture_started(ticket,3);self.assertEqual(self.v.phase,'listening')
         self.frame(delta=1)
         self.v.result(ticket,dict(kind=2,label=label,confidence=confidence,rms=800,peak=4000))
         return ticket
@@ -103,6 +104,8 @@ class TestHybrid(unittest.TestCase):
         self.assertEqual(self.v.partial,'')
     def test_change_during_dictation_cancels(self):
         self.begin();self.frame(after('e2e4'),'e2e4',False);self.v.refresh()
+        self.assertTrue(self.v.active) # one frame is not enough to abort
+        self.frame(after('e2e4'),'e2e4',False,delta=1.1);self.v.refresh()
         self.assertFalse(self.v.active)
     def test_turn_change_and_radio_disconnect(self):
         self.begin();self.v.set_link(False,'OFF');self.assertFalse(self.v.active)
@@ -127,6 +130,25 @@ class TestHybrid(unittest.TestCase):
         self.assertFalse(self.v.physical_ready())
         self.stable(after('a7a8r',initial),'a7a8r',False)
         self.assertTrue(self.v.physical_ready())
+    def test_no_prompt_until_start_ack(self):
+        self.begin()
+        for _ in range(3):self.frame(delta=1)
+        ticket=self.v.claim()
+        self.assertEqual(self.v.view()['selected'],'PREPARATE')
+        stale=(ticket[0],ticket[1]+1)
+        self.v.capture_started(stale,3);self.assertEqual(self.v.phase,'arming')
+        self.v.capture_started(ticket,3);self.assertEqual(self.v.view()['selected'],'HABLA AHORA')
+        for _ in range(3):self.frame(delta=1)
+        self.assertEqual(self.v.view()['selected'],'PROCESANDO')
+        self.v.result(ticket,dict(kind=2,label='eco',confidence=.99))
+        self.assertEqual(self.v.partial,'e')
+    def test_uncertain_squares_reason(self):
+        self.stable('?' + START[1:])
+        self.assertIn('a1',self.v.start_reason());self.assertFalse(self.v.status()['can_start'])
+    def test_rewind_last_word_without_committing(self):
+        self.propose();self.v.rewind();self.assertEqual(self.v.partial,'e2e')
+        self.assertEqual(self.v.phase,'prepare');self.word('tres')
+        self.assertEqual(self.v.proposed,'e2e3');self.assertEqual(self.c.board.s,START)
     def test_protocol(self):
         self.assertEqual(decode(PACKET.pack(b'V\x01',2,3,7,10,999,265,700,4000,24000))['label'],'tres')
 

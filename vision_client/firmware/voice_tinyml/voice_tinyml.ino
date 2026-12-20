@@ -15,6 +15,7 @@
 #endif
 #include <cmath>
 #include <cstring>
+#include "voice_window.h"
 // Supports Seeed nRF52 (Bluefruit) and mbed (ArduinoBLE). USB is optional.
 // Before training, this same sketch runs as a genuine microphone/ BLE diagnostic.
 #if __has_include("voice_model.h")
@@ -27,7 +28,7 @@
   #define VC_PDM_GAIN 13 // old models or microphone-only diagnostic
 #endif
 static_assert(VC_PDM_GAIN>=0 && VC_PDM_GAIN<=80,"PDM gain outside range");
-constexpr size_t N=24000;
+constexpr size_t N=24000, GUIDED_N=48000; // 1.5 s model; 3 s guided recording
 int16_t audioBlock[DEFAULT_PDM_BUFFER_SIZE/sizeof(int16_t)];
 const char* labels[]={"alfa","bravo","charlie","delta","eco","foxtrot","golf","hotel",
                       "uno","dos","tres","cuatro","cinco","seis","siete","ocho",
@@ -48,7 +49,8 @@ void onRadioWrite(uint16_t conn,BLECharacteristic*,uint8_t* data,uint16_t len){
 BLECharacteristic commandChar("b8070201-9f4d-45cd-a24c-9a58b99b1100",BLEWrite,5);
 BLECharacteristic resultChar("b8070202-9f4d-45cd-a24c-9a58b99b1100",BLERead|BLENotify,19);
 #endif
-int16_t recording[N];
+int16_t recording[GUIDED_N];
+volatile size_t captureTarget=N;
 volatile size_t captured=0;
 volatile bool recordingNow=false;
 volatile uint32_t samplesReceived=0;
@@ -123,8 +125,8 @@ void onAudio(){
   const int n=bytes/sizeof(int16_t);
   samplesReceived+=n;
   if(recordingNow){
-    for(int i=0;i<n&&captured<N;i++)recording[captured++]=audioBlock[i];
-    if(captured>=N)recordingNow=false;
+    for(int i=0;i<n&&captured<captureTarget;i++)recording[captured++]=audioBlock[i];
+    if(captured>=captureTarget)recordingNow=false;
   }
 }
 void put16(uint8_t* p,uint16_t v){p[0]=v&255;p[1]=v>>8;}
@@ -152,28 +154,32 @@ void status(bool radio=false,uint32_t id=0){
 #endif
     Serial.println();
   }
-  if(radio)report(0,id);
+  if(radio)report(0,id,1); // capability 1 = guided capture + start notification
 }
-void startCapture(bool radio,uint32_t id){
+void startCapture(bool radio,uint32_t id,bool guided=false){
   if(!micOK || requestActive){
     if(radio)report(3,id,micOK?3:1);
     else if(Serial)Serial.println(micOK?"PDM BUSY":"PDM ERROR");
     return;
   }
-  currentId=id;fromBLE=radio;captured=0;started=millis();requestActive=true;recordingNow=true;
+  currentId=id;fromBLE=radio;captured=0;captureTarget=guided?GUIDED_N:N;
+  started=millis();requestActive=true;recordingNow=true;
+  if(guided && radio)report(4,id); // issued AFTER PDM buffer is armed
+  if(guided && Serial)Serial.println("VOICE_START|3000");
 }
 void finishCapture(){
   uint32_t id=currentId;bool radio=fromBLE;requestActive=false;recordingNow=false;
-  if(captured!=N){
-    if(radio)report(3,id,2,0,0,0,0,captured);
+  if(captured!=captureTarget){
+    if(radio)report(3,id,2,0,0,0,0,(uint16_t)min((size_t)N,(size_t)captured));
     else if(Serial)Serial.println("PDM TIMEOUT");
     return;
   }
+  const int16_t* input=recording+voiceWindow(recording,captureTarget,N);
   double sum=0;uint16_t peak=0;
-  for(size_t i=0;i<N;i++){int32_t v=recording[i];unsigned a=v<0?-v:v;if(a>peak)peak=a;sum+=double(v)*v;}
+  for(size_t i=0;i<N;i++){int32_t v=input[i];unsigned a=v<0?-v:v;if(a>peak)peak=a;sum+=double(v)*v;}
   uint16_t rms=(uint16_t)sqrt(sum/N);
 #if MC_MODEL
-  unsigned long begin=millis();float confidence=0;int idx=predict_voice(recording,confidence);
+  unsigned long begin=millis();float confidence=0;int idx=predict_voice(input,confidence);
   const char* label=confidence>=VC_MIN_CONFIDENCE?VC_LABELS[idx]:"desconocido";
   uint8_t code=19;for(uint8_t i=0;i<20;i++)if(strcmp(labels[i],label)==0){code=i;break;}
   uint16_t ms=(uint16_t)min((unsigned long)65535,millis()-begin);
@@ -232,15 +238,15 @@ void loop(){
     if(connected && radioRead(b)){
       uint32_t id=get32(b+1);
       if(id && b[0]=='s')status(true,id);
-      else if(id && b[0]=='r')startCapture(true,id);
+      else if(id && (b[0]=='r'||b[0]=='g'))startCapture(true,id,b[0]=='g');
     }
   }
   if(Serial.available()){
     char c=Serial.read();
     if(c=='s'||c=='S')status();
-    else if(c=='r'&&!requestActive)startCapture(false,0);
+    else if((c=='r'||c=='g')&&!requestActive)startCapture(false,0,c=='g');
   }
-  if(requestActive && (!recordingNow || millis()-started>=4000))finishCapture();
+  if(requestActive && (!recordingNow || millis()-started>=5000))finishCapture();
   if(!requestActive && millis()-lastStatus>=1500){
     lastStatus=millis();status();
     if(micOK && samplesReceived && bleOK)digitalWrite(LED_BUILTIN,!digitalRead(LED_BUILTIN));

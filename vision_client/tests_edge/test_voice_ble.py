@@ -23,3 +23,11 @@ class VoiceBLE(unittest.TestCase):
     def test_invalid(self):
         for bad in [b'',self.packet()[:-1],self.packet(kind=9),self.packet(flags=4),self.packet(conf=1001),self.packet(kind=2,flags=3,code=20,samples=24000),self.packet(kind=1,samples=123),self.packet(kind=2,flags=1,code=0,samples=24000)]:
             self.assertIsNone(decode(bad))
+
+    def test_guided_extension(self):
+        self.assertFalse(decode(self.packet())['guided'])
+        self.assertTrue(decode(self.packet(code=1))['guided'])
+        self.assertEqual(decode(self.packet(kind=4,flags=3))['kind'],4)
+        self.assertIsNone(decode(self.packet(kind=4,flags=0)))
+        self.assertIsNone(decode(self.packet(kind=4,flags=3,samples=1)))
+        self.assertEqual(command('g',42),b'g*\x00\x00\x00')

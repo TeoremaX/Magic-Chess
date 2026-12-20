@@ -48,7 +48,7 @@ class TestRealHybrid(unittest.TestCase):
         self.stable();self.press();self.press(repeat=True);self.assertEqual(self.v.phase,'prepare')
         for label in ('eco','dos','eco','cuatro'):
             for _ in range(3):self.observe(delta=1)
-            ticket=self.v.claim();self.assertIsNotNone(ticket)
+            ticket=self.v.claim();self.assertIsNotNone(ticket);self.v.capture_started(ticket,3)
             self.observe(delta=1);self.v.result(ticket,dict(kind=2,label=label,confidence=.99))
         self.press()
         self.assertEqual(self.v.phase,'physical')

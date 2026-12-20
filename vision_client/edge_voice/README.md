@@ -146,3 +146,15 @@ Copy-Item "$run\voice_model.h" ..\firmware\voice_tinyml\voice_model.h -Force
 ```
 
 Carga nuevamente voice_tinyml.ino. La salida del monitor indicará v=2 y el umbral; el firmware detecta automáticamente el formato MLP antiguo o CNN nuevo. Para volver atrás, copia previous_voice_model.h a voice_model.h y vuelve a cargar el mismo sketch. Nada de esto modifica tu partida, los motores, los WAV reales ni el servidor Azure.
+
+## 8. Evaluación de voz con la captura guiada de 3 s
+
+Carga `../firmware/voice_tinyml/voice_tinyml.ino` actualizado con tu `voice_model.h` anterior. No modifica la CNN ni requiere nuevos datos para corregir el desfase. El protocolo g tiene ACK de inicio real y usa una ventana fija de 1,5 s recortada del audio de 3 s. El antiguo r sigue disponible. Cierra Uvicorn y cualquier cliente de MCVoice. Desde edge_voice:
+
+```powershell
+..\server\.venv\Scripts\python.exe voice_ble_console.py --no-server --words --rounds 3
+```
+
+Son 60 pruebas (3 por cada una de las 20 clases), en orden reproducible aleatorio, con CSV local de clase esperada, predicha, confianza, RMS, pico y modo. Para comparar con la captura anterior, repite con `--legacy`; no se graba audio de estas pruebas. Etiqueta ruido/desconocido de manera honesta: ruido ambiente o una palabra ajena. Distingue rechazo (ruido/desconocido) y confusión (otra palabra). Prueba a 10–20 cm, ganancia PDM del entrenamiento y sin música/buzzer de fondo; RMS/picos son indicadores, no límites universales. Si hay recorte, saturación o nivel bajo, resuelve primero captura y volumen.
+
+Si después de la prueba guiada quedan clases problemáticas, añade 15–25 ejemplos REALES de esas clases por cada uno de 2–3 participantes diversos para train; graba con el mismo Sense, ganancia y distancia, con variaciones normales de pronunciación. Mantén otros participantes/capturas elegidos por separado para validación y test. No combines prueba con train. Conserva todos los WAV originales. La guía v2 ya compara aumento de datos y TTS español opcional; usa TTS solo como complemento y conserva arquitectura y modelo anterior si no mejora validación independiente. No hay un nuevo entrenamiento real sin tus grabaciones. 

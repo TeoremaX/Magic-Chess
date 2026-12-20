@@ -48,6 +48,7 @@ def handle(core,menu,d):
     with core.lock:
         if d['id'] in core.seen_ids:return
         core.seen_ids.append(d['id'])
+        core.encoder_last={'type':typ,'delta':delta,'id':d['id']}
         voice=getattr(core,'voice_controller',None)
         was_active=bool(voice and voice.active)
         s=core.status()
@@ -115,6 +116,8 @@ def create_app():
             s=original_status()
             voice.refresh()
             s['voice']=voice.status()
+            s['encoder_last']=getattr(core,'encoder_last',None)
+            s['menu_phase']=menu.phase
             s['voice']['can_start']=s['voice']['can_start'] and menu.phase=='closed'
             if menu.phase!='closed':s['voice']['start_reason']='Cierra el menu fisico'
             p=s.get('promotion')
@@ -168,6 +171,7 @@ def register_voice(core,menu,voice):
                     voice.start()
                 elif req.action=='cancel':voice.cancel()
                 elif req.action=='authorize':voice.authorize()
+                elif req.action=='rewind':voice.rewind()
                 elif req.action=='promotion':voice.choose(req.value)
                 else:raise ValueError('Accion de voz no valida')
             except ValueError as exc:raise HTTPException(409,str(exc))

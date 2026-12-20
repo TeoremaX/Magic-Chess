@@ -50,6 +50,22 @@ class Gate:
         return '?' not in snapshot and self.candidate is None and self._stable_evidence((None,snapshot,True))
     def physical_ready(self,candidate,snapshot):
         return '?' not in snapshot and self.ready() and self._stable_evidence((candidate,snapshot,False))
+    def diagnostics(self,official):
+        raw=self.current_snapshot()
+        def square(i):return chr(97+i%8)+str(i//8+1)
+        unknown=[square(i) for i,a in enumerate(raw) if a=='?']
+        mismatch=[square(i) for i,(a,b) in enumerate(zip(raw,official)) if a!='?' and a!=b]
+        stable=self.synchronized(official)
+        evidence_seconds=round(max(0,self.evidence_seen-self.evidence_since),1) if raw else 0
+        if not self.fresh() or not self.active:reason='Camara pausada o sin imagen reciente'
+        elif not raw:reason='Esperando lectura valida de las 64 casillas'
+        elif self.candidate:reason='Jugada visual pendiente: '+self.candidate
+        elif mismatch:reason='Posicion distinta: '+', '.join(mismatch[:8])
+        elif unknown:reason='Casillas inciertas ('+str(len(unknown))+'): '+', '.join(unknown[:8])
+        elif not stable:reason=f'Estabilizando posicion ({min(2,evidence_seconds):.1f}/2 s)'
+        else:reason='Posicion sincronizada'
+        return dict(synchronized=stable,unknown=unknown,mismatch=mismatch,reliable=len(raw)-len(unknown),
+                    samples=self.evidence_samples if raw else 0,seconds=evidence_seconds,reason=reason)
     def fresh(self):
         return self.owner is not None and self.clock()-self.seen<=4
     def ready(self):
@@ -67,3 +83,17 @@ def conflicting_squares(snapshot, expected):
     if len(snapshot)!=64 or len(expected)!=64 or any(c not in 'bknpqrBKNPQR.?' for c in snapshot):
         raise ValueError('Lectura de casillas no valida')
     return [chr(97+i%8)+str(i//8+1) for i,(a,b) in enumerate(zip(snapshot,expected)) if a!='?' and a!=b]
+
+def exact_successor(board,snapshot,piece_snapshot,expected_required=False,expected=None):
+    """Independent of speculative PGN. Only a complete, unambiguous exact legal position.
+    Promotions are resolved separately by the existing explicit chooser."""
+    if len(snapshot)!=64 or any(c not in 'bknpqrBKNPQR.' for c in snapshot):
+        return None
+    if snapshot==piece_snapshot(board):return ''
+    if board.is_game_over():return None
+    matches=[]
+    for move in board.legal_moves:
+        if expected_required and move.uci()!=expected:continue
+        pos=board.copy(stack=False);pos.push(move)
+        if piece_snapshot(pos)==snapshot:matches.append(move.uci())
+    return matches[0] if len(matches)==1 else None

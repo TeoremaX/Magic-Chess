@@ -29,11 +29,11 @@ async def run(a):
                         feedback.clear();await asyncio.sleep(1);continue
                     feedback.update(s)
                     msg=menu_frame(s.get("hardware_menu")) or frame(s,time.monotonic()<feedback.rejected_until)
-                    if msg!=last or time.monotonic()-last_sent>=.9:
+                    if msg!=last or time.monotonic()-last_sent>=2.0:
                         await send_display(client,DISPLAY_RX,msg)
                         last_sent=time.monotonic()
                         if msg!=last:print(msg.strip(),flush=True);last=msg
-                    await asyncio.sleep(.12)
+                    await asyncio.sleep(.08)
         except Exception as exc:print('Pantalla BLE: reconectando:',exc,flush=True)
         await asyncio.sleep(2)
 
