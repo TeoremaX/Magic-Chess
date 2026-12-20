@@ -30,3 +30,26 @@
 .mc-progress{width:100%;height:8px;accent-color:#759b53}
 .mc-analysis-status{font-size:.8rem;color:var(--muted);overflow-wrap:anywhere;min-height:1.3em}
 @media(max-width:700px){.mc-analysis-grid{grid-template-columns:minmax(0,1fr);gap:15px}.mc-eval-wrap{grid-template-columns:25px minmax(0,1fr);gap:5px}.mc-eval-value{font-size:.61rem}}
+/* Original Magic Chess study: slate/teal lab theme, warm accents for replay. */
+.mc-analysis{background:#1e2427;border-color:#38494c;padding:clamp(12px,2.4vw,25px)}
+.mc-kicker{font-size:.68rem;letter-spacing:.13em;color:#81c7bb;font-weight:700;margin-bottom:4px}
+.mc-analysis-head h2{font-size:clamp(1.25rem,2.4vw,1.8rem);letter-spacing:-.03em}
+.mc-head-actions{display:flex;flex-wrap:wrap;gap:7px}
+.mc-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0 20px}
+.mc-side-card{padding:14px;background:#282f32;border:1px solid #3c494b;border-radius:10px;min-width:0}
+.mc-side-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.mc-side-icon{font-size:1.55rem;color:#c5d5d4}.mc-side-n{margin-left:auto;color:var(--muted);font-size:.75rem}
+.mc-accuracy{font-size:2rem;font-weight:750;color:#c5e1d8;line-height:1.12;margin-top:8px;font-variant-numeric:tabular-nums}
+.mc-grade-track{display:flex;height:7px;background:#384143;border-radius:6px;overflow:hidden;margin:12px 0}
+.mc-grade-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;font-size:.78rem}
+.mc-analysis-grid{grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr)}
+.mc-replay-board{position:relative}.mc-arrows{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4;opacity:.86}
+.mc-replay-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:9px 0}
+.mc-replay-toolbar label{display:flex;align-items:center;gap:6px;font-size:.78rem;color:var(--muted)}.mc-replay-toolbar input{width:15px;height:15px;accent-color:#74b8a7}
+.mc-score-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.mc-grade{font-weight:700;border-radius:5px;padding:5px 8px;background:#2e383b;font-size:.86rem}
+.mc-coach{font-size:.9rem;line-height:1.5;color:#d4dfdc;background:#263137;border-left:3px solid #75bbac;padding:12px;border-radius:4px}
+.mc-lines{display:grid;gap:6px;margin:9px 0}.mc-line-option{display:grid;grid-template-columns:55px minmax(0,1fr) auto;align-items:center;text-align:left;gap:8px;padding:8px;background:#273236;border-color:#415050;font-size:.78rem}.mc-line-option strong{color:#a7d6c6}.mc-line-option small{color:#aab8b8}
+.mc-quality{display:grid;gap:5px;font-size:.8rem;color:var(--muted);margin:12px 0}
+.mc-list-head{display:flex;justify-content:space-between;align-items:center;margin:15px 0 7px}.mc-move-list{overflow:auto;max-height:250px;display:grid;gap:3px;padding:4px;background:#202729;border-radius:6px;position:relative}.mc-move-row{display:flex;justify-content:space-between;gap:8px;text-align:left;font-size:.8rem;min-height:33px;padding:7px 10px;background:#2a3235;border-color:#354043}.mc-move-row.mc-selected{border-color:#85c9b8;background:#354c49}
+.mc-branch{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px;background:#2c3b42;border:1px solid #4d7884;border-radius:6px}.mc-branch button{min-height:30px;font-size:.76rem;padding:5px}.mc-branch strong{font-size:.8rem}
+.mc-legend{display:flex;flex-wrap:wrap;gap:12px;font-size:.72rem;color:var(--muted)}.mc-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
+@media(max-width:700px){.mc-analysis-grid{grid-template-columns:minmax(0,1fr)}.mc-summary{gap:7px}.mc-side-card{padding:9px}.mc-grade-grid{grid-template-columns:1fr}.mc-side-n{margin-left:0}.mc-line-option{grid-template-columns:48px minmax(0,1fr)}.mc-line-option small{display:none}}

@@ -1,49 +1,102 @@
-"""Battery-powered microphone diagnostic and word recognition over BLE; never moves pieces."""
-import argparse,asyncio,secrets,sys
+"""Isolated BLE word test; optional labeled rounds and local CSV. Never moves pieces."""
+import argparse,asyncio,csv,random,secrets,sys
+from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from dotenv import dotenv_values
 from bleak import BleakClient,BleakScanner
 from voice_ble_protocol import NAME,SERVICE,COMMAND,RESULT,command,decode
+from dataset_store import LABELS
 from voice_command import VoiceCommand
-from voice_console import validate
+from voice_console import validate,word_result
+
+def save_report(rows):
+    if not rows:return
+    out=Path(__file__).resolve().parent/'results'/('live_ble_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f')+'.csv')
+    out.parent.mkdir(exist_ok=True)
+    with out.open('w',newline='',encoding='utf-8') as f:
+        writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
+    print('Resumen por palabra:')
+    for label in LABELS:
+        group=[r for r in rows if r['expected']==label]
+        if group:
+            good=sum(r['correct'] for r in group)
+            errors=Counter(r['predicted'] for r in group if not r['correct'])
+            print(f'{label:12} {good}/{len(group)} | fallos: {dict(errors)}')
+    print('CSV:',out)
+
 async def run(args):
     addr=args.address or dotenv_values(Path(__file__).resolve().parents[1]/'server'/'.env').get('VISION_VOICE_BLE_ADDRESS')
     print('Buscando',NAME,'...',flush=True)
     if addr:dev=await BleakScanner.find_device_by_address(addr,timeout=12)
     else:dev=await BleakScanner.find_device_by_filter(lambda d,a:a.local_name==NAME or d.name==NAME or SERVICE in [x.lower() for x in a.service_uuids],timeout=12)
     if not dev:raise RuntimeError('No se encuentra MCVoice. Comprueba carga, firmware y Bluetooth.')
-    async with BleakClient(dev,timeout=15) as c:
-        print('BLE conectado:',dev.address,flush=True)
-        parser=VoiceCommand();pending={}
-        def received(_,data):
-            e=decode(data)
-            if e and e['request'] in pending:
-                f=pending[e['request']]
-                if not f.done():f.set_result(e)
-        await c.start_notify(RESULT,received)
-        async def ask(op):
-            rid=secrets.randbelow(0xffffffff)+1;f=asyncio.get_running_loop().create_future();pending[rid]=f
-            try:
-                await c.write_gatt_char(COMMAND,command(op,rid),response=True)
-                return await asyncio.wait_for(f,10)
-            finally:pending.pop(rid,None)
-        st=await ask('s');print('PDM:', 'OK' if st['pdm'] else 'ERROR','| Modelo:', 'OK' if st['model'] else 'sin entrenar',flush=True)
-        if not st['pdm']:return
-        while c.is_connected:
-            if (await asyncio.to_thread(input,'Enter para escuchar 1.5 s (q salir): ')).strip().lower()=='q':break
-            print('Habla AHORA.',flush=True)
-            out=await ask('r')
-            if out['kind']==3:print('PDM error:',out['error'],'(1 inicio, 2 timeout, 3 ocupado)');parser.words.clear();continue
-            print('Muestras:',out['samples'],'RMS:',out['rms'],'Pico:',out['peak'],flush=True)
-            if out['kind']==2:
-                status,move=parser.feed(out['label'],out['confidence'])
-                print(f"{out['label']} | confianza {out['confidence']:.3f} | {out['ms']} ms | {status} {move or ''}",flush=True)
-                if move and not args.no_server:
-                    try:print(await asyncio.to_thread(validate,move))
-                    except Exception as exc:print('Validacion no disponible:',exc)
-        await c.stop_notify(RESULT)
+    log=[];schedule=[]
+    if args.rounds:
+        for i in range(args.rounds):
+            batch=list(LABELS);random.Random(args.seed+i).shuffle(batch);schedule.extend(batch)
+    try:
+        async with BleakClient(dev,timeout=15) as c:
+            print('BLE conectado:',dev.address,flush=True)
+            parser=VoiceCommand(min_confidence=0);pending={};loop=asyncio.get_running_loop()
+            def deliver(e):
+                pair=pending.get(e['request'])
+                if pair:
+                    target=pair[e['kind']==4]
+                    if not target.done():target.set_result(e)
+            def received(_,data):
+                e=decode(data)
+                if e:loop.call_soon_threadsafe(deliver,e)
+            await c.start_notify(RESULT,received)
+            async def ask(op):
+                rid=secrets.randbelow(0xffffffff)+1;f=loop.create_future();start=loop.create_future();pending[rid]=(f,start)
+                try:
+                    await asyncio.wait_for(c.write_gatt_char(COMMAND,command(op,rid),response=True),5)
+                    if op=='g':
+                        done,_=await asyncio.wait((start,f),timeout=3,return_when=asyncio.FIRST_COMPLETED)
+                        if start not in done:
+                            if f in done:return f.result()
+                            raise RuntimeError('No llego ACK PDM')
+                        print('HABLA AHORA (3 s; una sola palabra).',flush=True)
+                    elif op=='r':print('HABLA AHORA (1.5 s, firmware legado).',flush=True)
+                    return await asyncio.wait_for(f,10)
+                finally:pending.pop(rid,None);start.cancel()
+            st=await ask('s');guided=st['guided'] and not args.legacy
+            print('PDM:', 'OK' if st['pdm'] else 'ERROR','| Modelo:', 'OK' if st['model'] else 'sin entrenar','| Captura:', 'guiada 3 s' if guided else 'legado 1.5 s',flush=True)
+            if not st['pdm']:return
+            total=len(schedule);step=0
+            while c.is_connected:
+                expected=''
+                if args.rounds:
+                    if step>=total:break
+                    expected=schedule[step];step+=1
+                    instruction='ruido ambiente' if expected=='ruido' else 'una palabra ajena al vocabulario' if expected=='desconocido' else expected
+                    if (await asyncio.to_thread(input,f'[{step}/{total}] {instruction} — Enter para preparar, q salir: ')).strip().lower()=='q':break
+                else:
+                    line=(await asyncio.to_thread(input,'Clase esperada (Enter libre, q salir): ' if args.words else 'Enter para escuchar (q salir): ')).strip().lower()
+                    if line=='q':break
+                    if args.words and line and line not in LABELS:print('Clase no valida:',', '.join(LABELS));continue
+                    expected=line if args.words else ''
+                print('Preparate...',flush=True);await asyncio.sleep(1)
+                out=await ask('g' if guided else 'r')
+                if out['kind']==3:print('PDM error:',out['error']);parser.words.clear();continue
+                print('Muestras del modelo:',out['samples'],'RMS:',out['rms'],'Pico:',out['peak'],flush=True)
+                if out['kind']==2:
+                    label=out['label']
+                    if args.words or args.rounds:
+                        print(label,word_result(label,expected),f"confianza {out['confidence']:.3f}",flush=True)
+                        if expected:log.append(dict(expected=expected,predicted=label,confidence=out['confidence'],rms=out['rms'],peak=out['peak'],ms=out['ms'],mode='guided' if guided else 'legacy',correct=int(label==expected)))
+                    else:
+                        status,move=parser.feed(label,out['confidence']);print(label,out['confidence'],status,move or '',flush=True)
+                        if move and not args.no_server:
+                            try:print(await asyncio.to_thread(validate,move))
+                            except Exception as exc:print('Validacion no disponible:',exc)
+            await c.stop_notify(RESULT)
+    finally:save_report(log)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--address');p.add_argument('--no-server',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--address');p.add_argument('--no-server',action='store_true');p.add_argument('--words',action='store_true')
+    p.add_argument('--rounds',type=int,choices=range(1,11),help='Rondas etiquetadas de las 20 clases');p.add_argument('--seed',type=int,default=42);p.add_argument('--legacy',action='store_true')
+    a=p.parse_args()
     try:asyncio.run(run(a))
     except KeyboardInterrupt:pass
     except Exception as e:print('ERROR:',e);sys.exit(1)

@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <esp_system.h>
+#include <Preferences.h>
 #include <NimBLEDevice.h> // NimBLE-Arduino 2.x
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -20,10 +21,14 @@ portMUX_TYPE encoderMux=portMUX_INITIALIZER_UNLOCKED;
 constexpr uint8_t QUEUE_SIZE=64;
 volatile int8_t clickQueue[QUEUE_SIZE];
 volatile uint8_t clickHead=0,clickTail=0;
-volatile uint32_t dropped=0;
+volatile uint32_t dropped=0, edgesA=0, edgesB=0;
+bool encTrace=false; unsigned long traceAt=0;
+Preferences encPrefs; bool prefsOK=false;
 void ARDUINO_ISR_ATTR encoderEdge(){
   portENTER_CRITICAL_ISR(&encoderMux);
-  int8_t delta=encoder.update((digitalRead(PIN_A)<<1)|digitalRead(PIN_B));
+  uint8_t ab=(digitalRead(PIN_A)<<1)|digitalRead(PIN_B);
+  uint8_t change=encoder.last^ab; if(change&2)++edgesA; if(change&1)++edgesB;
+  int8_t delta=encoder.update(ab);
   if(delta){
     uint8_t next=(clickHead+1)%QUEUE_SIZE;
     if(next==clickTail)++dropped;
@@ -58,17 +63,23 @@ void updateLED(bool connected){
 }
 void encoderCommand(const String& s){
   bool setting=s=="ENC|2"||s=="ENC|4"||s=="ENC|reverse";
+  if(s=="ENC|trace")encTrace=true;
+  if(s=="ENC|quiet")encTrace=false;
   portENTER_CRITICAL(&encoderMux);
   if(setting){
     if(s=="ENC|reverse")encoder.direction=-encoder.direction;
     else encoder.edgesPerClick=(uint8_t)(s[4]-'0');
     encoder.partial=0;clickHead=clickTail=0;
   }
-  uint32_t edges=encoder.edges,bad=encoder.illegal,clicks=encoder.clicks,lost=dropped;
+  uint32_t edges=encoder.edges,bad=encoder.illegal,clicks=encoder.clicks,lost=dropped,a=edgesA,b=edgesB;
   int threshold=encoder.edgesPerClick,dir=encoder.direction;
   portEXIT_CRITICAL(&encoderMux);
-  Serial.printf("ENC A=%d B=%d edges=%lu invalid=%lu clicks=%lu lost=%lu threshold=%d direction=%d ble_fail=%lu\n",
-       digitalRead(PIN_A),digitalRead(PIN_B),(unsigned long)edges,(unsigned long)bad,(unsigned long)clicks,(unsigned long)lost,threshold,dir,(unsigned long)bleSendFailures);
+  if(s=="ENC|save" && prefsOK) {
+    encPrefs.putUChar("edges",threshold); encPrefs.putChar("dir",dir);
+    Serial.println("ENC configuracion guardada");
+  }
+  Serial.printf("ENC A=%d B=%d SW=%d edgesA=%lu edgesB=%lu edges=%lu invalid=%lu clicks=%lu lost=%lu threshold=%d direction=%d ble_fail=%lu\n",
+       digitalRead(PIN_A),digitalRead(PIN_B),digitalRead(PIN_SW),(unsigned long)a,(unsigned long)b,(unsigned long)edges,(unsigned long)bad,(unsigned long)clicks,(unsigned long)lost,threshold,dir,(unsigned long)bleSendFailures);
 }
 
 struct Note { uint16_t value, ms; };
@@ -201,6 +212,11 @@ void sendEvent(const char* type, int delta = 0) {
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_A, INPUT_PULLUP); pinMode(PIN_B, INPUT_PULLUP); pinMode(PIN_SW, INPUT_PULLUP);
+  prefsOK=encPrefs.begin("mc_encoder",false);
+  if(prefsOK){
+    uint8_t n=encPrefs.getUChar("edges",4);encoder.edgesPerClick=n==2?2:4;
+    encoder.direction=encPrefs.getChar("dir",1)<0?-1:1;
+  }
   encoder.last=(digitalRead(PIN_A)<<1)|digitalRead(PIN_B);
   attachInterrupt(digitalPinToInterrupt(PIN_A),encoderEdge,CHANGE);
   attachInterrupt(digitalPinToInterrupt(PIN_B),encoderEdge,CHANGE);
@@ -216,6 +232,7 @@ void setup() {
 
 void loop() {
   unsigned long now = millis();
+  if(encTrace && now-traceAt>=500){traceAt=now;encoderCommand("ENC|diag");}
   // Drain a bounded number per loop; preserve physical event order.
   for(int i=0;i<4;i++){int d=nextClick();if(!d)break;sendEvent("rotate",d);}
   updateLED(bleServer && bleServer->getConnectedCount());

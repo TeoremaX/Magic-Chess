@@ -43,8 +43,17 @@ class TestReferee(unittest.TestCase):
         snapshot=self.a.piece_snapshot(self.a.board)
         self.observe(['e2e4'],snapshot=snapshot);self.t+=2
         s=self.observe(['e2e4'],snapshot=snapshot)
-        self.assertFalse(s['ready']);self.assertIn('e2',s['message']);self.assertIn('e4',s['message'])
+        self.assertFalse(s['ready']);self.assertTrue(s['vision_quality']['synchronized']);self.assertIsNone(s['candidate'])
     def test_early_button_reports_rejection(self):
         self.observe(['e2e4'])
         with self.assertRaises(ValueError):self.a.confirm_with_feedback('encoder')
         self.assertFalse(self.a.status()['confirmation']['ok']);self.assertEqual(self.a.status()['moves'],[])
+
+    def test_exact_snapshot_recovers_speculative_tracker_without_commit(self):
+        target=chess.Board();target.push_uci('e2e4')
+        raw=self.a.piece_snapshot(target)
+        s=self.observe(['d2d4'],snapshot=raw)
+        self.assertEqual(s['candidate'],'e2e4');self.assertFalse(s['ready'])
+        self.t+=2;s=self.observe(['d2d4'],snapshot=raw)
+        self.assertTrue(s['ready']);self.assertEqual(s['moves'],[])
+        self.a.confirm();self.assertEqual(self.a.history(self.a.board),['e2e4'])

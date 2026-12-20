@@ -2,9 +2,9 @@
 Práctica II (Edge Computing). Se puede entregar el dataset etiquetado aunque aún no se implemente el modelo. Objetivo adicional: una palabra cada vez, reconstruir coordenadas de una jugada y consultar si es legal; todavía no ejecutar motores, modificar historial, ni actuar sobre partidas online a partir de voz.
 
 ## 1. Comprobar hardware
-La Seeed Studio XIAO nRF52840 **Sense** incluye micrófono digital PDM. La versión normal no. Selecciona la placa Sense en el core Seeed nRF52 mbed-enabled Boards compatible con PDM; comprueba el empaquetado y el ejemplo PDM de la práctica de clase si hay diferencias de core. Si tienes solo una placa y la usas en la pantalla, no puedes darle al mismo tiempo dos firmwares separados. Para la recogida de voz, detén puente pantalla, desmonta si es necesario con alimentación apagada, sube el firmware de grabación y restaura el de display al acabar. Si tienes segunda Sense, úsala en USB para voz y mantén la pantalla BLE. El micro integrado no requiere conexiones.
+La Seeed Studio XIAO nRF52840 **Sense** incluye micrófono digital PDM. La versión normal no. Selecciona la placa Sense en el mismo core que utilizaste para grabar el dataset. El core Seeed nRF52 Boards (no mbed, por ejemplo 1.1.13) usa Bluefruit; el core mbed usa ArduinoBLE. Si tienes solo una placa y la usas en la pantalla, no puedes darle al mismo tiempo dos firmwares separados. Para la recogida de voz, detén puente pantalla, desmonta si es necesario con alimentación apagada, sube el firmware de grabación y restaura el de display al acabar. Si tienes segunda Sense, úsala en USB para voz y mantén la pantalla BLE. El micro integrado no requiere conexiones.
 
-Abre `../firmware/voice_pdm_test/voice_pdm_test.ino` en Arduino IDE, selecciona XIAO nRF52840 Sense, puerto real y carga. Monitor en 115200: diez segundos de arranque con LED parpadeando, luego debe repetir PDM OK con muestras acumuladas, pico y formato=MCWAV cada 1,5 s. Se conserva la lectura de un buffer PDM completo por callback y la ganancia 13 del diagnóstico que funcionó en el Sense. Envía s para solicitar estado en cualquier momento. Comprueba que las muestras aumentan aproximadamente 16000/s y que el pico cambia al hablar. Si no aparece nada, comprueba que has cargado (no solo compilado) y que el monitor usa el puerto nuevo tras reiniciar. No envíes r manualmente si quieres usar el grabador: la respuesta incluye 48000 bytes binarios. Cierra el monitor. Si aparece PDM ERROR, comprueba Sense y el core; no sigas hasta resolverlo.
+Abre `../firmware/voice_pdm_test/voice_pdm_test.ino` en Arduino IDE, selecciona XIAO nRF52840 Sense, puerto real y carga. Monitor en 115200: diez segundos de arranque con LED parpadeando, luego debe repetir PDM OK con muestras acumuladas, pico y formato=MCWAV cada 1,5 s. Se conserva la lectura de un buffer PDM completo por callback y la ganancia configurada en el grabador. Envía s para solicitar estado en cualquier momento. Comprueba que las muestras aumentan aproximadamente 16000/s y que el pico cambia al hablar. Si no aparece nada, comprueba que has cargado (no solo compilado) y que el monitor usa el puerto nuevo tras reiniciar. No envíes r manualmente si quieres usar el grabador: la respuesta incluye 48000 bytes binarios. Cierra el monitor. Si aparece PDM ERROR, comprueba Sense y el core; no sigas hasta resolverlo.
 
 ## 2. Grabador
 Desde esta carpeta (`Magic-Chess/vision_client/edge_voice`) con entorno virtual de setup ya preparado:
@@ -71,7 +71,7 @@ Reporta la matriz de confusión, precisión, balanced accuracy, cobertura de com
 En results/ aparecen model_report.json (incluye auditoría, ganancia de despliegue y recuentos reales por participante/clase/fuente), confusion_train.csv, confusion_validation.csv, confusion_test.csv y voice_model.npz. El entrenamiento genera ../firmware/voice_tinyml/voice_model.h; no existe hasta entrenar.
 
 ## 5. Inferencia en la placa
-Cierra el grabador o desconecta su puerto. Instala ArduinoBLE desde el gestor de bibliotecas de Arduino IDE y utiliza Seeed nRF52 mbed-enabled Boards. Sube ../firmware/voice_tinyml/voice_tinyml.ino y cierra Arduino Serial Monitor. Si aún no tienes voice_model.h, el sketch permite comprobar PDM y BLE sin clasificar. No exige una conexión USB serie para arrancar.
+Cierra el grabador o desconecta su puerto. Con Seeed nRF52 Boards (no mbed) usa la biblioteca Bluefruit incluida en el core: no requiere ArduinoBLE. Con Seeed nRF52 mbed-enabled Boards usa ArduinoBLE. El programa selecciona la biblioteca según el core. Si aparece HCITransport con el core no mbed, comprueba que has cargado el sketch actualizado. Sube ../firmware/voice_tinyml/voice_tinyml.ino y cierra Arduino Serial Monitor. Si aún no tienes voice_model.h, el sketch permite comprobar PDM y BLE sin clasificar. No exige una conexión USB serie para arrancar.
 
 ### Prueba inalámbrica antes de entrenar
 Desconecta el Sense del PC y aliméntalo desde el USB-C de una batería portátil estándar de 5 V (modo de bajo consumo, si se apaga). Espera al menos diez segundos tras alimentarlo (arranque PDM antes de BLE). Activa Bluetooth en Windows. Desde edge_voice:
@@ -83,7 +83,7 @@ Desconecta el Sense del PC y aliméntalo desde el USB-C de una batería portáti
 Aparecerá MCVoice, estado PDM y modelo sin entrenar si aún no has generado el modelo. Pulsa Enter y di una palabra cuando indique Habla AHORA; devuelve 24000 muestras, RMS y pico. Compara silencio y voz. Escribe q para salir. No usa WiFi, MQTT ni el servidor Azure. Si hay varios MCVoice, puedes fijar la dirección en Ajustes o usar --address. Cierra otros clientes que estuvieran conectados al Sense.
 
 ### Después de entrenar
-Vuelve a cargar voice_tinyml.ino con el encabezado generado. El mismo comando BLE devuelve la clase, confianza y tiempo de inferencia; el procesamiento de audio ocurre en el Sense, solo se envía el resultado. Todavía se activa desde la consola, no automáticamente desde el encoder. Omite --no-server para verificar una propuesta contra la posición local.
+Vuelve a cargar voice_tinyml.ino con el encabezado generado. El mismo comando BLE devuelve la clase, confianza y tiempo de inferencia (mismos UUID y protocolo con ambas bibliotecas); el procesamiento de audio ocurre en el Sense, solo se envía el resultado. Todavía se activa desde la consola, no automáticamente desde el encoder. Omite --no-server para verificar una propuesta contra la posición local.
 
 Alternativa USB para depuración del modelo entrenado:
 ```powershell
@@ -96,3 +96,65 @@ Pulsa Enter, di la palabra, mira VOICE|clase|confianza|ms. Con modelo completo r
 ..\server\.venv\Scripts\python.exe export_dataset.py --dataset "$clean"
 ```
 El ZIP dataset_magic_chess.zip contiene el manifest y los WAV reales. Entrégalo por el canal académico privado junto a memoria, código, reportes y vídeo. No publiques voces de participantes ni credenciales en el repositorio público.
+
+## 7. CNN v2: prueba independiente y entrenamiento mejorado
+
+El modelo MLP inicial puede rechazar mucho audio (por ejemplo, con umbral 0,95), y "palabra inesperada" no significa fallo acústico: es el analizador de coordenadas que espera letra/número alternativamente. Prueba las 20 clases sin estado de ajedrez:
+
+```powershell
+..\server\.venv\Scripts\python.exe voice_console.py --port COM14 --no-server --words
+```
+
+Puedes pulsar Enter o escribir la clase que vas a pronunciar antes de pulsar Enter. En el segundo caso se guarda un CSV de resultados (sin audio) en results/live_words_*.csv al salir con q. El firmware actualizado emite VOICE_DIAG con argmax bruto, confianza, RMS y pico antes de VOICE; el primero muestra la hipótesis aunque el umbral la rechace. El modo BLE análogo es voice_ble_console.py --no-server --words.
+
+### Entrenamiento v2 (no sustituye el modelo activo automáticamente)
+
+Desde edge_voice crea una nueva copia auditada de todos los WAV originales, nunca elimina por cuota:
+```powershell
+$clean = "results\dataset_depurado_$(Get-Date -Format yyyyMMdd_HHmmss)"
+..\server\.venv\Scripts\python.exe audit_dataset.py --output "$clean"
+```
+
+Opcional: genera voces españolas instaladas en Windows mediante System.Speech/SAPI, guardadas **fuera del dataset real**. Sin voz española instalada, se omite. No sube audio a Internet.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\generate_synthetic.ps1
+```
+
+Ejecuta:
+```powershell
+$run = "results\cnn_v2_$(Get-Date -Format yyyyMMdd_HHmmss)"
+..\server\.venv\Scripts\python.exe train_voice_cnn.py --dataset "$clean" --epochs 60 --augment 3 --pdm-gain 60 --synthetic "results\synthetic_tts" --output "$run"
+```
+
+El argumento --pdm-gain debe coincidir con la ganancia de grabación; 60 es el valor utilizado en los experimentos anteriores. Si no se genera TTS, se entrena solo con audios reales. No se requiere PyTorch ni TensorFlow: utiliza numpy, scikit-learn y threadpoolctl (dependencia de scikit-learn). 
+El entrenamiento incluye cada WAV real de train válido y tres variantes (velocidad, desplazamiento, respuesta de frecuencia aproximada, nivel y ruido). Las clases tienen peso equilibrado, la fuente nRF recibe peso doble respecto a PC dentro de cada clase; el TTS opcional tiene como máximo un peso total del 15% respecto al real de cada clase y se compara con el entrenamiento sin TTS. No cuenta como nueva voz humana. La normalización log-mel es relativa a la amplitud, y se alinea el intervalo de mayor energía en 32 pasos. Dos convoluciones 1D (anchos 5 y 3) y pooling, capa densa y 20 salidas; compara dos tamaños, pesos INT8/activaciones float32. Toda inferencia continúa en C++ dentro del nRF52840.
+
+La selección de arquitectura, presencia de TTS y umbral se basa solo en validación Sense. Test se puntúa después de seleccionar; como ya se han examinado resultados anteriores del mismo test, para una evaluación definitiva conviene grabar un conjunto de prueba independiente nuevo. El objetivo mínimo de validación es precisión entre comandos aceptados ≥90%, cobertura ≥20% y cero activaciones falsas en las negativas de validación; con pocos datos no es garantía de generalización. Si no se alcanza, se conserva como candidato experimental, con aviso. El reporte distingue clasificación bruta y comandos correctamente aceptados, incluidos resultados de números y letras y recuentos por clase/participante/fuente. Si se mantiene baja precisión, revisa confusion_validation.csv y recoge más voz real de nuevos hablantes, especialmente números confundidos.
+
+```powershell
+$r = Get-Content "$run\model_report.json" -Raw | ConvertFrom-Json
+$r.trials | Format-Table
+$r.partitions.validation | Select-Object n,accuracy,balanced_accuracy,command_coverage,correct_command_rate,accuracy_accepted,false_trigger_on_negatives
+$r.partitions.validation.numbers
+$r.validation_target_met
+```
+
+Tras revisar el resultado, instala manualmente como candidato. Conserva el v1 en results:
+```powershell
+Copy-Item ..\firmware\voice_tinyml\voice_model.h "$run\previous_voice_model.h"
+Copy-Item "$run\voice_model.h" ..\firmware\voice_tinyml\voice_model.h -Force
+```
+
+Carga nuevamente voice_tinyml.ino. La salida del monitor indicará v=2 y el umbral; el firmware detecta automáticamente el formato MLP antiguo o CNN nuevo. Para volver atrás, copia previous_voice_model.h a voice_model.h y vuelve a cargar el mismo sketch. Nada de esto modifica tu partida, los motores, los WAV reales ni el servidor Azure.
+
+## 8. Evaluación de voz con la captura guiada de 3 s
+
+Carga `../firmware/voice_tinyml/voice_tinyml.ino` actualizado con tu `voice_model.h` anterior. No modifica la CNN ni requiere nuevos datos para corregir el desfase. El protocolo g tiene ACK de inicio real y usa una ventana fija de 1,5 s recortada del audio de 3 s. El antiguo r sigue disponible. Cierra Uvicorn y cualquier cliente de MCVoice. Desde edge_voice:
+
+```powershell
+..\server\.venv\Scripts\python.exe voice_ble_console.py --no-server --words --rounds 3
+```
+
+Son 60 pruebas (3 por cada una de las 20 clases), en orden reproducible aleatorio, con CSV local de clase esperada, predicha, confianza, RMS, pico y modo. Para comparar con la captura anterior, repite con `--legacy`; no se graba audio de estas pruebas. Etiqueta ruido/desconocido de manera honesta: ruido ambiente o una palabra ajena. Distingue rechazo (ruido/desconocido) y confusión (otra palabra). Prueba a 10–20 cm, ganancia PDM del entrenamiento y sin música/buzzer de fondo; RMS/picos son indicadores, no límites universales. Si hay recorte, saturación o nivel bajo, resuelve primero captura y volumen.
+
+Si después de la prueba guiada quedan clases problemáticas, añade 15–25 ejemplos REALES de esas clases por cada uno de 2–3 participantes diversos para train; graba con el mismo Sense, ganancia y distancia, con variaciones normales de pronunciación. Mantén otros participantes/capturas elegidos por separado para validación y test. No combines prueba con train. Conserva todos los WAV originales. La guía v2 ya compara aumento de datos y TTS español opcional; usa TTS solo como complemento y conserva arquitectura y modelo anterior si no mejora validación independiente. No hay un nuevo entrenamiento real sin tus grabaciones. 

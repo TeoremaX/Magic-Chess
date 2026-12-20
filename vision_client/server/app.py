@@ -7,7 +7,7 @@ import chess, chess.pgn, chess.engine
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Depends
 from pydantic import BaseModel, Field
-from vision_state import Gate, conflicting_squares
+from vision_state import Gate, conflicting_squares, exact_successor
 from interop import identifier, topic, make_event, decode
 from links import RemoteLink,LichessLink
 from azure_link import AzureLink, assignment, configured, BOT_LEVELS
@@ -19,7 +19,7 @@ PATH=Path(os.getenv('VISION_STATE','vision_state_v03.json')); TOPIC=f'magic/{BOA
 lock=threading.RLock(); gate=Gate(); board=chess.Board(); mode='local'; expected=None; page=0; revision=0
 match={}; outbox=None; fault=''; lichess_status=''; lichess_pending=None; used_games=set(); switching=False; reset_lock=threading.Lock()
 confirmation=None; confirmation_count=0; promotion=None; azure=None; azure_result=None; lichess_result=None
-local_result=None;action_busy=False;action_feedback=None
+local_result=None;action_busy=False;action_feedback=None;voice_controller=None
 seen_ids=deque(maxlen=256); mqtt_client=None; mqtt_online=False; remote=None; lichess=None; stop_event=threading.Event()
 
 def history(b): return [m.uci() for m in b.move_stack]
@@ -66,16 +66,17 @@ def ready_reason():
 
 def status():
     with lock:
-        return {'fen':board.fen(),'moves':history(board),'san':san_history(board),'mode':mode,'match':match,'local_turn':local_turn(),'revision':revision,'turn':'white' if board.turn else 'black','last':board.peek().uci() if board.move_stack else None,'candidate':gate.candidate if gate.fresh() else None,'ready':gate.ready() and can_confirm(),'camera_connected':gate.fresh() and gate.active,'ready_reason':ready_reason(),'confirmation':confirmation,'message':gate.message if gate.fresh() else 'Sin observacion reciente','expected':expected,'page':page,'mqtt_connected':mqtt_online,'remote_connected':bool(remote and remote.subscribed),'azure_connected':bool(azure and azure.online),'promotion':promotion if gate.fresh() and gate.active else None,'lichess_connected':bool(lichess and lichess.online),'external_status':lichess_status,'fault':fault,'sending':bool(outbox or lichess_pending),'external_finished':bool((mode=='azure' and azure_result) or (mode=='lichess' and lichess_result)),'action_busy':action_busy,'action_feedback':action_feedback,'outcome':local_result or (board.result() if board.is_game_over() else (azure_result if mode=='azure' and not expected else (lichess_result if mode=='lichess' and not expected and not lichess_pending else None)))}
+        return {'vision_quality':gate.diagnostics(piece_snapshot(board)),'fen':board.fen(),'moves':history(board),'san':san_history(board),'mode':mode,'match':match,'local_turn':local_turn(),'revision':revision,'turn':'white' if board.turn else 'black','last':board.peek().uci() if board.move_stack else None,'candidate':gate.candidate if gate.fresh() else None,'ready':gate.ready() and can_confirm(),'camera_connected':gate.fresh() and gate.active,'ready_reason':ready_reason(),'confirmation':confirmation,'message':gate.message if gate.fresh() else 'Sin observacion reciente','expected':expected,'page':page,'mqtt_connected':mqtt_online,'remote_connected':bool(remote and remote.subscribed),'azure_connected':bool(azure and azure.online),'promotion':promotion if gate.fresh() and gate.active else None,'lichess_connected':bool(lichess and lichess.online),'external_status':lichess_status,'fault':fault,'sending':bool(outbox or lichess_pending),'external_finished':bool((mode=='azure' and azure_result) or (mode=='lichess' and lichess_result)),'action_busy':action_busy,'action_feedback':action_feedback,'outcome':local_result or (board.result() if board.is_game_over() else (azure_result if mode=='azure' and not expected else (lichess_result if mode=='lichess' and not expected and not lichess_pending else None)))}
 def expected_required(): return mode=='engine' and not board.turn or mode in ('remote','lichess','azure') and not local_turn()
 def push(m):
     global action_feedback,revision,expected,promotion
-    promotion=None; action_feedback=None; board.push(m); gate.candidate=None; gate.since=gate.clock(); gate.message='Jugada confirmada'; revision+=1; expected=None
+    promotion=None; action_feedback=None; board.push(m); gate.candidate=None; gate.since=gate.clock(); gate.clear_evidence(); gate.message='Jugada confirmada'; revision+=1; expected=None
 
 def confirm():
     global outbox,lichess_pending
     with lock:
         if not can_confirm(): raise ValueError(fault or 'Esperando conexion o confirmacion externa')
+        if voice_controller is not None: voice_controller.guard_confirmation()
         if not gate.ready(): raise ValueError('No hay jugada visual estable; espera y vuelve a confirmar')
         move=chess.Move.from_uci(gate.candidate)
         if move not in board.legal_moves: raise ValueError('Jugada ilegal')
@@ -83,15 +84,21 @@ def confirm():
         if mode=='azure' and local_turn():
             event=make_event(board,move,BOARD_ID);event['uci']=move.uci();event['ply']=len(board.move_stack)+1
             lichess_pending={'uci':move.uci(),'attempted':False,'event':event,'topic':topic(match['game'],BOARD_ID,len(board.move_stack)+1)}
-            gate.consume();save();return status()
+            gate.consume();save()
+            if voice_controller:voice_controller.complete()
+            return status()
         if mode=='lichess' and local_turn():
             if lichess_status!='started': raise ValueError('La partida Lichess no esta activa')
-            lichess_pending={'uci':move.uci(),'attempted':False}; gate.consume(); save(); return status()
+            lichess_pending={'uci':move.uci(),'attempted':False}; gate.consume(); save()
+            if voice_controller:voice_controller.complete()
+            return status()
         if mode=='remote' and local_turn():
             # Persist the exact event together with the local move before publishing.
             seq=len(board.move_stack)//2+1
             outbox={'topic':topic(match['game'],BOARD_ID,seq),'event':make_event(board,move,BOARD_ID)}
-        push(move); save(); return status()
+        push(move); save()
+        if voice_controller:voice_controller.complete()
+        return status()
 
 def confirm_with_feedback(source):
     global confirmation,confirmation_count
@@ -288,7 +295,7 @@ def observe(req:Observation):
     global promotion
     with lock:
         if req.revision is not None and req.revision!=revision: return status()
-        candidate=None; message=req.diagnostic or 'Camara pausada o sin imagen reciente'
+        candidate=None; synchronized=False; message=req.diagnostic or 'Camara pausada o sin imagen reciente'
         if req.active:
             try:
                 game=chess.pgn.read_game(io.StringIO(req.pgn))
@@ -298,7 +305,8 @@ def observe(req:Observation):
                 if moves[:len(accepted)]!=accepted: message='Lectura contradice historial oficial. Recoloca las piezas y pulsa Iniciar / resincronizar'
                 elif len(moves)==len(accepted):
                     conflicts=conflicting_squares(req.snapshot,piece_snapshot(board))
-                    message='Posicion fisica distinta; revisa '+', '.join(conflicts) if conflicts else 'Posicion sincronizada'
+                    message='Posicion fisica distinta; revisa '+', '.join(conflicts) if conflicts else 'Posicion sincronizada' if req.snapshot==piece_snapshot(board) else 'Posicion sin cambios claros; faltan casillas fiables'
+                    synchronized=req.snapshot==piece_snapshot(board)
                 elif len(moves)!=len(accepted)+1: message='Mas de una jugada sin confirmar; recoloca y reinicia reconocimiento'
                 elif board.is_game_over(): message='Partida terminada'
                 elif expected_required() and (not expected or moves[-1]!=expected): message='Espera o reproduce fisicamente la jugada recibida'
@@ -307,6 +315,25 @@ def observe(req:Observation):
                     if conflicts: message='Lectura fisica contradice la propuesta; revisa '+', '.join(conflicts)
                     else: candidate=moves[-1]; message='Jugada candidata: '+candidate
             except (ValueError,TypeError) as e: message=str(e)
+        # A complete independent snapshot can recover a speculative tracker's drift.
+        # It never rewrites history: the only alternatives are the official board
+        # and a unique one-ply legal successor, still subject to confirmation.
+        if req.active and req.revision==revision and req.frame is not None and len(req.snapshot)==64 and '?' not in req.snapshot:
+            match_raw=exact_successor(board,req.snapshot,piece_snapshot,expected_required(),expected)
+            if match_raw=='':
+                candidate=None;synchronized=True;message='Posicion sincronizada'
+            elif match_raw is not None:
+                candidate=match_raw;synchronized=False;message='Jugada candidata: '+candidate
+            else:
+                candidate=None;synchronized=False;message='Posicion fisica distinta: no coincide con una jugada legal'
+        if candidate and req.snapshot and len(req.snapshot)==64 and '?' in req.snapshot:
+            try:
+                trial=board.copy();trial.push_uci(candidate)
+                old=piece_snapshot(board);new=piece_snapshot(trial)
+                if any(a!=b and r!=b for a,b,r in zip(old,new,req.snapshot)):
+                    candidate=None;message='Espera una lectura fiable de las casillas movidas'
+            except ValueError:
+                candidate=None;message='Jugada visual no valida'
         # Promotion is derived from complete raw physical position, not a speculative PGN.
         # A stale/different camera must never change the selected promotion.
         if gate.owner not in (None,req.client_id) and gate.fresh():raise HTTPException(409,'Ya hay otra camara conectada')
@@ -317,8 +344,9 @@ def observe(req:Observation):
         else:detected=None
         if detected:
             previous=promotion if promotion and promotion['base']==detected['base'] else {}
-            selected=expected[-1] if expected_required() else previous.get('selected')
-            promotion={**detected,'selected':selected,'fixed':bool(expected_required()),'revision':revision}
+            voice_piece=voice_controller.promotion_piece(detected['base']) if voice_controller else None
+            selected=expected[-1] if expected_required() else voice_piece or previous.get('selected')
+            promotion={**detected,'selected':selected,'fixed':bool(expected_required() or voice_piece),'revision':revision}
             candidate=detected['base']+selected if selected and selected==detected['observed'] else None
             message='Selecciona pieza para coronar' if not selected else 'Coloca '+NAMES[selected]+' y espera lectura estable'
         else:
@@ -327,14 +355,14 @@ def observe(req:Observation):
             else:promotion=None
             if candidate and len(candidate)==5:
                 candidate=None;message='Coronacion: coloca la pieza y espera una lectura completa'
-        try: gate.observe(req.client_id,req.sequence,candidate,message,active=req.active,frame=req.frame)
+        try: gate.observe(req.client_id,req.sequence,candidate,message,active=req.active,frame=req.frame,snapshot=req.snapshot if req.revision==revision else '',synchronized=synchronized and req.revision==revision)
         except ValueError as e: raise HTTPException(409,str(e))
         return status()
 def choose_promotion(piece,rev):
     with lock:
         if not promotion or promotion['fixed'] or not gate.fresh() or not gate.active or revision!=rev or piece not in promotion['options']:
             raise ValueError('No hay coronacion elegible en esta posicion')
-        promotion['selected']=piece;gate.candidate=None;gate.since=gate.clock();gate.samples=0;gate.frame=None
+        promotion['selected']=piece;gate.candidate=None;gate.since=gate.clock();gate.samples=0;gate.frame=None;gate.clear_evidence()
         return status()
 class PromotionChoice(BaseModel):
     piece:str;revision:int

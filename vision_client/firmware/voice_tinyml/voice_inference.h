@@ -1,6 +1,9 @@
 #pragma once
-#include "voice_features.h"
 #include "voice_model.h"
+#if defined(VC_MODEL_VERSION) && VC_MODEL_VERSION == 2
+#include "voice_cnn.h"
+#else
+#include "voice_features.h"
 static_assert(VC_IN==vc::FEATURE_COUNT,"Model/feature mismatch");
 inline void dense(const float* x,int in,float* y,int out,const int8_t* w,float scale,const float* b,bool relu){
   for(int j=0;j<out;j++){float sum=0;for(int i=0;i<in;i++)sum+=x[i]*w[i*out+j];float a=sum*scale+b[j];y[j]=relu&&a<0?0:a;}
@@ -16,3 +19,4 @@ inline int predict_voice(const int16_t* pcm,float& confidence){
   float total=0;for(int j=0;j<VC_OUT;j++)total+=expf(logits[j]-logits[best]);
   confidence=1.0f/total;return best;
 }
+#endif
