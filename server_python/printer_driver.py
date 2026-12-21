@@ -203,6 +203,28 @@ class KlipperPrinter:
         )
         self.move_xy_board(self.settings.park_x_mm, self.settings.park_y_mm, park_feedrate)
 
+    def park_for_vision(self) -> None:
+        """Raise the tool, then move the board to the camera-clear position."""
+        self._machine_z_target(self.settings.vision_park_z_mm)
+        self._machine_xy_target(
+            self.settings.park_x_mm,
+            self.settings.vision_park_y_mm,
+        )
+        self.move_z(
+            self.settings.vision_park_z_mm,
+            self.settings.fork_z_up_empty_feedrate,
+        )
+        park_feedrate = (
+            self.settings.fork_xy_travel_feedrate
+            if self.settings.actuator_type == "static_fork"
+            else self.settings.xy_feedrate
+        )
+        self.move_xy_board(
+            self.settings.park_x_mm,
+            self.settings.vision_park_y_mm,
+            park_feedrate,
+        )
+
     def execute_transfer(self, waypoints: list[dict], park_after: bool = True) -> None:
         """Transfer with the configured actuator; static fork enters/exits one cell."""
         if len(waypoints) < 2:
@@ -290,7 +312,7 @@ class KlipperPrinter:
             self.move_z(self.settings.z_travel_safe)
 
         if park_after:
-            self.park()
+            self.park_for_vision()
 
 
 MarlinPrinter = KlipperPrinter

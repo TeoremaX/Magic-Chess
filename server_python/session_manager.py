@@ -17,6 +17,8 @@ from server_python.path_planner import (
     plan_actions,
     PathUnavailable,
     GRAVEYARD_TOTAL_SLOTS,
+    LEGACY_GRAVEYARD_SLOT_COUNT,
+    LEGACY_MANUAL_RESERVE_SLOT_IDS,
     INITIAL_RESERVE_COLORS,
     INITIAL_RESERVE_PIECE_TYPES,
     graveyard_slot_xy,
@@ -96,7 +98,7 @@ class GameSession:
             1: 20,
             2: 16,
             3: 24,
-            4: GRAVEYARD_TOTAL_SLOTS,
+            4: LEGACY_GRAVEYARD_SLOT_COUNT,
         }[
             inventory_schema
         ]
@@ -128,7 +130,7 @@ class GameSession:
                 slot = int(raw_slot)
             except (TypeError, ValueError) as exc:
                 raise SessionError("Saved graveyard slot is invalid") from exc
-            if (str(slot) != raw_slot or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
+            if (str(slot) != raw_slot or not 0 <= slot < LEGACY_GRAVEYARD_SLOT_COUNT
                     or not isinstance(item, dict)
                     or item.get("piece_type") not in valid_piece_types
                     or item.get("color") not in {"white", "black"}
@@ -161,7 +163,7 @@ class GameSession:
             self.graveyard_inventory[slot] = entry
         raw_untracked_slots = data.get("graveyard_untracked_slots", [])
         if (not isinstance(raw_untracked_slots, list)
-                or any(type(slot) is not int or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
+                or any(type(slot) is not int or not 0 <= slot < LEGACY_GRAVEYARD_SLOT_COUNT
                        for slot in raw_untracked_slots)):
             raise SessionError("Saved untracked graveyard slots are invalid")
         self.graveyard_untracked_slots = set(raw_untracked_slots)
@@ -170,7 +172,7 @@ class GameSession:
         in_transit_reserves = data.get("promotion_reserve_in_transit_slots", [])
         for reserve_slots in (used_reserves, uncertain_reserves, in_transit_reserves):
             if (not isinstance(reserve_slots, list)
-                    or any(type(slot) is not int or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
+                    or any(type(slot) is not int or not 0 <= slot < LEGACY_GRAVEYARD_SLOT_COUNT
                            for slot in reserve_slots)):
                 raise SessionError("Saved promotion reserve state is invalid")
         if inventory_schema < 4:
@@ -197,9 +199,10 @@ class GameSession:
             )
             if inventory_schema == 1:
                 self.graveyard_untracked_slots.update(
-                    range(min(legacy_capture_slots, GRAVEYARD_TOTAL_SLOTS))
+                    range(min(legacy_capture_slots, LEGACY_GRAVEYARD_SLOT_COUNT))
                 )
                 self.graveyard_untracked_slots.update(INITIAL_RESERVE_PIECE_TYPES)
+                self.graveyard_untracked_slots.update(LEGACY_MANUAL_RESERVE_SLOT_IDS)
             self.promotion_reserve_uncertain_slots.update(self.promotion_reserve_used_slots)
             if inventory_schema == 1 and self.capture_slot > 16:
                 self.error = (
@@ -270,7 +273,7 @@ class GameSession:
             rows=getattr(self.settings, "graveyard_rows", 3),
             side=getattr(self.settings, "graveyard_side", "back"),
             board_border_y_mm=getattr(self.settings, "board_border_y_mm", 0.0),
-            gap_y_mm=getattr(self.settings, "graveyard_gap_y_mm", 25.571429),
+            gap_y_mm=getattr(self.settings, "graveyard_gap_y_mm", 24.571429),
             step_y_mm=getattr(self.settings, "graveyard_step_y_mm", 25.0),
             piece_radius_mm=getattr(self.settings, "graveyard_piece_radius_mm", 7.7),
             x_min_mm=getattr(self.settings, "motion_x_min_mm", 0.0),
@@ -279,7 +282,12 @@ class GameSession:
             y_max_mm=getattr(self.settings, "motion_y_max_mm", 300.0),
             cell_size_y_mm=getattr(
                 self.settings, "effective_cell_size_y_mm",
-                getattr(self.settings, "cell_size_mm", 27.43),
+                getattr(self.settings, "cell_size_mm", 26.857143),
+            ),
+            row_y_mm=(
+                getattr(self.settings, "graveyard_row1_y_mm", 241.0),
+                getattr(self.settings, "graveyard_row2_y_mm", 272.0),
+                getattr(self.settings, "graveyard_row3_y_mm", 297.0),
             ),
         )
 
@@ -294,6 +302,16 @@ class GameSession:
         with self.lock:
             observed = self.sensors
             reserve_inventory = []
+            manual_reserve_inventory = []
+            manual_untracked_inventory = []
+            physical_inventory = {
+                slot: item for slot, item in self.graveyard_inventory.items()
+                if slot < GRAVEYARD_TOTAL_SLOTS
+            }
+            physical_untracked_slots = {
+                slot for slot in self.graveyard_untracked_slots
+                if slot < GRAVEYARD_TOTAL_SLOTS
+            }
             cell_size_x = getattr(
                 self.settings, "effective_cell_size_x_mm",
                 getattr(self.settings, "cell_size_mm", 27.428571),
@@ -302,7 +320,7 @@ class GameSession:
                 self.settings, "effective_cell_size_y_mm",
                 getattr(self.settings, "cell_size_mm", 26.857143),
             )
-            origin_x = getattr(self.settings, "board_origin_x_mm", -13.714285)
+            origin_x = getattr(self.settings, "board_origin_x_mm", -6.014286)
             origin_y = getattr(self.settings, "board_origin_y_mm", 1.571429)
             board_width_x = 8 * cell_size_x
             board_width_y = 8 * cell_size_y
@@ -312,6 +330,13 @@ class GameSession:
                 getattr(self.settings, "z_grab_height", 15.0),
             )
             for slot, item in sorted(self.graveyard_inventory.items()):
+                if slot >= GRAVEYARD_TOTAL_SLOTS:
+                    manual_reserve_inventory.append({
+                        "legacy_slot": slot,
+                        **item,
+                        "location": "manual",
+                    })
+                    continue
                 if item["piece_type"] not in PROMOTION_PIECE_TYPES:
                     continue
                 x_mm, y_mm = self._graveyard_xy(slot)
@@ -324,6 +349,15 @@ class GameSession:
             captured_inventory = []
             untracked_inventory = []
             for slot in sorted(self.graveyard_untracked_slots):
+                if slot >= GRAVEYARD_TOTAL_SLOTS:
+                    manual_untracked_inventory.append({
+                        "legacy_slot": slot,
+                        "piece_type": "unknown",
+                        "color": "unknown",
+                        "status": "identity_unknown",
+                        "location": "manual",
+                    })
+                    continue
                 x_mm, y_mm = self._graveyard_xy(slot)
                 untracked_inventory.append({
                     "slot": slot,
@@ -334,6 +368,8 @@ class GameSession:
                     "status": "identity_unknown",
                 })
             for slot, item in sorted(self.graveyard_inventory.items()):
+                if slot >= GRAVEYARD_TOTAL_SLOTS:
+                    continue
                 x_mm, y_mm = self._graveyard_xy(slot)
                 captured_inventory.append({"slot": slot, **item, "x_mm": x_mm, "y_mm": y_mm})
             return {
@@ -364,7 +400,7 @@ class GameSession:
                     "z_calibration_mm": {
                         "board_surface": getattr(self.settings, "board_surface_z_mm", 0.0),
                         "rank8_delta": getattr(self.settings, "board_z_delta_rank8_mm", -4.0),
-                        "graveyard": getattr(self.settings, "graveyard_z_mm", 9.0),
+                        "graveyard": getattr(self.settings, "graveyard_z_mm", 7.5),
                         "neck_engage_above_board": getattr(
                             self.settings, "neck_engage_height_mm", 24.5
                         ),
@@ -396,19 +432,21 @@ class GameSession:
                     "uci": self.pending["move"].uci(),
                     "remaining": len(self.pending["commands"]) - self.pending["index"]},
                 "capture_slots_used": sum(
-                    1 for item in self.graveyard_inventory.values()
+                    1 for item in physical_inventory.values()
                     if item.get("source") != "initial_reserve"
-                ) + len(self.graveyard_untracked_slots),
+                ) + len(physical_untracked_slots),
                 "capture_slots_remaining": GRAVEYARD_TOTAL_SLOTS
-                - len(self.graveyard_inventory) - len(self.graveyard_untracked_slots),
-                "graveyard_slots_occupied": len(self.graveyard_inventory) + len(self.graveyard_untracked_slots),
+                - len(physical_inventory) - len(physical_untracked_slots),
+                "graveyard_slots_occupied": len(physical_inventory) + len(physical_untracked_slots),
                 "graveyard_slots_free": (
                     GRAVEYARD_TOTAL_SLOTS
-                    - len(self.graveyard_inventory)
-                    - len(self.graveyard_untracked_slots)
+                    - len(physical_inventory)
+                    - len(physical_untracked_slots)
                 ),
                 "graveyard_next_free_slot": self._next_free_graveyard_slot(),
                 "graveyard_untracked_inventory": untracked_inventory,
+                "manual_reserve_inventory": manual_reserve_inventory,
+                "manual_untracked_inventory": manual_untracked_inventory,
                 "graveyard_coordinates_attested": bool(
                     getattr(self.settings, "motion_calibrated", False)
                 ),
@@ -416,7 +454,8 @@ class GameSession:
                 "promotion_reserves": reserve_inventory,
                 "promotion_reserve_remaining": {
                     piece: sum(
-                        1 for item in self.graveyard_inventory.values()
+                        1 for slot, item in self.graveyard_inventory.items()
+                        if slot < GRAVEYARD_TOTAL_SLOTS
                         if item["piece_type"] == piece
                         and item["status"] in {"available", "placed"}
                     )
@@ -425,7 +464,8 @@ class GameSession:
                 "promotion_reserve_remaining_by_color": {
                     color: {
                         piece: sum(
-                            1 for item in self.graveyard_inventory.values()
+                            1 for slot, item in self.graveyard_inventory.items()
+                            if slot < GRAVEYARD_TOTAL_SLOTS
                             if item["piece_type"] == piece
                             and item["color"] == color
                             and item["status"] in {"available", "placed"}
@@ -586,7 +626,8 @@ class GameSession:
                 promotion_reserve_slot = next(
                     (
                         slot for slot, item in sorted(self.graveyard_inventory.items())
-                        if item["piece_type"] == promotion_piece
+                        if slot < GRAVEYARD_TOTAL_SLOTS
+                        and item["piece_type"] == promotion_piece
                         and item["color"] == moving_color
                         and item["status"] in {"available", "placed"}
                         and slot not in self.promotion_reserve_uncertain_slots
@@ -621,7 +662,12 @@ class GameSession:
                                         self.settings, "effective_cell_size_y_mm",
                                         getattr(self.settings, "cell_size_mm", 26.857143),
                                     ),
-                                    origin_x_mm=getattr(self.settings, "board_origin_x_mm", -13.714285),
+                                    graveyard_row_y_mm=(
+                                        getattr(self.settings, "graveyard_row1_y_mm", 241.0),
+                                        getattr(self.settings, "graveyard_row2_y_mm", 272.0),
+                                        getattr(self.settings, "graveyard_row3_y_mm", 297.0),
+                                    ),
+                                    origin_x_mm=getattr(self.settings, "board_origin_x_mm", -6.014286),
                                     origin_y_mm=getattr(self.settings, "board_origin_y_mm", 1.571429),
                                     board_color=self.board_color,
                                     board_z_row1_mm=board_z_row1_mm,
@@ -633,7 +679,7 @@ class GameSession:
                                     graveyard_rows=getattr(self.settings, "graveyard_rows", 3),
                                     graveyard_side=getattr(self.settings, "graveyard_side", "back"),
                                     board_border_y_mm=getattr(self.settings, "board_border_y_mm", 0.0),
-                                    graveyard_gap_y_mm=getattr(self.settings, "graveyard_gap_y_mm", 25.571429),
+                                    graveyard_gap_y_mm=getattr(self.settings, "graveyard_gap_y_mm", 24.571429),
                                     graveyard_step_y_mm=getattr(self.settings, "graveyard_step_y_mm", 25.0),
                                     graveyard_piece_radius_mm=getattr(self.settings, "graveyard_piece_radius_mm", 7.7),
                                     fork_approach_mm=getattr(self.settings, "fork_approach_mm", 27.5),
@@ -867,17 +913,37 @@ class GameSession:
             self.pending = None; self.error = ""; self._save()
 
     def clear_graveyard_after_inspection(self):
-        """Restore the initial eight-piece promotion stock after manual inspection."""
+        """Restore physical graveyard stock while leaving manual reserves untouched."""
         with self.lock:
             if self.pending or self.homing_id or self.error:
                 raise SessionError("Resolve the current board error before clearing the graveyard")
             if self.sensors is None or self.sensors != occupied_squares(self.board):
                 raise SessionError("Synchronize the board before clearing the graveyard")
-            self.graveyard_inventory = _initial_graveyard_inventory()
-            self.graveyard_untracked_slots.clear()
-            self.promotion_reserve_used_slots.clear()
-            self.promotion_reserve_uncertain_slots.clear()
-            self.promotion_reserve_in_transit_slots.clear()
+            manual_inventory = {
+                slot: item for slot, item in self.graveyard_inventory.items()
+                if slot >= GRAVEYARD_TOTAL_SLOTS
+            }
+            manual_untracked = {
+                slot for slot in self.graveyard_untracked_slots
+                if slot >= GRAVEYARD_TOTAL_SLOTS
+            }
+            self.graveyard_inventory = {
+                **_initial_graveyard_inventory(),
+                **manual_inventory,
+            }
+            self.graveyard_untracked_slots = manual_untracked
+            self.promotion_reserve_used_slots = {
+                slot for slot in self.promotion_reserve_used_slots
+                if slot >= GRAVEYARD_TOTAL_SLOTS
+            }
+            self.promotion_reserve_uncertain_slots = {
+                slot for slot in self.promotion_reserve_uncertain_slots
+                if slot >= GRAVEYARD_TOTAL_SLOTS
+            }
+            self.promotion_reserve_in_transit_slots = {
+                slot for slot in self.promotion_reserve_in_transit_slots
+                if slot >= GRAVEYARD_TOTAL_SLOTS
+            }
             self.capture_slot = self._next_free_graveyard_slot()
             self._save()
 

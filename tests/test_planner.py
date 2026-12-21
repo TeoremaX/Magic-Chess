@@ -17,23 +17,24 @@ def test_grid():
 
 
 def test_default_cell_size_maps_square_centers():
-    assert logical_to_bed_mm(0, 0) == (0.0, 15.0)
-    assert logical_to_bed_mm(7, 7) == (192.0, 203.0)
+    assert logical_to_bed_mm(0, 0) == (7.7, 15.0)
+    assert logical_to_bed_mm(7, 7) == (199.7, 203.0)
 
 
 def test_static_fork_calibration_maps_board_and_graveyard_exactly():
     cell_x, cell_y = 27.428571, 26.857143
-    origin_x, origin_y = -13.714285, 1.571429
+    origin_x, origin_y = -6.014286, 1.571429
 
     assert logical_to_bed_mm(
         0, 0, 27.43, origin_x, origin_y,
         cell_size_x_mm=cell_x, cell_size_y_mm=cell_y,
-    ) == (0.0, 15.0)
+    ) == (7.7, 15.0)
     assert logical_to_bed_mm(
         7, 7, 27.43, origin_x, origin_y,
         cell_size_x_mm=cell_x, cell_size_y_mm=cell_y,
-    ) == (192.0, 203.0)
+    ) == (199.7, 203.0)
     assert logical_to_bed_z_mm(0, "white", 15.0, -4.0) == 15.0
+    assert logical_to_bed_z_mm(6, "white", 15.0, -4.0) == 11.57
     assert logical_to_bed_z_mm(7, "white", 15.0, -4.0) == 11.0
 
     graveyard = {
@@ -44,18 +45,22 @@ def test_static_fork_calibration_maps_board_and_graveyard_exactly():
         "step_x_mm": 18.0,
         "columns": 12,
         "rows": 3,
-        "gap_y_mm": 25.571429,
+        "gap_y_mm": 24.571429,
         "step_y_mm": 25.0,
         "piece_radius_mm": 7.7,
         "x_min_mm": 0.0,
         "x_max_mm": 218.0,
         "y_min_mm": 0.0,
         "y_max_mm": 300.0,
+        "row_y_mm": (241.0, 272.0, 297.0),
     }
-    assert graveyard_slot_xy(0, **graveyard) == (7.7, 242.0)
-    assert graveyard_slot_xy(11, **graveyard) == (205.7, 242.0)
-    assert graveyard_slot_xy(12, **graveyard) == (7.7, 267.0)
-    assert graveyard_slot_xy(35, **graveyard) == (205.7, 292.0)
+    assert graveyard_slot_xy(0, **graveyard) == (7.7, 241.0)
+    assert graveyard_slot_xy(11, **graveyard) == (205.7, 241.0)
+    assert graveyard_slot_xy(12, **graveyard) == (7.7, 272.0)
+    assert graveyard_slot_xy(24, **graveyard) == (25.7, 297.0)
+    assert graveyard_slot_xy(30, **graveyard) == (169.7, 297.0)
+    with pytest.raises(PathUnavailable, match="outside 0..30"):
+        graveyard_slot_xy(31, **graveyard)
 
 
 def test_calibrated_capture_plan_uses_piece_specific_z_and_retreat():
@@ -71,14 +76,14 @@ def test_calibrated_capture_plan_uses_piece_specific_z_and_retreat():
         cell_size_mm=27.43,
         cell_size_x_mm=27.428571,
         cell_size_y_mm=26.857143,
-        origin_x_mm=-13.714285,
+        origin_x_mm=-6.014286,
         origin_y_mm=1.571429,
         graveyard_first_x_mm=7.7,
         graveyard_step_x_mm=18.0,
         graveyard_columns=12,
         graveyard_rows=3,
         graveyard_side="back",
-        graveyard_gap_y_mm=25.571429,
+        graveyard_gap_y_mm=24.571429,
         graveyard_step_y_mm=25.0,
         graveyard_piece_radius_mm=7.7,
         x_min_mm=0.0,
@@ -88,7 +93,7 @@ def test_calibrated_capture_plan_uses_piece_specific_z_and_retreat():
         fork_release_retreat_y_mm=12.0,
         board_z_row1_mm=15.0,
         board_z_delta_rank8_mm=-4.0,
-        graveyard_z_mm=9.0,
+        graveyard_z_mm=7.5,
     )
 
     capture = commands[0]
@@ -96,19 +101,26 @@ def test_calibrated_capture_plan_uses_piece_specific_z_and_retreat():
     assert capture["waypoints"][-1] == {
         "slot": 12,
         "x_mm": 7.7,
-        "y_mm": 267.0,
-        "z_mm": 9.0,
+        "y_mm": 272.0,
+        "z_mm": 7.5,
         "retreat_mm": 12.0,
         "retreat_direction_y": -1,
     }
 
 
-def test_three_row_graveyard_reserves_last_eight_slots_for_promotions():
-    assert graveyard_slot_xy(0) == (7.7, 242.0)
-    assert graveyard_slot_xy(11) == (205.7, 242.0)
-    assert graveyard_slot_xy(12) == (7.7, 267.0)
-    assert graveyard_slot_xy(28) == (79.7, 292.0)
-    assert graveyard_slot_xy(35) == (205.7, 292.0)
+def test_three_row_graveyard_uses_only_the_validated_last_row_columns():
+    assert graveyard_slot_xy(0) == (7.7, 241.0)
+    assert graveyard_slot_xy(11) == (205.7, 241.0)
+    assert graveyard_slot_xy(12) == (7.7, 272.0)
+    assert [graveyard_slot_xy(slot) for slot in range(24, 31)] == [
+        (25.7, 297.0),
+        (43.7, 297.0),
+        (61.7, 297.0),
+        (79.7, 297.0),
+        (97.7, 297.0),
+        (151.7, 297.0),
+        (169.7, 297.0),
+    ]
 
 
 def test_graveyard_coordinates_follow_configured_border_gap_spacing_and_limits():
@@ -125,6 +137,7 @@ def test_graveyard_coordinates_follow_configured_border_gap_spacing_and_limits()
         x_max_mm=240.0,
         y_min_mm=0.0,
         y_max_mm=300.0,
+        row_y_mm=None,
     ) == (25.0, 265.0)
     assert graveyard_slot_xy(
         12,
@@ -139,6 +152,7 @@ def test_graveyard_coordinates_follow_configured_border_gap_spacing_and_limits()
         x_max_mm=240.0,
         y_min_mm=0.0,
         y_max_mm=300.0,
+        row_y_mm=None,
     ) == (25.0, 283.0)
 
 
@@ -153,17 +167,19 @@ def test_graveyard_layout_can_change_shape_while_preserving_24_slots():
         gap_y_mm=13.75,
         step_x_mm=18.0,
         step_y_mm=18.0,
+        row_y_mm=None,
     ) == (10.0, 270.5)
 
 
 def test_graveyard_rejects_slots_whose_piece_bases_exceed_safe_limits():
     with pytest.raises(PathUnavailable, match="outside safe XY limits"):
         graveyard_slot_xy(
-            35,
+            30,
             origin_y_mm=18.75,
             board_border_y_mm=15.0,
             gap_y_mm=13.75,
             y_max_mm=300.0,
+            row_y_mm=None,
         )
 
 
@@ -218,7 +234,7 @@ def test_capture_uses_next_safe_graveyard_slot():
     assert commands[0]["waypoints"][-1] == {
         "slot": 0,
         "x_mm": 7.7,
-        "y_mm": 242.0,
+        "y_mm": 241.0,
         "retreat_mm": 12.0,
         "retreat_direction_y": -1,
     }
@@ -239,6 +255,7 @@ def test_capture_plan_uses_configured_board_border_and_graveyard_gap():
         graveyard_gap_y_mm=10.0,
         graveyard_step_y_mm=18.0,
         x_max_mm=240.0,
+        graveyard_row_y_mm=None,
     )
 
     assert commands[0]["waypoints"][-1]["y_mm"] == 265.0
@@ -285,15 +302,15 @@ def test_promotion_uses_existing_piece_slot_and_replaces_it_with_pawn():
         overhead=True,
         available_graveyard_slots=[],
         promotion_piece="queen",
-        promotion_reserve_slot=32,
+        promotion_reserve_slot=29,
     )
 
     assert [command["action"] for command in commands] == [
         "promotion_reserve",
         "promotion_pawn",
     ]
-    assert commands[0]["waypoints"][0]["graveyard_slot"] == 32
-    assert commands[1]["waypoints"][-1]["slot"] == 32
+    assert commands[0]["waypoints"][0]["graveyard_slot"] == 29
+    assert commands[1]["waypoints"][-1]["slot"] == 29
 
 
 def test_capture_promotion_requires_a_free_slot_for_the_captured_piece():
@@ -308,5 +325,5 @@ def test_capture_promotion_requires_a_free_slot_for_the_captured_piece():
             overhead=True,
             available_graveyard_slots=[],
             promotion_piece="queen",
-            promotion_reserve_slot=32,
+            promotion_reserve_slot=29,
         )

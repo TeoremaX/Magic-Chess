@@ -14,17 +14,19 @@ def config(tmp_path):
                            printer_enabled=True, motion_calibrated=True,
                            cell_size_mm=27.43, effective_cell_size_x_mm=27.428571,
                            effective_cell_size_y_mm=26.857143,
-                           board_origin_x_mm=-13.714285, board_origin_y_mm=1.571429,
+                           board_origin_x_mm=-6.014286, board_origin_y_mm=1.571429,
                            graveyard_first_x_mm=7.7, graveyard_step_x_mm=18.0,
                            graveyard_columns=12, graveyard_rows=3,
-                           graveyard_gap_y_mm=25.571429, graveyard_step_y_mm=25.0,
+                           graveyard_gap_y_mm=24.571429, graveyard_step_y_mm=25.0,
+                           graveyard_row1_y_mm=241.0, graveyard_row2_y_mm=272.0,
+                           graveyard_row3_y_mm=297.0,
                            graveyard_piece_radius_mm=7.7, graveyard_side="back",
                            board_border_x_mm=0.0, board_border_y_mm=0.0,
                            motion_x_min_mm=0.0, motion_x_max_mm=218.0,
                            motion_y_min_mm=0.0, motion_y_max_mm=300.0,
                            motion_z_min_mm=0.0, motion_z_max_mm=380.0,
                            board_surface_z_mm=0.0, board_z_delta_rank8_mm=-4.0,
-                           graveyard_z_mm=9.0, z_grab_height=15.0,
+                           graveyard_z_mm=7.5, z_grab_height=15.0,
                            effective_z_grab_height=15.0,
                            z_travel_safe=55.0, z_lift_after_pick_mm=40.0)
 
@@ -336,7 +338,7 @@ def test_captured_piece_identity_is_persisted_by_graveyard_slot(tmp_path):
 
     assert sent[0]["action"] == "capture"
     assert sent[0]["waypoints"][-1]["x_mm"] == 7.7
-    assert sent[0]["waypoints"][-1]["y_mm"] == 242.0
+    assert sent[0]["waypoints"][-1]["y_mm"] == 241.0
     assert s.graveyard_inventory[0] == {
         "piece_type": "pawn",
         "color": "black",
@@ -346,7 +348,7 @@ def test_captured_piece_identity_is_persisted_by_graveyard_slot(tmp_path):
         "status": "in_transit",
     }
     assert s.status()["graveyard_inventory"][0]["x_mm"] == 7.7
-    assert s.status()["graveyard_inventory"][0]["y_mm"] == 242.0
+    assert s.status()["graveyard_inventory"][0]["y_mm"] == 241.0
 
     s.receive_motor_status({"command_id": sent[0]["command_id"], "state": "completed"})
     s.receive_motor_status({"command_id": sent[1]["command_id"], "state": "completed"})
@@ -365,7 +367,7 @@ def test_captured_piece_identity_is_persisted_by_graveyard_slot(tmp_path):
     assert restored.graveyard_inventory[0]["status"] == "placed"
 
 
-def test_black_promotion_uses_black_reserve_slot(tmp_path):
+def test_black_promotion_without_physical_reserve_requires_manual_swap(tmp_path):
     cfg = config(tmp_path)
     cfg.allow_offboard = True
     cfg.promotion_auto_enabled = True
@@ -376,12 +378,16 @@ def test_black_promotion_uses_black_reserve_slot(tmp_path):
 
     s.accept_external("a2a1q", "engine")
 
-    assert sent[0]["action"] == "promotion_reserve"
-    s.receive_motor_status({"command_id": sent[0]["command_id"], "state": "completed"})
-    assert sent[1]["action"] == "promotion_pawn"
-    assert sent[0]["waypoints"][0]["graveyard_slot"] == 32
-    assert s.graveyard_inventory[32]["color"] == "black"
+    assert sent[0]["action"] == "move"
+    assert s.status()["pending"]["manual_promotion_required"] is True
     assert s.promotion_reserve_used_slots == set()
+    s.receive_motor_status({"command_id": sent[0]["command_id"], "state": "completed"})
+    after = s.board.copy()
+    after.push_uci("a2a1q")
+    s.receive_sensors(sensor_message(occupied_squares(after), 2))
+    assert s.status()["pending"]["state"] == "awaiting_promotion_confirmation"
+    s.confirm_promotion_swap()
+    assert s.history == ["a2a1q"]
 
 
 def test_captured_queen_can_be_reused_for_matching_promotion(tmp_path):
@@ -430,19 +436,20 @@ def test_status_lists_reserve_piece_color_and_provisional_slot(tmp_path):
         reserve for reserve in status["promotion_reserves"]
         if reserve["slot"] == 28
     )
-    black_queen = next(
+    second_white_queen = next(
         reserve for reserve in status["promotion_reserves"]
-        if reserve["slot"] == 32
+        if reserve["slot"] == 29
     )
     assert (white_queen["piece_type"], white_queen["color"], white_queen["status"]) == (
         "queen", "white", "available"
     )
-    assert (black_queen["piece_type"], black_queen["color"], black_queen["status"]) == (
-        "queen", "black", "available"
+    assert (second_white_queen["piece_type"], second_white_queen["color"], second_white_queen["status"]) == (
+        "queen", "white", "available"
     )
+    assert status["promotion_reserves"][-1]["slot"] == 30
     assert status["promotion_reserve_remaining_by_color"] == {
-        "white": {"queen": 2, "rook": 1, "bishop": 0, "knight": 1},
-        "black": {"queen": 2, "rook": 1, "bishop": 0, "knight": 1},
+        "white": {"queen": 2, "rook": 1, "bishop": 0, "knight": 0},
+        "black": {"queen": 0, "rook": 0, "bishop": 0, "knight": 0},
     }
 
 
@@ -456,6 +463,9 @@ def test_status_uses_configured_graveyard_geometry(tmp_path):
     cfg.board_border_y_mm = 0.0
     cfg.graveyard_gap_y_mm = 7.7
     cfg.graveyard_step_y_mm = 24.0
+    cfg.graveyard_row1_y_mm = 229.3
+    cfg.graveyard_row2_y_mm = 253.3
+    cfg.graveyard_row3_y_mm = 277.3
     s = GameSession(cfg)
     s.graveyard_inventory[0] = {
         "piece_type": "queen",
@@ -469,7 +479,7 @@ def test_status_uses_configured_graveyard_geometry(tmp_path):
     status = s.status()
     assert status["graveyard_inventory"][0]["y_mm"] == 229.3
     assert status["calibration_geometry"]["board_outer_bounds_mm"]["y_max"] == 221.6
-    assert status["calibration_geometry"]["graveyard_last_center_mm"] == (205.7, 277.3)
+    assert status["calibration_geometry"]["graveyard_last_center_mm"] == (169.7, 277.3)
 
 
 def test_new_game_does_not_reuse_graveyard_slots_until_explicitly_cleared(tmp_path):
@@ -493,7 +503,7 @@ def test_new_game_does_not_reuse_graveyard_slots_until_explicitly_cleared(tmp_pa
     s.clear_graveyard_after_inspection()
     assert s.capture_slot == 0
     assert s.promotion_reserve_used_slots == set()
-    assert len(s.graveyard_inventory) == 8
+    assert len(s.graveyard_inventory) == 3
 
 
 def test_legacy_graveyard_state_is_not_misread_as_promotion_stock(tmp_path):

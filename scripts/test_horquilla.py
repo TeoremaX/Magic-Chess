@@ -18,7 +18,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from server_python.config import Settings
-from server_python.path_planner import GRAVEYARD_CAPTURE_CAPACITY
+from server_python.path_planner import (
+    GRAVEYARD_CAPTURE_CAPACITY,
+    GRAVEYARD_ROW3_COLUMNS,
+    GRAVEYARD_TOTAL_SLOTS,
+)
 
 SETTINGS = Settings()
 
@@ -46,23 +50,18 @@ X_MIN, X_MAX = SETTINGS.motion_x_min_mm, SETTINGS.motion_x_max_mm
 Y_MIN, Y_MAX = SETTINGS.motion_y_min_mm, SETTINGS.motion_y_max_mm
 Z_MIN, Z_MAX_SAFE = SETTINGS.motion_z_min_mm, SETTINGS.motion_z_max_mm
 
-# === CEMENTERIO (36 slots en el lado configurado del tablero) ===
+# === CEMENTERIO (31 posiciones fisicas; cinco reservas quedan fuera de la impresora) ===
 GRAVEYARD_COLS = SETTINGS.graveyard_columns
 GRAVEYARD_ROWS = SETTINGS.graveyard_rows
 GRAVEYARD_SIDE = SETTINGS.graveyard_side
 GRAVEYARD_FIRST_X = SETTINGS.graveyard_first_x_mm
 GRAVEYARD_STEP_X = SETTINGS.graveyard_step_x_mm
-GRAVEYARD_ROW1_Y = round(
-    SETTINGS.board_origin_y_mm
-    + 8 * CELL_Y_MM
-    + SETTINGS.board_border_y_mm
-    + SETTINGS.graveyard_gap_y_mm,
-    2,
-)
+GRAVEYARD_ROW1_Y = SETTINGS.graveyard_row1_y_mm
+GRAVEYARD_ROW2_Y = SETTINGS.graveyard_row2_y_mm
+GRAVEYARD_ROW3_Y = SETTINGS.graveyard_row3_y_mm
 GRAVEYARD_STEP_Y = SETTINGS.graveyard_step_y_mm
 PROMOTION_RESERVE_SLOTS = {
-    "reswq1": 28, "reswq2": 29, "reswr": 30, "reswn": 31,
-    "resbq1": 32, "resbq2": 33, "resbr": 34, "resbn": 35,
+    "reswq1": 28, "reswq2": 29, "reswr": 30,
 }
 
 
@@ -74,7 +73,7 @@ def configure(settings: Settings) -> None:
     global X_MIN, X_MAX, Y_MIN, Y_MAX, Z_MIN, Z_MAX_SAFE
     global GRAVEYARD_COLS, GRAVEYARD_ROWS, GRAVEYARD_SIDE
     global GRAVEYARD_FIRST_X, GRAVEYARD_STEP_X
-    global GRAVEYARD_ROW1_Y, GRAVEYARD_STEP_Y
+    global GRAVEYARD_ROW1_Y, GRAVEYARD_ROW2_Y, GRAVEYARD_ROW3_Y, GRAVEYARD_STEP_Y
 
     SETTINGS = settings
     MOONRAKER_URL = settings.moonraker_url
@@ -101,34 +100,39 @@ def configure(settings: Settings) -> None:
     GRAVEYARD_SIDE = settings.graveyard_side
     GRAVEYARD_FIRST_X = settings.graveyard_first_x_mm
     GRAVEYARD_STEP_X = settings.graveyard_step_x_mm
-    GRAVEYARD_ROW1_Y = round(
-        settings.board_origin_y_mm
-        + 8 * CELL_Y_MM
-        + settings.board_border_y_mm
-        + settings.graveyard_gap_y_mm,
-        2,
-    )
+    GRAVEYARD_ROW1_Y = settings.graveyard_row1_y_mm
+    GRAVEYARD_ROW2_Y = settings.graveyard_row2_y_mm
+    GRAVEYARD_ROW3_Y = settings.graveyard_row3_y_mm
     GRAVEYARD_STEP_Y = settings.graveyard_step_y_mm
 
 
 def graveyard_slot_xy(slot: int) -> tuple[float, float]:
-    max_slots = GRAVEYARD_COLS * GRAVEYARD_ROWS
+    max_slots = GRAVEYARD_TOTAL_SLOTS
     if not (0 <= slot < max_slots):
         raise ValueError(f"Hueco invalido: {slot} (rango 0..{max_slots - 1}; retirar a mano si se llena)")
     radius = SETTINGS.graveyard_piece_radius_mm
     if (SETTINGS.graveyard_gap_y_mm < radius
             or GRAVEYARD_STEP_X < 2 * radius or GRAVEYARD_STEP_Y < 2 * radius):
         raise ValueError("La geometria del cementerio solapa la base de las piezas")
-    row, col = divmod(slot, GRAVEYARD_COLS)
+    if slot >= GRAVEYARD_COLS * (GRAVEYARD_ROWS - 1):
+        row = GRAVEYARD_ROWS - 1
+        col = GRAVEYARD_ROW3_COLUMNS[slot - GRAVEYARD_COLS * (GRAVEYARD_ROWS - 1)]
+    else:
+        row, col = divmod(slot, GRAVEYARD_COLS)
     x_mm = GRAVEYARD_FIRST_X + col * GRAVEYARD_STEP_X
+    row_y = (GRAVEYARD_ROW1_Y, GRAVEYARD_ROW2_Y, GRAVEYARD_ROW3_Y)
     y_mm = (
-        GRAVEYARD_ROW1_Y + row * GRAVEYARD_STEP_Y
+        row_y[row]
         if GRAVEYARD_SIDE == "back"
         else SETTINGS.board_origin_y_mm - SETTINGS.board_border_y_mm
         - SETTINGS.graveyard_gap_y_mm - row * GRAVEYARD_STEP_Y
     )
-    if not (X_MIN + radius <= x_mm <= X_MAX - radius
-            and Y_MIN + radius <= y_mm <= Y_MAX - radius):
+    y_in_safe_range = (
+        Y_MIN <= y_mm <= Y_MAX
+        if GRAVEYARD_SIDE == "back" and row == GRAVEYARD_ROWS - 1
+        else Y_MIN + radius <= y_mm <= Y_MAX - radius
+    )
+    if not (X_MIN + radius <= x_mm <= X_MAX - radius and y_in_safe_range):
         raise ValueError(f"cap{slot} ({x_mm:.1f}, {y_mm:.1f}) supera el margen seguro del cementerio")
     return round(x_mm, 2), round(y_mm, 2)
 
@@ -412,6 +416,9 @@ def cmd_calibrate(vals: list[float], slide_y: float) -> None:
     print(f"MAGIC_GRAVEYARD_STEP_X_MM={SETTINGS.graveyard_step_x_mm:.1f}")
     print(f"MAGIC_GRAVEYARD_GAP_Y_MM={SETTINGS.graveyard_gap_y_mm:.6f}")
     print(f"MAGIC_GRAVEYARD_STEP_Y_MM={SETTINGS.graveyard_step_y_mm:.1f}")
+    print(f"MAGIC_GRAVEYARD_ROW1_Y_MM={SETTINGS.graveyard_row1_y_mm:.1f}")
+    print(f"MAGIC_GRAVEYARD_ROW2_Y_MM={SETTINGS.graveyard_row2_y_mm:.1f}")
+    print(f"MAGIC_GRAVEYARD_ROW3_Y_MM={SETTINGS.graveyard_row3_y_mm:.1f}")
     if SETTINGS.graveyard_z_mm is not None:
         print(f"MAGIC_GRAVEYARD_Z_MM={SETTINGS.graveyard_z_mm:.2f}")
     print(f"MAGIC_Z_GRAB_HEIGHT={SETTINGS.effective_z_grab_height:.2f}")
@@ -420,6 +427,7 @@ def cmd_calibrate(vals: list[float], slide_y: float) -> None:
     print("MAGIC_TOOL_OFFSET_X=0.0")
     print("MAGIC_TOOL_OFFSET_Y=0.0")
     print(f"MAGIC_FORK_RELEASE_RETREAT_Y_MM={slide_y:.1f}")
+    print(f"MAGIC_FORK_XY_RELEASE_FEEDRATE={SETTINGS.fork_xy_release_feedrate}")
 
 
 def main() -> None:

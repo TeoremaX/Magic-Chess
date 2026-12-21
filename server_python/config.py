@@ -47,14 +47,14 @@ class Settings:
         "MAGIC_CELL_SIZE_Y_MM",
         os.getenv("MAGIC_CELL_SIZE_MM", "26.857143"),
     ))
-    board_origin_x_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_X_MM", "-13.714285"))
+    board_origin_x_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_X_MM", "-6.014286"))
     board_origin_y_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_Y_MM", "1.571429"))
     board_border_x_mm: float = float(os.getenv("MAGIC_BOARD_BORDER_X_MM", "0.0"))
     board_border_y_mm: float = float(os.getenv("MAGIC_BOARD_BORDER_Y_MM", "0.0"))
     board_z_delta_rank8_mm: float = float(os.getenv("MAGIC_BOARD_Z_DELTA_RANK8_MM", "-4.0"))
     graveyard_z_mm: float | None = (
         float(os.environ["MAGIC_GRAVEYARD_Z_MM"])
-        if "MAGIC_GRAVEYARD_Z_MM" in os.environ else 9.0
+        if "MAGIC_GRAVEYARD_Z_MM" in os.environ else 7.5
     )
     tool_offset_x: float = float(os.getenv("MAGIC_TOOL_OFFSET_X", "0.0"))
     tool_offset_y: float = float(os.getenv("MAGIC_TOOL_OFFSET_Y", "0.0"))
@@ -73,8 +73,11 @@ class Settings:
     graveyard_columns: int = int(os.getenv("MAGIC_GRAVEYARD_COLUMNS", "12"))
     graveyard_rows: int = int(os.getenv("MAGIC_GRAVEYARD_ROWS", "3"))
     graveyard_side: str = os.getenv("MAGIC_GRAVEYARD_SIDE", "back").lower()
-    graveyard_gap_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_GAP_Y_MM", "25.571429"))
+    graveyard_gap_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_GAP_Y_MM", "24.571429"))
     graveyard_piece_radius_mm: float = float(os.getenv("MAGIC_GRAVEYARD_PIECE_RADIUS_MM", "7.7"))
+    graveyard_row1_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_ROW1_Y_MM", "241.0"))
+    graveyard_row2_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_ROW2_Y_MM", "272.0"))
+    graveyard_row3_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_ROW3_Y_MM", "297.0"))
     z_engage_height: float = float(os.getenv("MAGIC_Z_ENGAGE_HEIGHT", "34.0"))
     z_travel_safe: float = float(os.getenv("MAGIC_Z_TRAVEL_SAFE", "55.0"))
     z_grab_height: float | None = (
@@ -87,7 +90,7 @@ class Settings:
     fork_release_retreat_y_mm: float = float(os.getenv("MAGIC_FORK_RELEASE_RETREAT_Y_MM", "12.0"))
     fork_xy_travel_feedrate: int = int(os.getenv("MAGIC_FORK_XY_TRAVEL_FEEDRATE", "2400"))
     fork_xy_approach_feedrate: int = int(os.getenv("MAGIC_FORK_XY_APPROACH_FEEDRATE", "750"))
-    fork_xy_release_feedrate: int = int(os.getenv("MAGIC_FORK_XY_RELEASE_FEEDRATE", "2400"))
+    fork_xy_release_feedrate: int = int(os.getenv("MAGIC_FORK_XY_RELEASE_FEEDRATE", "1200"))
     fork_z_up_piece_feedrate: int = int(os.getenv("MAGIC_FORK_Z_UP_PIECE_FEEDRATE", "600"))
     fork_z_up_empty_feedrate: int = int(os.getenv("MAGIC_FORK_Z_UP_EMPTY_FEEDRATE", "1200"))
     fork_z_down_feedrate: int = int(os.getenv("MAGIC_FORK_Z_DOWN_FEEDRATE", "450"))
@@ -95,6 +98,8 @@ class Settings:
     z_feedrate: int = int(os.getenv("MAGIC_Z_FEEDRATE", "1200"))
     park_x_mm: float = float(os.getenv("MAGIC_PARK_X_MM", "109.0"))
     park_y_mm: float = float(os.getenv("MAGIC_PARK_Y_MM", "290.0"))
+    vision_park_z_mm: float = float(os.getenv("MAGIC_Z_VISION_PARK", "55.0"))
+    vision_park_y_mm: float = float(os.getenv("MAGIC_Y_VISION_PARK", "0.0"))
     actuator_type: str = os.getenv("MAGIC_ACTUATOR_TYPE", "static_fork")
       # "static_fork" | "gripper" | "magnet"
     def __post_init__(self):
@@ -113,9 +118,8 @@ class Settings:
             raise ValueError("Board borders cannot be negative")
         if self.graveyard_step_x_mm <= 0 or self.graveyard_step_y_mm <= 0:
             raise ValueError("Graveyard slot spacing must be positive")
-        if (self.graveyard_columns <= 0 or self.graveyard_rows <= 0
-                or self.graveyard_columns * self.graveyard_rows != 36):
-            raise ValueError("Graveyard columns and rows must define exactly 36 slots")
+        if self.graveyard_columns != 12 or self.graveyard_rows != 3:
+            raise ValueError("The calibrated graveyard requires 12 columns and 3 rows")
         if self.graveyard_side not in {"front", "back"}:
             raise ValueError("MAGIC_GRAVEYARD_SIDE must be 'front' or 'back'")
         if self.graveyard_gap_y_mm < 0 or self.graveyard_piece_radius_mm < 0:
@@ -124,12 +128,39 @@ class Settings:
                 or self.graveyard_step_x_mm < 2 * self.graveyard_piece_radius_mm
                 or self.graveyard_step_y_mm < 2 * self.graveyard_piece_radius_mm):
             raise ValueError("Graveyard layout must clear the configured piece radius")
+        graveyard_row_y = (
+            self.graveyard_row1_y_mm,
+            self.graveyard_row2_y_mm,
+            self.graveyard_row3_y_mm,
+        )
+        if (not self.motion_y_min_mm <= graveyard_row_y[0] < graveyard_row_y[1] < graveyard_row_y[2]
+                <= self.motion_y_max_mm
+                or any(
+                    later - earlier < 2 * self.graveyard_piece_radius_mm
+                    for earlier, later in zip(graveyard_row_y, graveyard_row_y[1:])
+                )):
+            raise ValueError("Graveyard row centers must be ordered, separated, and within Y travel")
         if not self.motion_x_min_mm < self.motion_x_max_mm:
             raise ValueError("Motion X minimum must be below its maximum")
         if not self.motion_y_min_mm < self.motion_y_max_mm:
             raise ValueError("Motion Y minimum must be below its maximum")
         if not self.motion_z_min_mm < self.motion_z_max_mm:
             raise ValueError("Motion Z minimum must be below its maximum")
+        if not (
+            self.motion_z_min_mm
+            <= self.vision_park_z_mm + self.tool_offset_z_mm
+            <= self.motion_z_max_mm
+        ):
+            raise ValueError("MAGIC_Z_VISION_PARK must be within safe Z travel")
+        if not (
+            self.motion_x_min_mm
+            <= self.park_x_mm - self.tool_offset_x
+            <= self.motion_x_max_mm
+            and self.motion_y_min_mm
+            <= self.vision_park_y_mm - self.tool_offset_y
+            <= self.motion_y_max_mm
+        ):
+            raise ValueError("Vision park X/Y must be within safe XY travel")
         if self.board_surface_z_mm < 0 or self.neck_engage_height_mm <= 0:
             raise ValueError("Board surface Z must be non-negative and neck engagement height positive")
         if self.graveyard_z_mm is not None and self.graveyard_z_mm < 0:

@@ -57,6 +57,7 @@ def test_static_fork_full_cell_pick_and_place_sequence_gcode():
         cell_size_mm=27.5,
         tool_offset_x=0.0,
         tool_offset_y=-28.0,
+        vision_park_y_mm=252.0,
         z_travel_safe=62.0,
         z_grab_height=24.5,
         z_lift_after_pick_mm=100.0,
@@ -78,7 +79,7 @@ def test_static_fork_full_cell_pick_and_place_sequence_gcode():
         "G1 X132.50 Y233.00 F2400",
         "G1 X132.50 Y260.50 F750",
         "G1 X132.50 Y210.50 F2400",
-        "G1 X132.50 Y198.50 F2400",
+        "G1 X132.50 Y198.50 F1200",
     ]
     z_moves = [cmd for cmd in sent_gcode if cmd.startswith("G1 Z")]
     assert z_moves == [
@@ -101,6 +102,25 @@ def test_static_fork_park_uses_empty_z_and_xy_travel_speeds():
         "G1 Z55.00 F1200",
         "M400",
         "G1 X109.00 Y290.00 F2400",
+        "M400",
+    ]
+
+
+def test_static_fork_transfer_finishes_at_configured_vision_park():
+    settings = Settings(actuator_type="static_fork")
+    printer = MarlinPrinter(settings)
+    sent_gcode = []
+
+    with patch.object(printer, "send_gcode", side_effect=sent_gcode.append):
+        printer.execute_transfer(
+            [{"x_mm": 132.5, "y_mm": 232.5}, {"x_mm": 132.5, "y_mm": 182.5}],
+            park_after=True,
+        )
+
+    assert sent_gcode[-4:] == [
+        "G1 Z55.00 F1200",
+        "M400",
+        "G1 X109.00 Y0.00 F2400",
         "M400",
     ]
 
@@ -210,7 +230,7 @@ def test_static_fork_uses_front_graveyard_release_direction():
             park_after=False,
         )
 
-    assert "G1 X132.50 Y42.00 F2400" in sent_gcode
+    assert "G1 X132.50 Y42.00 F1200" in sent_gcode
 
 
 def test_printer_driver_uses_configured_xy_motion_limits():
@@ -226,9 +246,10 @@ def test_settings_reject_inverted_motion_limits():
         Settings(motion_x_min_mm=220.0, motion_x_max_mm=218.0)
 
 
-def test_graveyard_layout_must_preserve_physical_inventory_capacity():
-    assert Settings(graveyard_columns=9, graveyard_rows=4).graveyard_columns == 9
-    with pytest.raises(ValueError, match="exactly 36 slots"):
+def test_graveyard_layout_must_match_calibrated_physical_capacity():
+    with pytest.raises(ValueError, match="12 columns and 3 rows"):
+        Settings(graveyard_columns=9, graveyard_rows=4)
+    with pytest.raises(ValueError, match="12 columns and 3 rows"):
         Settings(graveyard_columns=10, graveyard_rows=2)
 
 
