@@ -33,6 +33,11 @@ class Tests(unittest.TestCase):
                 self.assertIsNone(f.update(dict(baseline,ready=True,candidate='e2e4')))
                 confirmed=dict(baseline,moves=['e2e4'],revision=1,last='e2e4')
                 self.assertEqual(f.update(confirmed),'ok');self.assertIsNone(f.update(confirmed))
+    def test_robot_status_takes_priority_over_voice_fallback(self):
+        s=dict(self.s,moves=['e2e4'],expected='e7e5',turn='black',voice={'manual':True},robot={'automatic_rival':True},camera_connected=False)
+        self.assertEqual(frame(s).split('|')[1],'ESPERA ROBOT')
+        s['robot']['pending']={'phase':'moving'}
+        self.assertEqual(frame(s).split('|')[1],'IMPRESORA')
     def test_buzzer_probe_wire_message(self):
         from ble_common import send_sound
         from ble_protocol import ENCODER_RX

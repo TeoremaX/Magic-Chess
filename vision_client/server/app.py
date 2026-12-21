@@ -76,15 +76,16 @@ def can_confirm():
     return True
 
 def ready_reason():
+    if fault:return fault
     if robot_pending and robot_pending['phase'] in ('home','moving'):return 'Impresora en movimiento; no toques el tablero'
     if switching or action_busy: return 'Cambio de partida en curso'
     if local_result:return 'Partida terminada'
-    if fault: return fault
     if outbox or lichess_pending: return 'Esperando confirmacion externa'
     if mode=='lichess' and lichess_result and not expected:return 'Partida terminada'
     if mode=='azure' and not match.get('game'): return 'Esperando emparejamiento Azure'
     if board.is_game_over() or (azure_result and not expected): return 'Partida terminada'
     if mode in ('remote','lichess','azure') and local_turn() and not link_online(): return 'Enlace remoto desconectado'
+    if robot_handles_rival():return 'Espera a que la impresora ejecute la jugada rival automaticamente'
     if not gate.fresh(): return 'Sin observacion reciente'
     if not gate.active or gate.candidate is None: return gate.message
     if not gate.ready(): return f'Estabilizando {gate.candidate}: {min(2, max(0, gate.clock()-gate.since)):.1f}/2.0 s; {gate.samples} lecturas'
@@ -98,18 +99,21 @@ def push(m):
     global action_feedback,revision,expected,promotion
     promotion=None; action_feedback=None; board.push(m); gate.candidate=None; gate.since=gate.clock(); gate.clear_evidence(); gate.message='Jugada confirmada'; revision+=1; expected=None
 
-def confirm(manual=False,verified_rival=False):
-    # manual=True is internal to the trusted BLE voice handler, not a web input.
+def confirm(manual=False,verified_rival=False,robot_rival=False):
+    # manual/robot_rival are internal sources; never accepted from web input.
     global outbox,lichess_pending
     with lock:
         if not can_confirm(): raise ValueError(fault or 'Esperando conexion o confirmacion externa')
-        if verified_rival:
+        if robot_rival:
+            uci=completed_robot_rival_move()
+            if not uci:raise ValueError('Impresora aun no ha terminado la jugada rival')
+        elif verified_rival:
             uci=verified_rival_move()
             if not uci:raise ValueError('Jugada rival aun no verificada')
         elif expected_required() and not manual:
-            raise ValueError('La jugada rival se registra automaticamente al verificar las 64 casillas')
+            raise ValueError('La jugada rival se registra automaticamente; espera la impresora o la lectura visual')
         elif manual:
-            if robot_pending:raise ValueError('Espera y verifica el trabajo de la impresora')
+            if robot_pending or robot_handles_rival():raise ValueError('Espera la ejecucion automatica de la impresora')
             if voice_controller is None:raise ValueError('Control de voz no disponible')
             uci=voice_controller.manual_ready_move()
         else:
@@ -141,7 +145,10 @@ def confirm(manual=False,verified_rival=False):
             seq=len(board.move_stack)//2+1
             outbox={'topic':topic(match['game'],BOARD_ID,seq),'event':make_event(board,move,BOARD_ID)}
         push(move)
-        if verified_rival:clear_robot_move()
+        if verified_rival or robot_rival:clear_robot_move()
+        if robot_rival:
+            robot.note='Jugada rival ejecutada automaticamente (sin comprobacion visual posterior)'
+            gate.message=robot.note
         if manual:gate.message='Jugada confirmada por voz; sin verificacion visual'
         save()
         if voice_controller:voice_controller.complete()
@@ -154,9 +161,10 @@ def confirm_with_feedback(source):
         try:
             before=len(board.move_stack)
             manual=source=='voice-manual'
-            confirm(manual=manual,verified_rival=source=='vision-rival')
+            confirm(manual=manual,verified_rival=source=='vision-rival',robot_rival=source=='robot-rival')
             msg='Jugada confirmada: '+board.peek().uci() if len(board.move_stack)>before else 'Enviada; esperando confirmacion externa'
             if manual:msg+=' (sin verificacion visual)'
+            if source=='robot-rival':msg='Impresora: jugada rival ejecutada '+board.peek().uci()
             confirmation={'count':confirmation_count,'source':source,'ok':True,'message':msg}
             LOG.info('%s: %s',source,msg)
             return status()
@@ -164,7 +172,7 @@ def confirm_with_feedback(source):
             msg=str(exc)
             if source=='voice-manual':
                 if voice_controller:voice_controller.cancel('Confirmacion de voz rechazada: '+msg)
-            elif source!='vision-rival' and not gate.ready() and not gate.candidate: msg=ready_reason()
+            elif source not in ('vision-rival','robot-rival') and not gate.ready() and not gate.candidate: msg=ready_reason()
             confirmation={'count':confirmation_count,'source':source,'ok':False,'message':msg}
             LOG.warning('%s rechazado: %s',source,msg)
             raise
@@ -273,7 +281,8 @@ def worker():
     global outbox,lichess_pending,fault
     while not stop_event.wait(.5):
         with lock:
-            poll_robot()
+            try:maybe_rival()
+            except (ValueError,OSError) as exc:LOG.warning('Arbitro rival: %s',str(exc)[:180])
             item=copy.deepcopy(outbox); link=remote; ll=lichess; pending=None; al=azure; azure_item=None
             if mode=='azure' and lichess_pending and not lichess_pending['attempted'] and al and al.online and not fault:
                 lichess_pending['attempted']=True;azure_item=copy.deepcopy(lichess_pending);save()
@@ -339,14 +348,29 @@ def auth(x_magic_token:str|None=Header(default=None)):
 
 def robot_status():
     return {'mode':robot.mode,'armed':robot.armed,'pending':robot_pending,
-            'note':robot.note,'capture_slot':robot_slot,'manual_required':robot_skip==(revision,expected)}
+            'automatic_rival':robot_handles_rival(),'note':robot.note,'capture_slot':robot_slot,'manual_required':robot_skip==(revision,expected)}
 
 def clear_robot_move():
     global robot_pending,robot_skip
     robot_pending=None;robot_skip=None;robot.note=''
 
+def robot_handles_rival():
+    # A real, explicitly armed printer owns the received move unless planning
+    # found a manoeuvre it cannot execute. Dry-run never claims a physical move.
+    return bool(robot.mode=='serial' and robot.armed and not fault and expected and expected_required()
+                and robot_skip!=(revision,expected))
+
+def completed_robot_rival_move():
+    # This evidence is the successful serial task, not a fabricated camera
+    # reading or a spoken acknowledgement. No internal completion in dry-run.
+    if not robot_handles_rival() or not can_confirm() or robot.future is not None:return None
+    if not robot_pending or (robot_pending['phase'],robot_pending['uci'],robot_pending['revision'])!=('complete',expected,revision):return None
+    try:move=chess.Move.from_uci(expected)
+    except ValueError:return None
+    return expected if move in board.legal_moves else None
+
 def verified_rival_move():
-    # A remote/bot move is a proposal until its exact post-position is stable.
+    # If the move was manually reproduced (or simulated), require exact vision.
     if not expected_required() or not expected or not can_confirm():return None
     if voice_controller and voice_controller.manual:return None
     if robot_pending and (robot_pending['phase']!='verify' or robot_pending['uci']!=expected
@@ -363,11 +387,16 @@ def poll_robot():
     try:
         result=robot.poll()
         if not result:return
-        if result=='home':
+        if (result=='home' and robot_pending and robot_pending['phase']=='home'
+                and robot_pending['revision']==revision and not fault):
             robot_pending=None;robot.note='Impresora armada; coloca las piezas y sincroniza la camara'
-        elif (robot_pending and robot_pending['uci']==expected and
-              robot_pending['revision']==revision and not fault):
-            robot_pending['phase']='verify';robot.note='Movimiento terminado; verificacion visual pendiente'
+        elif (result=='transfer' and robot_pending and robot_pending['phase']=='moving'
+              and robot_pending['uci']==expected and robot_pending['revision']==revision
+              and expected and expected_required() and not fault):
+            if robot.mode=='serial':
+                robot_pending['phase']='complete';robot.note='Movimiento terminado; registrando jugada rival automaticamente'
+            else:
+                robot_pending['phase']='verify';robot.note='Simulacion terminada; reproduce y verifica visualmente'
         else:
             raise ValueError('La partida cambio durante el movimiento')
         gate.clear_evidence();gate.candidate=None;gate.samples=0;gate.frame=None
@@ -380,21 +409,44 @@ def poll_robot():
 def maybe_rival():
     global robot_pending,robot_slot,robot_skip,fault
     poll_robot()
+    if completed_robot_rival_move():
+        confirm_with_feedback('robot-rival')
+        return
+    if robot_pending and robot_pending['phase']=='complete':
+        # The worker may have finished during an action on the remote game.
+        # Do not commit against a changed turn/history or re-run the movement.
+        if (robot_pending['uci']!=expected or robot_pending['revision']!=revision
+                or not expected_required()):
+            robot.armed=False
+            if not fault:
+                fault='Impresora: la partida cambio tras el movimiento; inspeccion manual requerida'
+                save()
+        return
     if verified_rival_move():
         confirm_with_feedback('vision-rival')
         return
     if (robot.mode=='off' or not robot.armed or robot_pending or not expected_required() or not expected
-            or not can_confirm() or (voice_controller and voice_controller.manual)
-            or robot_skip==(revision,expected) or not gate.synchronized(piece_snapshot(board))):
+            or not can_confirm() or robot_skip==(revision,expected)):
+        return
+    # In normal vision modes preserve the safety precheck before moving motors.
+    # Explicit fallback delegates physical setup/local moves to the player, so
+    # a real calibrated printer can execute the rival even with no camera.
+    if voice_controller and voice_controller.manual:
+        if robot.mode!='serial':return
+    elif not gate.synchronized(piece_snapshot(board)):
         return
     move=chess.Move.from_uci(expected)
     if move not in board.legal_moves:return
     try:
         commands,captures=robot.plan(board,move,robot_slot)
+        if not commands:raise PathUnavailable('Plan de movimiento vacio')
     except (ValueError,PathUnavailable) as exc:
         robot_skip=(revision,expected);robot.note='Reproduce manualmente: '+str(exc)[:180]
         return
     # Persist before side effects. Reserve capture slots conservatively even on failure.
+    # Cancel an old voice ticket before the printer takes ownership.
+    if voice_controller and voice_controller.active:
+        voice_controller.cancel('La impresora ejecuta automaticamente la jugada rival')
     robot_pending={'phase':'moving','uci':expected,'revision':revision}
     robot_slot+=captures;robot.note='No toques el tablero durante el movimiento'
     try:

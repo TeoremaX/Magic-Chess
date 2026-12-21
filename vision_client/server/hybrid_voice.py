@@ -46,9 +46,11 @@ class HybridVoice:
             if self.manual and not self.synchronized():
                 raise ValueError('Antes de volver a vision, recoloca el tablero y espera sincronizacion completa')
             self.cancel('Modo de entrada cambiado');self.mode=mode
+    def automatic_rival(self):
+        return bool(getattr(self.core,'robot_handles_rival',lambda:False)())
     def eligible(self):
         c=self.core
-        if not c.can_confirm():return False
+        if not c.can_confirm() or self.automatic_rival():return False
         if self.manual and c.expected_required():
             # Only acknowledge the exact move already received from the rival/motor.
             return bool(c.expected and any(m.uci()==c.expected for m in c.board.legal_moves))
@@ -63,6 +65,7 @@ class HybridVoice:
         c=self.core
         if self.mode=='vision':return 'Modo solo vision'
         if self.active:return 'Ya hay una sesion de voz'
+        if self.automatic_rival():return 'La impresora ejecuta la jugada rival; no necesitas confirmar'
         if not self.eligible():return 'Espera tu turno o la conexion'
         if not self.connected:return self.link_message
         if self.manual:return ''

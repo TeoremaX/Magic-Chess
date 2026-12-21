@@ -21,8 +21,9 @@ def calibrated(**changes):
     p.update(changes);return profile(p)
 
 class FakeRobot(RobotBridge):
-    def __init__(self):
-        super().__init__('dry-run',calibrated())
+    def __init__(self,mode='dry-run'):
+        # Fake transport; real serial mode still enforces a calibrated profile.
+        super().__init__(mode,calibrated(serial_calibrated=True))
         self.armed=True;self.commands=[]
     def start(self,cmds):
         self.commands.append(cmds);self.future=Future()
@@ -33,12 +34,12 @@ class FakeRobot(RobotBridge):
 class RivalTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.t=10;self.seq=0
-        fields='PATH board mode match expected fault outbox lichess_pending switching gate revision confirmation confirmation_count promotion voice_controller local_result action_busy action_feedback lichess azure lichess_status azure_result lichess_result robot robot_pending robot_slot robot_skip'.split()
+        fields='PATH board mode match expected fault outbox lichess_pending switching gate revision confirmation confirmation_count promotion voice_controller local_result action_busy action_feedback remote lichess azure lichess_status azure_result lichess_result robot robot_pending robot_slot robot_skip'.split()
         self.old={k:getattr(app,k) for k in fields}
         app.PATH=Path(self.tmp.name)/'state.json';app.board=chess.Board();app.board.push_uci('e2e4')
         app.mode='engine';app.match={};app.expected='e7e5';app.fault='';app.outbox=None;app.lichess_pending=None
         app.switching=False;app.gate=Gate(lambda:self.t);app.revision=1;app.confirmation=None;app.confirmation_count=0;app.promotion=None
-        app.voice_controller=None;app.local_result=None;app.action_busy=False;app.action_feedback=None;app.lichess=None;app.azure=None
+        app.voice_controller=None;app.local_result=None;app.action_busy=False;app.action_feedback=None;app.remote=None;app.lichess=None;app.azure=None
         app.lichess_status='';app.azure_result=None;app.lichess_result=None
         app.robot=RobotBridge();app.robot_pending=None;app.robot_slot=0;app.robot_skip=None
     def tearDown(self):
@@ -101,6 +102,123 @@ class RivalTests(unittest.TestCase):
         app.load();self.assertIn('reinicio',app.fault);self.stable('e7e5')
         self.assertEqual(len(app.board.move_stack),1)
         self.assertEqual(len(app.robot.commands),1)
+
+
+    def input_mode(self,mode):
+        from hybrid_voice import HybridVoice
+        app.voice_controller=HybridVoice(app,lambda:self.t,mode)
+        app.voice_controller.set_link(True,'OK',True,4)
+        return app.voice_controller
+
+    def test_serial_all_rival_and_input_modes(self):
+        from types import SimpleNamespace
+        for mode,kind in [('engine','bot'),('azure','bot'),('azure','human'),('lichess','human'),('remote','human')]:
+            for entry in ('vision','auto','assisted','fallback'):
+                with self.subTest(mode=mode,kind=kind,entry=entry):
+                    app.robot.close();app.robot=FakeRobot('serial')
+                    app.mode=mode;app.match={'game':'g','kind':kind,'color':'white','board':app.BOARD_ID}
+                    app.board=chess.Board();app.board.push_uci('e2e4')
+                    app.expected='e7e5';app.gate.clear();app.fault='';app.robot_pending=None;app.robot_skip=None
+                    app.azure=SimpleNamespace(online=True);app.lichess=SimpleNamespace(online=True)
+                    app.remote=SimpleNamespace(subscribed=True);app.lichess_status='started'
+                    voice=self.input_mode(entry)
+                    self.assertTrue(app.robot_status()['automatic_rival'])
+                    self.assertFalse(voice.status()['can_start'])
+                    app.maybe_rival()
+                    if entry!='fallback':
+                        self.assertEqual(app.robot.commands,[]) # automatic pre-movement check
+                        self.stable()
+                    self.assertEqual(len(app.robot.commands),1)
+                    self.assertEqual(app.robot_pending['phase'],'moving')
+                    with self.assertRaises(ValueError):app.confirm(robot_rival=True)
+                    with self.assertRaises(ValueError):app.confirm(manual=True)
+                    self.assertEqual(app.history(app.board),['e2e4'])
+                    app.robot.finish()
+                    # No camera observations (or voice confirmations) after transfer.
+                    app.gate.clear();app.maybe_rival();app.maybe_rival()
+                    self.assertEqual(app.history(app.board),['e2e4','e7e5'])
+                    self.assertEqual(app.confirmation['source'],'robot-rival')
+                    self.assertIsNone(app.robot_pending);self.assertIsNone(app.expected)
+                    self.assertFalse(voice.active);self.assertIsNone(app.outbox);self.assertIsNone(app.lichess_pending)
+                    self.assertEqual(len(app.robot.commands),1)
+
+    def test_azure_bot_white_move_headless_worker_and_repeated_history(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        app.robot=FakeRobot('serial');app.mode='azure';app.board=chess.Board();app.expected=None
+        app.match={'board':app.BOARD_ID,'game':'','kind':'bot','color':'black'}
+        app.azure=SimpleNamespace(online=True);voice=self.input_mode('fallback')
+        b=chess.Board();b.push_uci('d2d4')
+        event={'game_id':'bot-game','white_board_id':'bot','black_board_id':app.BOARD_ID,
+               'white_name':'Bot','black_name':'Jugador','moves':['d2d4'],'fen':b.fen(),'status':'active'}
+        app.azure_receive(app.azure,event);app.azure_receive(app.azure,event)
+        self.assertEqual(app.expected,'d2d4');self.assertFalse(voice.status()['can_start'])
+        # Drive three real worker iterations without sleeping, web, camera or BLE.
+        class Steps:
+            n=0
+            def wait(self,seconds):
+                self.n+=1
+                if self.n==2:app.robot.finish()
+                return self.n>3
+        with patch.object(app,'stop_event',Steps()):app.worker()
+        app.azure_receive(app.azure,event);app.maybe_rival()
+        self.assertEqual(app.history(app.board),['d2d4']);self.assertIsNone(app.expected)
+        self.assertEqual(app.confirmation['source'],'robot-rival')
+        self.assertEqual(len(app.robot.commands),1);self.assertTrue(voice.status()['can_start'])
+        self.assertFalse(app.fault);self.assertIsNone(app.outbox);self.assertIsNone(app.lichess_pending)
+
+    def test_serial_failed_or_changed_transfer_cannot_commit(self):
+        for changed in (False,True):
+            with self.subTest(changed=changed):
+                app.robot.close();app.robot=FakeRobot('serial');app.expected='e7e5';app.fault='';app.robot_pending=None
+                app.robot_skip=None;self.input_mode('fallback');app.maybe_rival()
+                if changed:
+                    app.revision+=1;app.robot.finish()
+                else:app.robot.finish(RuntimeError('serial desconectado'))
+                app.maybe_rival();app.maybe_rival()
+                self.assertEqual(app.history(app.board),['e2e4'])
+                self.assertTrue(app.fault);self.assertFalse(app.robot.armed)
+                self.assertEqual(len(app.robot.commands),1);self.assertIsNotNone(app.robot_pending)
+
+    def test_serial_unplannable_requires_manual_fallback(self):
+        from unittest.mock import patch
+        app.robot=FakeRobot('serial');voice=self.input_mode('fallback')
+        with patch.object(app.robot,'plan',side_effect=PathUnavailable('Coronacion')):
+            app.maybe_rival()
+        self.assertEqual(app.robot.commands,[]);self.assertFalse(app.robot_status()['automatic_rival'])
+        self.assertTrue(app.robot_status()['manual_required']);self.assertTrue(voice.status()['can_start'])
+        self.assertEqual(app.history(app.board),['e2e4'])
+
+    def test_dry_run_fallback_never_commits_or_dispatches(self):
+        app.robot=FakeRobot();voice=self.input_mode('fallback')
+        self.stable();app.maybe_rival()
+        self.assertEqual(app.robot.commands,[]);self.assertTrue(voice.status()['can_start'])
+        self.assertFalse(app.robot_status()['automatic_rival']);self.assertEqual(app.history(app.board),['e2e4'])
+
+    def test_real_bridge_serial_executor_with_fake_marlin(self):
+        class Printer:
+            def __init__(self,settings):self.transfers=[];self.homed=False
+            def home(self):self.homed=True
+            def execute_transfer(self,waypoints,park_after=True):self.transfers.append((waypoints,park_after))
+            def close(self):pass
+        app.robot=RobotBridge('serial',calibrated(serial_calibrated=True),factory=Printer)
+        app.robot.arm();app.robot.future.result(timeout=2)
+        self.assertEqual(app.robot.poll(),'home');self.assertTrue(app.robot.printer.homed)
+        self.input_mode('fallback');app.maybe_rival()
+        self.assertEqual(app.history(app.board),['e2e4'])
+        app.robot.future.result(timeout=2)
+        app.maybe_rival();app.maybe_rival()
+        self.assertEqual(app.history(app.board),['e2e4','e7e5'])
+        self.assertEqual(len(app.robot.printer.transfers),1)
+        self.assertTrue(app.robot.printer.transfers[0][1]) # final transfer parks
+        self.assertEqual(app.confirmation['source'],'robot-rival')
+
+    def test_serial_restart_pending_cannot_replay_or_commit(self):
+        app.robot=FakeRobot('serial');self.input_mode('fallback');app.maybe_rival()
+        app.robot.finish();app.robot.future=None;app.robot.armed=False
+        app.load();app.maybe_rival()
+        self.assertIn('reinicio',app.fault)
+        self.assertEqual(app.history(app.board),['e2e4']);self.assertEqual(len(app.robot.commands),1)
 
 class PlanTests(unittest.TestCase):
     def test_capture_then_move_and_castle(self):

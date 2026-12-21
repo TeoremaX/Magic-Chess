@@ -103,7 +103,7 @@ Abre http://localhost:5173, introduce VISION_TOKEN, pulsa Conectar. Ajustes perm
 5. Para trasladar el cliente a otro PC, clona este repositorio, ejecuta setup, configura sus credenciales locales y arranca los mismos procesos. Apaga los puentes del PC anterior. Los dispositivos BLE pueden detectarse automáticamente; puedes fijar sus direcciones desde Ajustes. La WiFi del PC se gestiona en Windows. No es necesario volver a flashear los periféricos por cambiar de servidor o PC.
 
 ## Azure
-Selecciona Magic Chess · Azure, elige bot de Azure (prueba inicial recomendada) o humano, elige nivel/color si bot, nueva partida con posición física inicial. La cola asigna ID, color y rival automáticamente. En humano, ambos tableros entran en cola con IDs/credenciales diferentes y el servidor asigna colores; no es una invitación privada. Espera asignación; abre cámara e inicia/resincroniza. El tiempo es informativo, no un reloj competitivo fiable. Cuando toca tu color, mueve y confirma. El cliente publica UCI + atomic_actions + game_context (ply global en topic); ignora propio eco MQTT y espera historial HTTPS oficial. Cuando llega rival, reproduce la jugada física (o espera al robot si está armado); la cámara verifica las 64 casillas y la registra automáticamente, sin republicarla. Si hay pendiente incierto, no reintentar a ciegas: revisa estado Azure. Cancelar cola, abortar (antes de dos medias jugadas), rendirse, ofrecer/aceptar/rechazar/retirar tablas están disponibles en web y menú físico según el estado. Si board_01 está vinculado a una cuenta Azure, inicia sesión en **Ajustes → Cuenta Azure** con la cuenta propietaria (no con la contraseña MQTT). La sesión queda en RAM y se pierde al reiniciar. El control usa HTTPS y consulta el resultado oficial; nunca considera un PUBACK la aceptación del servidor.
+Selecciona Magic Chess · Azure, elige bot de Azure (prueba inicial recomendada) o humano, elige nivel/color si bot, nueva partida con posición física inicial. La cola asigna ID, color y rival automáticamente. En humano, ambos tableros entran en cola con IDs/credenciales diferentes y el servidor asigna colores; no es una invitación privada. Espera asignación; abre cámara e inicia/resincroniza. El tiempo es informativo, no un reloj competitivo fiable. Cuando toca tu color, mueve y confirma. El cliente publica UCI + atomic_actions + game_context (ply global en topic); ignora propio eco MQTT y espera historial HTTPS oficial. Cuando llega rival, la impresora real armada ejecuta y registra la jugada automáticamente al terminar la orden serie, sin voz, encoder, cámara posterior ni republicación. Si no está disponible, reproduce físicamente la jugada y espera la verificación visual automática (o la confirmación de respaldo por voz). Si hay pendiente incierto, no reintentar a ciegas: revisa estado Azure. Cancelar cola, abortar (antes de dos medias jugadas), rendirse, ofrecer/aceptar/rechazar/retirar tablas están disponibles en web y menú físico según el estado. Si board_01 está vinculado a una cuenta Azure, inicia sesión en **Ajustes → Cuenta Azure** con la cuenta propietaria (no con la contraseña MQTT). La sesión queda en RAM y se pierde al reiniciar. El control usa HTTPS y consulta el resultado oficial; nunca considera un PUBACK la aceptación del servidor.
 Si hay una partida activa de board_01 creada desde otro cliente, no la adoptes si hay historial incompatible; finalízala desde el cliente original. No usar simultáneamente dos clientes del mismo tablero. En fallo de recuperación, compara historial Azure y posición física antes de volver a inicializar.
 ## Lichess
 Token personal con permiso board:play, no bot:play. Crea/acepta partida estándar amistosa desde posición inicial (recomendado 30+0, empieza sin jugar todavía). Modo Lichess > Buscar mis partidas > elegir ID/color > Nueva partida. Si no aparece, ID público de 8 caracteres y color manual. Espera stream conectado. Mueve y confirma tu jugada; reproduce la del rival y espera la verificación automática. No crea desafíos ni controla el reloj. Abortar/rendirse y ofrecer/aceptar/rechazar tablas usan la Board API. Si el servidor rechaza la acción, se informa en pantalla/web sin falsificar el resultado. No usar análisis Stockfish durante partida online; el backend lo bloquea. Revisión disponible tras terminar. Consulta https://lichess.org/page/eboards.
@@ -142,17 +142,17 @@ Usa los mismos cinco procesos indicados arriba. Enciende el nRF52840 Sense ya en
 - **Voz a petición**: inicia desde el botón web Dictar jugada; el encoder no inicia dictado accidentalmente. Los cuatro modos se cambian durante la ejecución desde Entrada de jugadas. La selección vuelve a `VISION_INPUT_MODE` (auto/vision/assisted/fallback) al reiniciar.
 - **Respaldo · voz sin visión**: se activa explícitamente si la cámara no es fiable. No se concede validez visual a esta entrada; se exige verificar personalmente la propuesta y decir una palabra CONFIRMAR independiente del dictado. Consulta el flujo específico debajo.
 - En los tres modos normales, con tablero sincronizado y turno propio, pulsa encoder (auto) o Dictar jugada. No muevas piezas. En cada solicitud espera HABLA AHORA y di una palabra: `alfa, bravo, charlie, delta, eco, foxtrot, golf, hotel` y `uno ... ocho`. Para e2e4: eco / dos / eco / cuatro. Se reconoce cada palabra por separado; clase desconocida o coordenada sin jugada legal se repite, no se inventa una jugada. El firmware conserva su umbral de entrenamiento; el servidor además exige confianza >= 0.8. Tras cuatro palabras aparece la propuesta.
-- Pulsa para **autorizar** (no registrar) o gira para cancelar. Si hay promoción, gira para elegir dama/torre/alfil/caballo; también se elige o cancela en web. Coloca físicamente las piezas (incluida captura, enroque, promoción, etc.). No hay motores integrados. Cuando la cámara demuestra exactamente esa posición y la propuesta legal durante 2 s, pulsa encoder otra vez, o Confirmar jugada en web. Solo entonces el árbitro original registra y publica la jugada.
-- En los modos normales, la voz no interviene en las jugadas del rival o Stockfish: se reproducen físicamente y se registran automáticamente tras verificación exacta y estable de las 64 casillas. Si mueves otra pieza después de autorizar, no se acepta; recoloca y repite. Si transcurren 120 s después de autorizar, cancela explícitamente y vuelve a sincronizar. El encoder gira para cancelar durante dictado/validación (en selección de promoción, girar elige; cancelar desde web). Durante escucha un nuevo giro cancela y los resultados BLE atrasados se descartan.
+- Pulsa para **autorizar** (no registrar) o gira para cancelar. Si hay promoción, gira para elegir dama/torre/alfil/caballo; también se elige o cancela en web. Coloca físicamente las piezas (incluida captura, enroque, promoción, etc.). El robot no ejecuta tus jugadas locales. Cuando la cámara demuestra exactamente esa posición y la propuesta legal durante 2 s, pulsa encoder otra vez, o Confirmar jugada en web. Solo entonces el árbitro original registra y publica la jugada.
+- La voz no interviene en las jugadas que ejecuta la impresora real armada: se registran al terminar correctamente. Si se reproducen a mano, los modos normales las registran tras verificación exacta y estable de las 64 casillas. Si mueves otra pieza después de autorizar, no se acepta; recoloca y repite. Si transcurren 120 s después de autorizar, cancela explícitamente y vuelve a sincronizar. El encoder gira para cancelar durante dictado/validación (en selección de promoción, girar elige; cancelar desde web). Durante escucha un nuevo giro cancela y los resultados BLE atrasados se descartan.
 - Prueba primero local. Comprueba en pantalla las fases VOZ / DICTADO, PROPUESTA DE VOZ, VALIDACION FISICA. Si la cámara tiene una casilla incierta (?), corrige luz, encuadre y manos; la voz en modo normal exige las 64 lecturas completas para evitar confirmar dos estados distintos. La cámara no es infalible; verifica la propuesta y posición antes de confirmar.
 
 ### Cuando la cámara falla: respaldo por voz
 
 1. Activa **Entrada de jugadas → Respaldo · voz sin visión** y acepta el aviso. No se cambia automáticamente por un fallo de cámara. No se necesita cámara activa ni resincronización para empezar a dictar. Los otros modos conservan sus requisitos de visión.
 2. En tu turno, pulsa el encoder o Dictar jugada. Dicta las cuatro coordenadas por separado (por ejemplo, eco / dos / eco / cuatro), esperando HABLA AHORA. Comprueba la propuesta legal antes de confirmarla. Si hay promoción, elige la pieza por encoder/web y autoriza.
-3. Reproduce la propuesta en el tablero físico, si corresponde. En una captura nueva e independiente, di **confirmar** solo si es correcta. Si no, di cancelar o corrige la coordenada. El botón normal Confirmar jugada no sustituye esa palabra. El respaldo no acciona motores. Se registra la jugada en el árbitro y se señala su origen por voz, sin verificación visual.
-4. Si hay una jugada recibida de Stockfish, Lichess o Azure, no necesitas dictarla de nuevo: reproduce únicamente la jugada oficial mostrada, pulsa para confirmar por voz y di confirmar cuando se solicite. Las reglas de turno, legalidad, envíos pendientes y aceptación del servidor siguen vigentes. El estado digital no se adelanta al historial oficial de Azure/Lichess.
-5. Para volver a Automático o Solo visión, corrige el tablero físico según la posición oficial y consigue lectura completa y estable. No se reinicia la partida ni se reescriben jugadas confirmadas. La cámara no confirma movimientos en modo respaldo. La responsabilidad de que el tablero físico coincida recae en el jugador.
+3. Reproduce la propuesta en el tablero físico, si corresponde. En una captura nueva e independiente, di **confirmar** solo si es correcta. Si no, di cancelar o corrige la coordenada. El botón normal Confirmar jugada no sustituye esa palabra. El respaldo no acciona motores para tus propias jugadas. Se registra la jugada en el árbitro y se señala su origen por voz, sin verificación visual.
+4. Si hay una jugada recibida de Stockfish, Lichess, Azure o MQTT directo y la impresora real está armada, no hagas nada: el servidor ejecuta la jugada y la registra al terminar, incluso sin cámara. Si la impresora no puede moverla, reproduce únicamente la jugada oficial mostrada, pulsa para confirmar por voz y di confirmar cuando se solicite. Las reglas de turno, legalidad, envíos pendientes y aceptación del servidor siguen vigentes. El estado digital no se adelanta al historial oficial de Azure/Lichess.
+5. Para volver a Automático o Solo visión, corrige el tablero físico según la posición oficial y consigue lectura completa y estable. No se reinicia la partida ni se reescriben jugadas confirmadas. La cámara no confirma movimientos en modo respaldo. En respaldo, la responsabilidad de que la posición inicial y tus movimientos físicos coincidan con el historial recae en el jugador; se utilizan como base del plan de la impresora.
 
 No requiere reentrenar ni volver a cargar el firmware que ya reconoce las palabras de coordenadas, confirmar y cancelar. Se ha probado la integración con partidas simuladas locales, Stockfish (movimiento recibido), Azure y Lichess; falta verificar el hardware y servidores reales.
 
@@ -189,12 +189,17 @@ El sketch original encoder_esp32.ino de Magic Chess v0.3 documentaba C17=A/D8, D
 
 ## Impresora local opcional y verificación automática del rival
 
-El árbitro de Vision conserva el único historial local. Stockfish, Azure,
-Lichess y MQTT directo proporcionan una jugada esperada UCI. La jugada rival
-no se registra por recibirla: primero se verifica que las 64 casillas
-coinciden exactamente con su sucesor legal, durante al menos dos segundos y
-dos frames distintos. No se repite por voz ni se pulsa el encoder. En modo
-**Respaldo sin visión** la revisión humana sigue siendo imprescindible.
+El árbitro de Vision conserva el único historial local. Stockfish, Azure
+(persona y bot), Lichess y MQTT directo proporcionan una jugada esperada UCI.
+Con la impresora real calibrada y armada, el servidor valida la jugada,
+planifica, ejecuta una sola orden y la registra tras terminar correctamente.
+No necesita voz, encoder ni comprobación posterior de la cámara; no se
+republica al rival. En los modos con visión se conserva la comprobación
+automática de la posición **antes** de mover los motores. En respaldo sin
+visión, se confía en la colocación inicial y en las jugadas locales que el
+usuario ya confirmó; no se necesita cámara ni un navegador abierto.
+Si no se puede ejecutar mecánicamente, se pide reproducción manual y se
+conserva la verificación visual o la confirmación humana de respaldo.
 
 Por defecto `VISION_PRINTER_MODE=off`: reproduce físicamente la jugada rival
 de forma manual y espera la confirmación automática. No abrir el puerto ni
@@ -246,8 +251,12 @@ Comprueba todos los waypoints (incluida la aproximación lateral) con el perfil
 antes de ordenar nada. Captura antes de traslado, enroque en dos transferencias.
 Se guarda la operación antes de dispararla; una tarea serie por vez; M400
 espera la finalización mecánica, pero no demuestra que la pinza llegara a
-mover la pieza. Después del fin del trabajo el árbitro exige evidencia
-visual nueva para registrar la jugada. Si el perfil no permite una maniobra,
+mover la pieza. Por decisión de diseño, con impresora real armada el final
+correcto de la tarea serie registra el movimiento automáticamente, sin
+comprobación visual posterior. Si una pieza se cae o queda mal colocada,
+detén el juego, inspecciona el tablero y recoloca antes de continuar.
+En simulación sí se exige evidencia visual nueva para registrar la jugada.
+Si el perfil no permite una maniobra,
 no mueve nada y pide reproducción manual. La simulación y las pruebas de
 software no certifican holguras, pinza, finales de carrera ni calibración.
 Ante fallo o reinicio no se reenvía una orden física; detén e inspecciona,
