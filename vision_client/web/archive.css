@@ -1,0 +1,15 @@
+.mc-archive{margin-top:20px;scroll-margin-top:16px;padding:24px}
+.mc-archive[hidden],.mc-archive [hidden]{display:none!important}
+.mc-archive h2{margin:4px 0;font-size:1.75rem}
+.mc-archive p,.mc-game small,.mc-archive [data-total]{color:#bfc3bf}
+.mc-archive-row,.mc-archive-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.mc-archive-tools{margin:16px 0 0}
+.mc-archive-row>div,.mc-archive [type=search],.mc-archive [data-total]{flex:1;min-width:160px}
+.mc-archive button,.mc-archive select,.mc-archive input{width:auto;max-width:100%}
+.mc-game{border-top:1px solid var(--border);padding:16px 0}
+.mc-game strong,.mc-game small{display:block;overflow-wrap:anywhere}
+.mc-game strong{font-size:1.1rem}
+.mc-game b{color:#c4e3a9;margin-right:8px}
+.mc-archive-status:empty{margin:18px 0 0}
+.mc-live-controls{flex-wrap:wrap}
+@media(max-width:620px){.mc-game>div{flex-basis:100%}.mc-archive{padding:14px}}

@@ -1,4 +1,7 @@
 """Local authoritative physical state; optional calibrated printer, no Hall impersonation."""
+import uuid, sys
+from datetime import datetime, timezone
+from game_archive import register_archive, save_board
 import os, io, json, hmac, logging, threading, time, copy
 from pathlib import Path
 from collections import deque
@@ -33,13 +36,27 @@ def san_history(b):
         if p.turn: out.append(f'{p.fullmove_number}.')
         out.append(p.san(m)); p.push(m)
     return ' '.join(out)
+def new_identity():
+    return uuid.uuid4().hex, datetime.now(timezone.utc).strftime('%Y.%m.%d')
+
+game_id, game_date = new_identity()
+
+def archive_confirmed():
+    result = local_result or (board.result() if board.is_game_over() else None)
+    if not expected and not lichess_pending:
+        result = result or (azure_result if mode=='azure' else lichess_result if mode=='lichess' else None)
+    save_board(PATH, game_id, game_date, mode, match, board, result)
+
 def save():
     PATH.parent.mkdir(parents=True,exist_ok=True); tmp=PATH.with_suffix(PATH.suffix+'.tmp')
-    tmp.write_text(json.dumps({'moves':history(board),'mode':mode,'match':match,'expected':expected,'outbox':outbox,'fault':fault,'lichess_pending':lichess_pending,'used_games':sorted(used_games),'azure_result':azure_result,'lichess_result':lichess_result,'local_result':local_result,'robot_pending':robot_pending,'robot_slot':robot_slot},indent=2),encoding='utf-8'); os.replace(tmp,PATH)
+    tmp.write_text(json.dumps({'game_id':game_id,'game_date':game_date,'moves':history(board),'mode':mode,'match':match,'expected':expected,'outbox':outbox,'fault':fault,'lichess_pending':lichess_pending,'used_games':sorted(used_games),'azure_result':azure_result,'lichess_result':lichess_result,'local_result':local_result,'robot_pending':robot_pending,'robot_slot':robot_slot},indent=2),encoding='utf-8'); os.replace(tmp,PATH)
+    archive_confirmed()
 def load():
+    global game_id,game_date
     global board,mode,match,expected,outbox,fault,lichess_pending,used_games,azure_result,lichess_result,local_result,robot_pending,robot_slot
     if PATH.exists():
         d=json.loads(PATH.read_text(encoding='utf-8')); b=chess.Board()
+        game_id,game_date = d.get('game_id') or uuid.uuid4().hex,d.get('game_date','????.??.??')
         for u in d['moves']: b.push_uci(u)
         if d['mode'] not in ('local','engine','remote','lichess','azure'): raise ValueError('Modo guardado no valido')
         board=b; mode=d['mode']; match=d.get('match',{}); expected=d.get('expected'); outbox=d.get('outbox'); fault=d.get('fault',''); lichess_pending=d.get('lichess_pending')
@@ -48,6 +65,8 @@ def load():
         if robot_pending and not fault: fault='Impresora: reinicio con trabajo pendiente; inspecciona y recupera manualmente'
         if mode in ('remote','lichess'): used_games.add(mode+':'+match.get('game',''))
         if mode in ('remote','lichess','azure') and match.get('board')!=BOARD_ID: raise ValueError('Estado pertenece a otro tablero')
+        save()  # Backfill a legacy state or recover a write interrupted after JSON commit.
+
 def local_turn(): return board.turn==(match.get('color','white')=='white')
 def link_online(): return bool(remote and remote.subscribed) if mode=='remote' else bool(lichess and lichess.online) if mode=='lichess' else bool(azure and azure.online and match.get('game')) if mode=='azure' else True
 def can_confirm():
@@ -516,6 +535,7 @@ def confirm_api():
 def reset_api(req:Reset):
     with reset_lock: return do_reset(req)
 def do_reset(req:Reset):
+    global game_id,game_date
     global board,mode,expected,revision,match,outbox,fault,lichess_pending,lichess_status,switching,confirmation,promotion,azure_result,lichess_result,local_result,action_feedback,robot_slot,robot_skip
     if not req.confirmed or req.mode not in ('local','engine','remote','lichess','azure'): raise HTTPException(400,'Confirma una partida nueva y selecciona modo')
     try:
@@ -540,10 +560,12 @@ def do_reset(req:Reset):
             if mode=='azure' and (not azure_result or expected): raise ValueError('Termina o cancela la partida Azure antes de reiniciar')
             if mode=='lichess' and (not lichess_result or expected): raise ValueError('Finaliza primero la partida en Lichess')
             if switching: raise ValueError('Cambio de modo en curso')
+            archive_confirmed()
             switching=True
         try:
             close_links()
             with lock:
+                game_id,game_date = new_identity()
                 board=chess.Board(); mode=req.mode; match=m; expected=None; outbox=None; fault=''; lichess_pending=None; lichess_status=''; azure_result=None;lichess_result=None;local_result=None;action_feedback=None;promotion=None; gate.clear(); confirmation=None; revision+=1;robot_slot=0;robot_skip=None
                 if mode in ('remote','lichess'): used_games.add(mode+':'+m['game'])
                 save(); switching=False
@@ -582,3 +604,5 @@ def azure_action(req:AzureAction):
     if mode!='azure':raise HTTPException(409,'No hay partida Azure activa')
     return perform(sys.modules[__name__],req.action)
 
+
+register_archive(sys.modules[__name__])

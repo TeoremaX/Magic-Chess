@@ -253,3 +253,37 @@ software no certifican holguras, pinza, finales de carrera ni calibración.
 Ante fallo o reinicio no se reenvía una orden física; detén e inspecciona,
 usa Recuperar tras inspección para desarmar, y resincroniza manualmente.
 No es una parada de emergencia por software; utiliza la parada física.
+
+## Mis partidas
+
+En el cliente de visión, conecta con el servidor y abre **Mis partidas** junto a
+**Revisar partida**. Desde la primera media jugada confirmada se archiva cada
+sesión local, de motor, Azure, MQTT directo o Lichess. Una cámara dudosa, una
+respuesta esperada y una propuesta de voz no se guardan como jugadas. Al
+reiniciar se recupera también el estado JSON anterior disponible. Las partidas
+que ya se sobrescribieron antes de instalar esta versión solo pueden recuperarse
+si conservas una copia o un PGN.
+
+- Cada sesión física conserva su propio identificador, aun si repites la misma
+  apertura. Los fragmentos interrumpidos aparecen como «Sin resultado».
+- **Revisar** reconstruye el historial sin modificar la partida activa. Puedes
+  navegar sin motor. Con Stockfish, utiliza «Analizar partida», las variantes,
+  la comparación y el CSV. El motor queda bloqueado durante una partida online
+  activa y en copias remotas sin resultado. Las valoraciones se calculan bajo
+  demanda y el índice de acierto es una estimación propia.
+- **PGN** descarga la línea principal. **Importar PGN** acepta ajedrez estándar
+  en UTF-8, hasta 2 MB y 500 partidas por archivo. Conserva la posición inicial,
+  jugadores, fecha, evento, resultado y jugadas. Omite variantes y anotaciones.
+- **Sincronizar Lichess** consulta con HTTPS las partidas públicas finalizadas
+  de VISION_LICHESS_USER sin transmitir el token. Obtiene lotes de 50 en orden
+  reciente y «Traer anteriores» continúa el historial. Solo se importan partidas
+  estándar con jugadas. Se deduplican por ID de Lichess y se prioriza la copia
+  física. Para otros servicios, importa su exportación PGN.
+- Los datos son locales al servidor y compartidos por quienes tengan su token.
+  Con el servidor parado copia tanto el archivo VISION_STATE como su archivo
+  hermano con extensión .archive.sqlite3. Por defecto es vision_state_v03.archive.sqlite3.
+  No publiques esas copias. SQLite forma parte de Python.
+
+Para ejecutar las pruebas HTTP del archivo en el entorno de desarrollo, instala
+también pytest y httpx. Desde vision_client ejecuta
+`python -m pytest -q tests/test_game_archive.py` con server en PYTHONPATH.
