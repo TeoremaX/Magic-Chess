@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from dotenv import dotenv_values
 from bleak import BleakClient
-from voice_ble_protocol import NAME,SERVICE,COMMAND,RESULT,command,decode
+from voice_ble_protocol import NAME,SERVICE,COMMAND,RESULT,command,decode,capture_duration
 from dataset_store import LABELS
 from voice_command import VoiceCommand
 from voice_console import validate,word_result
@@ -57,12 +57,12 @@ async def run(args):
                         if start not in done:
                             if f in done:return f.result()
                             raise RuntimeError('No llego ACK PDM')
-                        print('HABLA AHORA (3 s; una sola palabra).',flush=True)
+                        print(f'HABLA AHORA ({capture_duration(start.result(),guided_seconds):g} s; una sola palabra).',flush=True)
                     elif op=='r':print('HABLA AHORA (1.5 s, firmware legado).',flush=True)
                     return await asyncio.wait_for(f,10)
                 finally:pending.pop(rid,None);start.cancel()
-            st=await ask('s');guided=st['guided'] and not args.legacy
-            print('PDM:', 'OK' if st['pdm'] else 'ERROR','| Modelo:', 'OK' if st['model'] else 'sin entrenar','| Captura:', 'guiada 3 s' if guided else 'legado 1.5 s',flush=True)
+            st=await ask('s');guided=st['guided'] and not args.legacy;guided_seconds=capture_duration(st)
+            print('PDM:', 'OK' if st['pdm'] else 'ERROR','| Modelo:', 'OK' if st['model'] else 'sin entrenar','| Captura:', f'guiada {guided_seconds:g} s' if guided else 'legado 1.5 s',flush=True)
             if not st['pdm']:return
             if args.require_guided and not guided:
                 raise RuntimeError('El Sense no anuncia captura guiada: carga voice_tinyml.ino actualizado y verifica que estas conectado al dispositivo correcto.')

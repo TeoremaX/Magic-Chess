@@ -141,13 +141,14 @@ void sound(const String& s) {
   if(s=="LED|ready"||s=="LED|waiting"||s=="LED|error"||s=="LED|idle"){
     ledState=s.substring(4);ledReceived=millis();return;
   }
-  if      (s == "SOUND|ok")     play(ok);
+  if      (s == "SOUND|stats") {Serial.printf("SOUND PWM=%s pin=%d base=%u Hz\n",pwm?"OK":"ERROR",BUZZ,(unsigned)baseHz);return;}
+  else if (s == "SOUND|ok")     play(ok);
   else if (s == "SOUND|reject") play(reject);
   else if (s == "SOUND|rival")  play(rival);
   else if (s == "SOUND|check")  play(check);
   else if (s == "SOUND|mate")   play(mate);
   else if (s == "SOUND|finish") play(finish);
-  else if (s == "SOUND|demo")   play(demo);
+  else if (s == "SOUND|demo")   play(demo, false, true);
   else if (s == "SOUND|sweep")  play(sweep, true, true);
   else if (s == "SOUND|stop")   silence();
   else if (s.startsWith("SOUND|freq|")) {

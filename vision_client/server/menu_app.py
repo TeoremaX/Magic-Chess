@@ -130,7 +130,7 @@ def create_app():
             if voice.active:
                 s['ready']=s['ready'] and voice.physical_ready()
                 s['ready_reason']=s['voice']['message']
-                s['hardware_menu']=voice.view()
+                s['hardware_menu']=voice.view(update_phase=False) # same phase as the web state above
             elif p:
                 opts=p['options'];i=opts.index(p['selected']) if p.get('selected') else 0
                 ready=s.get('ready')
@@ -182,4 +182,3 @@ def register_voice(core,menu,voice):
                 else:raise ValueError('Accion de voz no valida')
             except ValueError as exc:raise HTTPException(409,str(exc))
             return core.status()
-

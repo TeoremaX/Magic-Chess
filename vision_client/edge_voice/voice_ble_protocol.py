@@ -22,3 +22,14 @@ def decode(data):
     return dict(kind=kind,request=request,guided=kind==0 and code==1,pdm=bool(flags&1),model=bool(flags&2),
                 label=LABELS[code] if kind==2 else None,error=code if kind==3 else None,
                 confidence=conf/1000,ms=ms,rms=rms,peak=peak,samples=samples)
+
+
+def capture_duration(event,default=3.0):
+    """Duration announced by health or start ACK, compatible with old 3 s ACKs.
+    Result ms is inference time, never a capture duration.
+    """
+    if event.get('kind')==0 and not event.get('guided'):return 1.5
+    if event.get('kind') in (0,4):
+        ms=event.get('ms',0)
+        if isinstance(ms,int) and 1500<=ms<=5000:return ms/1000
+    return default

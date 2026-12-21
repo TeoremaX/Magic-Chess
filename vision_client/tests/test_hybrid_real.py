@@ -129,3 +129,40 @@ class TestRealHybrid(unittest.TestCase):
         self.speak_fallback('confirmar')
         self.assertEqual(a.history(a.board),['e2e4','e7e5'])
         self.assertIsNone(a.lichess_pending)
+
+
+    def test_guided_duration_and_prompt_consistent_in_all_game_modes(self):
+        from types import SimpleNamespace
+        from edge_voice.voice_ble_protocol import capture_duration,decode,PACKET
+        a=self.a
+        # Both Azure human and bot use the same mode but different match metadata.
+        for mode,kind in [('local','human'),('engine','human'),('remote','human'),
+                          ('lichess','human'),('azure','human'),('azure','bot')]:
+            for entry in ('auto','assisted','fallback','vision'):
+                with self.subTest(mode=mode,kind=kind,entry=entry):
+                    self.v.cancel();self.v.mode=entry;a.gate.clear();a.mode=mode
+                    a.match={'game':'test','color':'white','kind':kind,'board':a.BOARD_ID}
+                    a.remote=SimpleNamespace(subscribed=True)
+                    a.lichess=SimpleNamespace(online=True);a.lichess_status='started'
+                    a.azure=SimpleNamespace(online=True);a.expected=None
+                    self.stable()
+                    self.v.set_link(True,'OK',True,4)
+                    if entry=='vision':
+                        self.assertRaises(ValueError,self.v.start);continue
+                    self.v.start()
+                    for _ in range(3):self.observe(delta=1)
+                    ticket=self.v.claim();self.assertIsNotNone(ticket)
+                    self.assertEqual(self.v.view()['selected'],'PREPARATE')
+                    # Health/ACK contain the actual 4 seconds; old 3 s ACKs have ms=0.
+                    ack=decode(PACKET.pack(b'V\x01',4,3,44,255,0,4000,0,0,0))
+                    self.v.capture_started(ticket,capture_duration(ack),self.t-.8)
+                    web=self.v.status()
+                    self.assertEqual(web['window_seconds'],4)
+                    self.assertAlmostEqual(web['capture_seconds'],3.2)
+                    self.assertEqual(web['phase'],'listening')
+                    self.assertEqual(self.v.view(update_phase=False)['selected'],'HABLA AHORA')
+                    for _ in range(4):self.observe(delta=1)
+                    self.assertEqual(self.v.status()['phase'],'processing')
+                    self.assertEqual(self.v.view(update_phase=False)['selected'],'PROCESANDO')
+                    self.v.result(ticket,dict(kind=2,label='eco',confidence=.99))
+                    self.assertEqual(self.v.partial,'e')
