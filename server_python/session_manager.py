@@ -445,6 +445,7 @@ class GameSession:
             raise SessionError("Malformed occupancy list")
         if not all(isinstance(s, str) and s in chess.SQUARE_NAMES for s in squares):
             raise SessionError("Invalid occupancy square")
+        notification = None
         with self.lock:
             boot = message.get("boot_id")
             seq = message.get("sequence", 0)
@@ -457,12 +458,32 @@ class GameSession:
             self.sensor_sequence = seq
             self.sensors = set(squares)
             if self.pending and self.pending["state"] == "awaiting_sensors":
-                self._try_finalize()
+                notification = self._try_finalize()
+        if notification:
+            self.on_human_move(*notification)
+
+    def _is_local_turn(self) -> bool:
+        color = chess.WHITE if self.board_color == "white" else chess.BLACK
+        return self.mode == "local" or self.board.turn == color
 
     def _ensure_local_turn(self):
-        color = chess.WHITE if self.board_color == "white" else chess.BLACK
-        if self.mode != "local" and self.board.turn != color:
+        if not self._is_local_turn():
             raise SessionError("It is not the local player's turn")
+
+    def _ensure_physical_motion_enabled(self):
+        if not getattr(self.settings, "printer_enabled", False):
+            raise SessionError("Printer bridge is disabled")
+        if not getattr(self.settings, "motion_calibrated", False):
+            raise SessionError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
+
+    def _parse_legal_move(self, uci: str, source: str) -> chess.Move:
+        try:
+            move = chess.Move.from_uci(uci)
+        except ValueError as exc:
+            raise SessionError("Invalid UCI move") from exc
+        if move not in self.board.legal_moves:
+            raise SessionError(f"Illegal {source} move: {uci}")
+        return move
 
     def confirm_human(self, uci: str | None = None) -> dict:
         """The physical end-of-move signal can come from an optional button or HTTP."""
@@ -483,14 +504,35 @@ class GameSession:
         self.on_human_move(move.uci(), event)
         return {"status": "accepted", "uci": move.uci(), "event": event}
 
-    def _queue_command(self):
+    def accept_vision_move(self, uci: str, before_fen: str | None) -> dict:
+        """Commit a local move already made by hand and observed by the camera."""
+        if before_fen is None:
+            raise SessionError("Vision moves require the matching pre-move FEN")
+        with self.lock:
+            if self.pending or self.homing_id or self.error:
+                raise SessionError("Board busy or must be inspected")
+            self._ensure_local_turn()
+            if before_fen != self.board.fen():
+                raise SessionError("Vision and printer board positions do not match")
+            move = self._parse_legal_move(uci, "vision")
+            event = encode_move(self.board, move, self.settings.board_id)
+            self.board.push(move)
+            self.history.append(move.uci())
+            self._save()
+        self.on_human_move(move.uci(), event)
+        return {"status": "accepted", "uci": move.uci(), "event": event}
+
+    def accept_voice_move(self, uci: str) -> dict:
+        """Schedule a local spoken move on the printer, then publish it on completion."""
+        return self.accept_external(uci, "voice")
+
+    def _queue_command(self) -> tuple[str, dict] | None:
         pending = self.pending
         if pending is None:
-            return
+            return None
         if pending["index"] >= len(pending["commands"]):
             pending["state"] = "awaiting_sensors"
-            self._try_finalize()
-            return
+            return self._try_finalize()
         cmd = dict(pending["commands"][pending["index"]])
         cmd["command_id"] = uuid4().hex
         cmd["board_id"] = self.settings.board_id
@@ -499,38 +541,39 @@ class GameSession:
         pending["state"] = "executing"
         self._save()  # Crash marker before the external physical side effect.
         self.motor_publish(cmd)
+        return None
 
     def accept_external(
         self, uci: str, source: str, *, vision_before_fen: str | None = None
     ) -> dict:
-        """Schedule legal engine/remote/Lichess move without trusting external actions.
+        """Schedule physical moves from voice or rivals after validating their UCI.
 
-        Sensor-driven moves require a matching snapshot; the vision bridge instead
-        requires a matching pre-move FEN and confirms the post-move FEN after motion.
+        Local vision moves are committed without motion. The vision bridge requires
+        a matching pre-move FEN and confirms the post-move FEN after motion.
         """
+        if source == "vision":
+            with self.lock:
+                local_vision_move = self._is_local_turn()
+            if local_vision_move:
+                return self.accept_vision_move(uci, vision_before_fen)
+
         with self.lock:
             if self.pending or self.homing_id or self.error:
                 raise SessionError("Board busy or must be inspected")
+            if source == "voice":
+                self._ensure_local_turn()
+            self._ensure_physical_motion_enabled()
             if vision_before_fen is None:
                 if self.sensors is None or self.sensors != occupied_squares(self.board):
                     raise SessionError("Hardware not synchronized; no remote motion allowed")
                 planning_occupied = self.sensors
                 verification = "sensors"
             else:
-                if not getattr(self.settings, "printer_enabled", False):
-                    raise SessionError("Printer bridge is disabled")
-                if not getattr(self.settings, "motion_calibrated", False):
-                    raise SessionError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
                 if vision_before_fen != self.board.fen():
                     raise SessionError("Vision and printer board positions do not match")
                 planning_occupied = occupied_squares(self.board)
                 verification = "vision"
-            try:
-                move = chess.Move.from_uci(uci)
-            except ValueError as exc:
-                raise SessionError("Invalid UCI move") from exc
-            if move not in self.board.legal_moves:
-                raise SessionError(f"Illegal external move: {uci}")
+            move = self._parse_legal_move(uci, source)
             event = encode_move(self.board, move, self.settings.board_id)
             promotion_piece = None
             promotion_reserve_slot = None
@@ -703,6 +746,7 @@ class GameSession:
             return {"status": "homing_requested", "command_id": cid}
 
     def receive_motor_status(self, value: dict):
+        notification = None
         with self.lock:
             if self.homing_id is not None and value.get("command_id") == self.homing_id:
                 if value.get("state") == "completed":
@@ -724,12 +768,14 @@ class GameSession:
             elif state == "completed":
                 self.pending["index"] += 1
                 try:
-                    self._queue_command()
+                    notification = self._queue_command()
                 except Exception as exc:
                     self._mark_pending_inventory_needs_inspection()
                     self.error = f"Failed to publish next transfer: {exc}"
                     self.pending["state"] = "error"
                     self._save()
+        if notification:
+            self.on_human_move(*notification)
 
     def _mark_pending_inventory_needs_inspection(self):
         if self.pending is None:
@@ -746,18 +792,18 @@ class GameSession:
             if reserve is not None:
                 reserve["status"] = "needs_inspection"
 
-    def _try_finalize(self):
+    def _try_finalize(self) -> tuple[str, dict] | None:
         if not self.pending or self.pending["state"] not in {"awaiting_sensors", "awaiting_promotion_confirmation"}:
-            return
+            return None
         if self.pending.get("verification") == "vision":
             if not self.pending.get("vision_confirmed"):
-                return
+                return None
         elif self.sensors != self.pending["expected"]:
-            return  # Wait for a new stable snapshot; never guess.
+            return None  # Wait for a new stable snapshot; never guess.
         if self.pending.get("needs_piece_swap") and not self.pending.get("promotion_ack"):
             # A3144 cannot identify physical piece type. Human must replace pawn.
             self.pending["state"] = "awaiting_promotion_confirmation"
-            return
+            return None
         pending = self.pending
         reserve_slot = pending.get("promotion_reserve_slot")
         pawn_entry = pending.get("promotion_pawn_entry")
@@ -775,6 +821,9 @@ class GameSession:
         self.capture_slot = self._next_free_graveyard_slot()
         self.pending = None
         self._save()
+        if pending["source"] == "voice":
+            return move.uci(), pending["event"]
+        return None
 
     def confirm_vision_move(self, uci: str, after_fen: str) -> dict:
         """Finalize a printer move only after the camera confirms its resulting FEN."""
@@ -804,8 +853,11 @@ class GameSession:
             if self.pending["state"] != "awaiting_promotion_confirmation":
                 raise SessionError("Finish motor movement and verify occupied squares first")
             self.pending["promotion_ack"] = True
-            self._try_finalize()
-            return self.status()
+            notification = self._try_finalize()
+            result = self.status()
+        if notification:
+            self.on_human_move(*notification)
+        return result
 
     def clear_error_after_inspection(self):
         """Manual recovery only if physical board already matches official board."""

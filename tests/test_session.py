@@ -11,6 +11,7 @@ import server_python.session_manager as session_manager
 def config(tmp_path):
     return SimpleNamespace(storage_file=str(tmp_path / "game.json"), board_id="a", game_id="test",
                            mode="local", board_color="white", allow_offboard=False,
+                           printer_enabled=True, motion_calibrated=True,
                            cell_size_mm=27.43, effective_cell_size_x_mm=27.428571,
                            effective_cell_size_y_mm=26.857143,
                            board_origin_x_mm=-13.714285, board_origin_y_mm=1.571429,
@@ -94,6 +95,9 @@ def test_external_physical_completion(tmp_path):
 def test_vision_move_requires_matching_fens_and_camera_ack_after_motor(tmp_path):
     settings = Settings(
         board_id="a",
+        mode="remote",
+        board_color="white",
+        remote_peer_id="peer",
         game_id="test",
         storage_file=str(tmp_path / "vision-game.json"),
         printer_enabled=True,
@@ -101,34 +105,145 @@ def test_vision_move_requires_matching_fens_and_camera_ack_after_motor(tmp_path)
     )
     sent = []
     session = GameSession(settings, motor_publish=sent.append)
+    session.board.push_uci("e2e4")
+    session.history.append("e2e4")
     before_fen = session.board.fen()
 
     with pytest.raises(SessionError, match="positions do not match"):
         session.accept_external(
-            "e2e4", "vision", vision_before_fen="not-the-current-fen"
+            "e7e5", "vision", vision_before_fen="not-the-current-fen"
         )
     assert sent == []
 
-    result = session.accept_external("e2e4", "vision", vision_before_fen=before_fen)
+    result = session.accept_external("e7e5", "vision", vision_before_fen=before_fen)
     assert result["status"] == "scheduled"
     assert session.sensors is None
 
     expected_board = session.board.copy()
-    expected_board.push_uci("e2e4")
+    expected_board.push_uci("e7e5")
     with pytest.raises(SessionError, match="has not completed"):
-        session.confirm_vision_move("e2e4", expected_board.fen())
+        session.confirm_vision_move("e7e5", expected_board.fen())
 
     session.receive_motor_status({
         "command_id": sent[0]["command_id"],
         "state": "completed",
     })
-    assert session.history == []
-    with pytest.raises(SessionError, match="does not match"):
-        session.confirm_vision_move("e2e4", session.board.fen())
-    session.confirm_vision_move("e2e4", expected_board.fen())
-
     assert session.history == ["e2e4"]
+    with pytest.raises(SessionError, match="does not match"):
+        session.confirm_vision_move("e7e5", session.board.fen())
+    session.confirm_vision_move("e7e5", expected_board.fen())
+
+    assert session.history == ["e2e4", "e7e5"]
     assert session.pending is None
+
+
+@pytest.mark.parametrize(
+    ("color", "setup_moves", "uci"),
+    [
+        ("white", (), "e2e4"),
+        ("black", ("e2e4",), "e7e5"),
+    ],
+)
+def test_voice_moves_use_printer_and_publish_after_physical_completion(
+    tmp_path, color, setup_moves, uci
+):
+    cfg = config(tmp_path)
+    cfg.mode = "remote"
+    cfg.board_color = color
+    sent = []
+    published = []
+    session = GameSession(
+        cfg,
+        motor_publish=sent.append,
+        on_human_move=lambda move, event: published.append((move, event)),
+    )
+    for setup_move in setup_moves:
+        session.board.push_uci(setup_move)
+        session.history.append(setup_move)
+    session.receive_sensors(sensor_message(occupied_squares(session.board), 1))
+
+    result = session.accept_voice_move(uci)
+
+    assert result["status"] == "scheduled"
+    assert sent[0]["event_type"] == "motor_command"
+    assert published == []
+    session.receive_motor_status({
+        "command_id": sent[0]["command_id"],
+        "state": "completed",
+    })
+    after = session.board.copy()
+    after.push_uci(uci)
+    session.receive_sensors(sensor_message(occupied_squares(after), 2))
+    assert session.history[-1] == uci
+    assert published[0][0] == uci
+
+
+@pytest.mark.parametrize(
+    ("color", "setup_moves", "uci"),
+    [
+        ("white", (), "e2e4"),
+        ("black", ("e2e4",), "e7e5"),
+    ],
+)
+def test_local_vision_moves_commit_and_publish_without_motor_commands(
+    tmp_path, color, setup_moves, uci
+):
+    cfg = config(tmp_path)
+    cfg.mode = "remote"
+    cfg.board_color = color
+    sent = []
+    published = []
+    session = GameSession(
+        cfg,
+        motor_publish=sent.append,
+        on_human_move=lambda move, event: published.append((move, event)),
+    )
+    for setup_move in setup_moves:
+        session.board.push_uci(setup_move)
+        session.history.append(setup_move)
+
+    result = session.accept_external(
+        uci, "vision", vision_before_fen=session.board.fen()
+    )
+
+    assert result["status"] == "accepted"
+    assert session.history[-1] == uci
+    assert session.board.peek().uci() == uci
+    assert sent == []
+    assert published[0][0] == uci
+
+
+def test_local_mode_vision_supports_both_colors_without_a_printer(tmp_path):
+    cfg = config(tmp_path)
+    cfg.printer_enabled = False
+    cfg.motion_calibrated = False
+    sent = []
+    session = GameSession(cfg, motor_publish=sent.append)
+
+    for uci in ("e2e4", "e7e5"):
+        result = session.accept_external(
+            uci, "vision", vision_before_fen=session.board.fen()
+        )
+        assert result["status"] == "accepted"
+
+    assert session.history == ["e2e4", "e7e5"]
+    assert sent == []
+
+
+@pytest.mark.parametrize("source", ["azure_remote", "engine", "bot", "lichess"])
+def test_opponent_sources_always_schedule_physical_moves(tmp_path, source):
+    cfg = config(tmp_path)
+    cfg.mode = "remote"
+    cfg.board_color = "black"
+    sent = []
+    session = GameSession(cfg, motor_publish=sent.append)
+    session.receive_sensors(sensor_message(occupied_squares(session.board), 1))
+
+    result = session.accept_external("e2e4", source)
+
+    assert result["status"] == "scheduled"
+    assert len(sent) == 1
+    assert sent[0]["event_type"] == "motor_command"
 
 
 def test_remote_cannot_move_local_turn(tmp_path):
@@ -206,6 +321,8 @@ def test_external_promotion_uses_matching_reserved_piece(tmp_path):
 
 def test_captured_piece_identity_is_persisted_by_graveyard_slot(tmp_path):
     cfg = config(tmp_path)
+    cfg.mode = "remote"
+    cfg.board_color = "black"
     cfg.allow_offboard = True
     sent = []
     s = GameSession(cfg, motor_publish=sent.append)
@@ -215,8 +332,11 @@ def test_captured_piece_identity_is_persisted_by_graveyard_slot(tmp_path):
     s.history = ["e2e4", "d7d5"]
     s.receive_sensors(sensor_message(occupied_squares(s.board), 1))
 
-    s.accept_external("e4d5", "engine")
+    s.accept_external("e4d5", "azure_remote")
 
+    assert sent[0]["action"] == "capture"
+    assert sent[0]["waypoints"][-1]["x_mm"] == 7.7
+    assert sent[0]["waypoints"][-1]["y_mm"] == 242.0
     assert s.graveyard_inventory[0] == {
         "piece_type": "pawn",
         "color": "black",

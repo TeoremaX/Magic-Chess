@@ -39,6 +39,10 @@ class ExternalMoveRequest(BaseModel):
     uci: str
 
 
+class VoiceMoveRequest(BaseModel):
+    uci: str
+
+
 class VisionMoveRequest(BaseModel):
     uci: str
     before_fen: str
@@ -78,13 +82,30 @@ def create_app(session, engine_action=None, azure_adapter=None):
         except (SessionError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    @app.post("/api/voice/move")
+    def voice_move(req: VoiceMoveRequest, x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        try:
+            return session.accept_voice_move(req.uci)
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @app.post("/api/vision/move")
     def vision_move(req: VisionMoveRequest, x_magic_token: str | None = Header(default=None)):
         check(x_magic_token)
         try:
+            # The legacy vision bridge uses this route for moves awaiting printer motion.
             return session.accept_external(
-                req.uci, "vision", vision_before_fen=req.before_fen
+                req.uci, "vision_bridge", vision_before_fen=req.before_fen
             )
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/vision/local_move")
+    def local_vision_move(req: VisionMoveRequest, x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        try:
+            return session.accept_vision_move(req.uci, req.before_fen)
         except (SessionError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 

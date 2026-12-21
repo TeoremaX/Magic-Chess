@@ -256,6 +256,12 @@ def main():
                             raise SessionError("Selected promotion piece has no matching move")
                         pending_promo_candidates.clear()
                         LOG.info("Promotion confirmation: %s", session.confirm_human(uci=chosen))
+                elif event == "voice_move":
+                    uci = msg.get("uci")
+                    if not isinstance(uci, str):
+                        raise SessionError("Voice move requires a UCI move")
+                    result = session.accept_voice_move(uci)
+                    publish_ui({"event": "voice_move_scheduled", "uci": result["uci"]})
                 elif event == "command" and msg.get("cmd") == "home_reset":
                     session.start_homing()
             elif topic == f"{base}/engine/response" and outbound["engine"]:

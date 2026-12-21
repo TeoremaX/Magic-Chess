@@ -7,12 +7,14 @@ from server_python.web_app import (
     HTML,
     VisionMoveConfirmationRequest,
     VisionMoveRequest,
+    VoiceMoveRequest,
     create_app,
 )
 
 
 class FakeSession:
     graveyard_cleared = False
+    voice_move = None
     vision_move = None
     vision_confirmation = None
 
@@ -22,6 +24,14 @@ class FakeSession:
     def accept_external(self, uci, source, *, vision_before_fen):
         self.vision_move = (uci, source, vision_before_fen)
         return {"status": "scheduled"}
+
+    def accept_voice_move(self, uci):
+        self.voice_move = uci
+        return {"status": "scheduled", "uci": uci}
+
+    def accept_vision_move(self, uci, before_fen):
+        self.vision_move = (uci, "vision", before_fen)
+        return {"status": "accepted", "uci": uci}
 
     def confirm_vision_move(self, uci, after_fen):
         self.vision_confirmation = (uci, after_fen)
@@ -93,6 +103,15 @@ def test_vision_bridge_endpoints_require_admin_token_and_forward_fens(monkeypatc
         req=VisionMoveRequest(uci="e2e4", before_fen="before"),
         x_magic_token="secret-value-for-test",
     ) == {"status": "scheduled"}
+    assert session.vision_move == ("e2e4", "vision_bridge", "before")
+    local_move = next(
+        route.endpoint for route in routes
+        if getattr(route, "path", None) == "/api/vision/local_move"
+    )
+    assert local_move(
+        req=VisionMoveRequest(uci="e2e4", before_fen="before"),
+        x_magic_token="secret-value-for-test",
+    ) == {"status": "accepted", "uci": "e2e4"}
     confirm(
         req=VisionMoveConfirmationRequest(uci="e2e4", after_fen="after"),
         x_magic_token="secret-value-for-test",
@@ -100,3 +119,21 @@ def test_vision_bridge_endpoints_require_admin_token_and_forward_fens(monkeypatc
 
     assert session.vision_move == ("e2e4", "vision", "before")
     assert session.vision_confirmation == ("e2e4", "after")
+
+
+def test_voice_move_endpoint_requires_admin_token(monkeypatch):
+    monkeypatch.setenv("MAGIC_ADMIN_TOKEN", "secret-value-for-test")
+    session = FakeSession()
+    voice_move = next(
+        route.endpoint for route in create_app(session).routes
+        if getattr(route, "path", None) == "/api/voice/move"
+    )
+
+    with pytest.raises(HTTPException) as error:
+        voice_move(req=VoiceMoveRequest(uci="e2e4"), x_magic_token=None)
+    assert error.value.status_code == 401
+    assert voice_move(
+        req=VoiceMoveRequest(uci="e2e4"),
+        x_magic_token="secret-value-for-test",
+    ) == {"status": "scheduled", "uci": "e2e4"}
+    assert session.voice_move == "e2e4"
