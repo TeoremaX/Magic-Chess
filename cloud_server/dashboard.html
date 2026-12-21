@@ -94,6 +94,11 @@
   .color-swatch.b { background: #0f172a; border-color: #94a3b8; }
   .player-name { font-weight: 700; font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
   .player-id { font-family: var(--mono); font-size: 0.72rem; color: var(--muted); }
+  .clock {
+    padding: 3px 7px; border-radius: 6px; background: #0d1526; border: 1px solid var(--border-hi);
+    color: var(--text); font-family: var(--mono); font-size: 0.82rem; font-weight: 700;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
   .elo-chip {
     font-family: var(--mono); font-size: 0.72rem; font-weight: 700;
     padding: 1px 6px; border-radius: 6px;
@@ -356,6 +361,18 @@
   .match-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .match-names { font-weight: 700; font-size: 0.84rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .match-meta { display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--muted); font-family: var(--mono); }
+  .tournament-list { display: flex; flex-direction: column; gap: 6px; max-height: 170px; overflow-y: auto; }
+  .tournament-item, .tournament-match {
+    padding: 8px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--border);
+  }
+  .tournament-item { cursor: pointer; }
+  .tournament-item.selected { border-color: var(--sky); }
+  .tournament-match { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.76rem; }
+  .tournament-round { display: flex; flex-direction: column; gap: 5px; margin-top: 9px; }
+  .tournament-round h3 { margin: 0; color: var(--muted); font-size: 0.72rem; text-transform: uppercase; }
+  .tournament-participants { display: flex; flex-wrap: wrap; gap: 5px; margin: 7px 0; }
+  .tournament-participant { padding: 3px 7px; border-radius: 999px; background: var(--sky-bg); color: #7dd3fc; font: 0.69rem var(--mono); }
+  .tournament-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
   .board-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -440,6 +457,7 @@
               <div id="top-id" class="player-id">—</div>
             </div>
           </div>
+          <span id="top-clock" class="clock">—</span>
           <span id="top-turn" class="turn-chip" style="display:none">Turno</span>
         </div>
 
@@ -467,6 +485,7 @@
               <div id="bot-id" class="player-id">—</div>
             </div>
           </div>
+          <span id="bot-clock" class="clock">—</span>
           <span id="bot-turn" class="turn-chip" style="display:none">Turno</span>
         </div>
 
@@ -548,6 +567,34 @@
         </div>
 
         <div id="play-fb" class="feedback" style="margin-top:6px"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">Torneos</h2>
+          <button id="btn-refresh-tournaments" style="padding:4px 9px;font-size:0.74rem">Actualizar</button>
+        </div>
+        <div class="form-grid" style="margin-bottom:10px">
+          <input id="tournament-name" maxlength="64" placeholder="Nombre del torneo">
+          <select id="tournament-format">
+            <option value="knockout">Cuadro eliminatorio (4, 8 o 16)</option>
+            <option value="rounds">Todos contra todos por rondas</option>
+          </select>
+          <select id="tournament-time">
+            <option value="180">3 minutos</option>
+            <option value="300" selected>5 minutos</option>
+            <option value="600">10 minutos</option>
+            <option value="1200">20 minutos</option>
+          </select>
+          <button id="btn-create-tournament" class="primary">Crear torneo</button>
+        </div>
+        <div id="tournaments-list" class="tournament-list">
+          <div class="empty-note">No hay torneos todavía.</div>
+        </div>
+        <div id="tournament-detail" style="margin-top:10px">
+          <div class="empty-note">Selecciona o crea un torneo.</div>
+        </div>
+        <div id="tournament-feedback" class="feedback"></div>
       </div>
 
       <!-- Moves -->
@@ -734,6 +781,9 @@ const S = {
   currentGame: null,
   games: [],
   boards: [],
+  tournaments: [],
+  selectedTournamentId: null,
+  selectedTournament: null,
   leaderboard: { players: [], bots: [] },
   serverTime: Math.floor(Date.now() / 1000),
   flipped: false,
@@ -780,6 +830,10 @@ function relTime(ts) {
   if (d < 3600) return `hace ${Math.floor(d / 60)} min`;
   if (d < 86400) return `hace ${Math.floor(d / 3600)} h`;
   return `hace ${Math.floor(d / 86400)} d`;
+}
+function fmtClock(seconds) {
+  const total = Math.max(0, Math.ceil(Number(seconds) || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 function authHeaders(extra = {}) {
   const h = { ...extra };
@@ -1216,6 +1270,7 @@ function renderBoard() {
     $("game-meta").textContent = "—";
     $("top-name").textContent = "Negras"; $("top-id").textContent = "—";
     $("bot-name").textContent = "Blancas"; $("bot-id").textContent = "—";
+    $("top-clock").textContent = "—"; $("bot-clock").textContent = "—";
     $("top-turn").style.display = "none"; $("bot-turn").style.display = "none";
     $("btn-resign").style.display = "none";
     $("btn-draw").style.display = "none";
@@ -1238,12 +1293,14 @@ function renderBoard() {
       ? formatNameBar(g.white_name, g.white_elo_before, g.white_elo_delta, g.white_is_bot)
       : formatNameBar(g.black_name, g.black_elo_before, g.black_elo_delta, g.black_is_bot);
     $("top-id").textContent = topIsWhite ? g.white_board_id : g.black_board_id;
+    $("top-clock").textContent = fmtClock(topIsWhite ? g.white_time_left : g.black_time_left);
 
     $("bot-swatch").className = "color-swatch " + (topIsWhite ? "b" : "w");
     $("bot-name").innerHTML = topIsWhite
       ? formatNameBar(g.black_name, g.black_elo_before, g.black_elo_delta, g.black_is_bot)
       : formatNameBar(g.white_name, g.white_elo_before, g.white_elo_delta, g.white_is_bot);
     $("bot-id").textContent = topIsWhite ? g.black_board_id : g.white_board_id;
+    $("bot-clock").textContent = fmtClock(topIsWhite ? g.black_time_left : g.white_time_left);
 
     const showTurn = isActive || st.ply < st.totalPlies;
     const topHasTurn = showTurn && (topIsWhite ? st.turn === "white" : st.turn === "black");
@@ -1468,6 +1525,107 @@ function renderLobby() {
   renderAuth();
 }
 
+function knockoutRoundTitle(tournament, roundIndex) {
+  const roundCount = Math.ceil(Math.log2(tournament.participants.length));
+  const remaining = roundCount - roundIndex;
+  if (remaining === 1) return "Final";
+  if (remaining === 2) return "Semifinales";
+  if (remaining === 3) return "Cuartos";
+  if (remaining === 4) return "Octavos";
+  return `Ronda ${roundIndex + 1}`;
+}
+
+function renderTournaments() {
+  const list = $("tournaments-list");
+  if (!S.tournaments.length) {
+    list.innerHTML = `<div class="empty-note">No hay torneos todavía.</div>`;
+  } else {
+    list.innerHTML = S.tournaments.map(tournament => `
+      <div class="tournament-item${tournament.tournament_id === S.selectedTournamentId ? " selected" : ""}"
+           data-tournament-id="${esc(tournament.tournament_id)}">
+        <div class="match-top"><strong>${esc(tournament.name)}</strong><span class="badge ${tournament.status === "active" ? "live" : (tournament.status === "finished" ? "fin" : "off")}">${esc(tournament.status)}</span></div>
+        <div class="match-meta"><span>${tournament.format === "knockout" ? "Cuadro" : "Rondas"} · ${tournament.time_control_sec / 60}+0</span><span>${tournament.participants.length} jugadores</span></div>
+      </div>`).join("");
+  }
+
+  const tournament = S.selectedTournament;
+  const detail = $("tournament-detail");
+  if (!tournament) {
+    detail.innerHTML = `<div class="empty-note">Selecciona o crea un torneo.</div>`;
+    return;
+  }
+  const isOwner = S.user && S.user.user_key === tournament.created_by;
+  const canJoin = S.user && tournament.status === "draft"
+    && !tournament.participants.includes(S.user.user_key);
+  const roundsHtml = tournament.rounds.map((round, index) => {
+    const heading = tournament.format === "knockout"
+      ? knockoutRoundTitle(tournament, index)
+      : `Ronda ${round.round_number}`;
+    const matches = round.matches.map(match => {
+      const score = match.result ? ` · ${esc(match.result)}` : "";
+      const bye = match.status === "bye";
+      const players = bye
+        ? `${esc(match.white_id)} · pase`
+        : `${esc(match.white_id)} vs ${esc(match.black_id)}`;
+      const watch = match.game_id
+        ? `<button data-watch-game="${esc(match.game_id)}" style="padding:3px 7px;font-size:0.68rem">Ver</button>`
+        : "";
+      return `<div class="tournament-match"><span>${players}${score}${match.winner_id ? ` · ${esc(match.winner_id)} gana` : ""}</span>${watch}</div>`;
+    }).join("");
+    return `<section class="tournament-round"><h3>${heading}</h3>${matches}</section>`;
+  }).join("");
+  const participantChips = tournament.participants.map(id =>
+    `<span class="tournament-participant">${esc(id)}</span>`).join("");
+  const canStartRound = !tournament.rounds.length
+    || tournament.rounds[tournament.rounds.length - 1].status === "finished";
+  const ownerActions = isOwner && tournament.status !== "finished" ? `
+    ${tournament.status === "draft" ? `
+      <div class="inline-form">
+        <input id="tournament-participant-id" placeholder="board_id o web:usuario">
+        <button data-t-action="add-participant">Añadir</button>
+      </div>
+      <div class="inline-form">
+        <select id="tournament-bot-id">
+          <option value="srv_bot_random">Bot Caos</option>
+          <option value="srv_bot_easy">Bot Fácil</option>
+          <option value="srv_bot_medium">Bot Medio</option>
+          <option value="srv_bot_hard">Bot Difícil</option>
+        </select>
+        <button data-t-action="add-bot">Añadir bot</button>
+      </div>` : ""}
+    <button class="primary" data-t-action="start-round" ${canStartRound ? "" : "disabled"}>${tournament.rounds.length ? "Lanzar siguiente ronda" : "Iniciar torneo"}</button>` : "";
+  const selfJoin = canJoin
+    ? `<button data-t-action="join-self">Apuntarme</button>`
+    : "";
+  detail.innerHTML = `
+    <div class="match-top"><strong>${esc(tournament.name)}</strong><span class="badge ${tournament.status === "active" ? "live" : (tournament.status === "finished" ? "fin" : "off")}">${esc(tournament.status)}</span></div>
+    <div class="match-meta" style="margin-top:5px"><span>${tournament.format === "knockout" ? "Cuadro" : "Todos contra todos"} · ${tournament.time_control_sec / 60} min</span><span>${tournament.winner_id ? `Ganador: ${esc(tournament.winner_id)}` : ""}</span></div>
+    <div class="tournament-participants">${participantChips || `<span class="empty-note">Sin participantes.</span>`}</div>
+    <div class="tournament-actions">${selfJoin}</div>
+    ${ownerActions}
+    ${roundsHtml || `<div class="empty-note">Añade participantes para preparar el torneo.</div>`}
+    ${tournament.standings ? `<div class="tournament-round"><h3>Clasificación final</h3>${tournament.standings.map(row => `<div class="tournament-match"><span>${esc(row.participant_id)}</span><strong>${row.points} pt</strong></div>`).join("")}</div>` : ""}`;
+}
+
+async function refreshTournaments() {
+  try {
+    const response = await fetch("/api/tournaments");
+    if (!response.ok) return;
+    const data = await response.json();
+    S.tournaments = Array.isArray(data.tournaments) ? data.tournaments : [];
+    if (!S.tournaments.some(item => item.tournament_id === S.selectedTournamentId)) {
+      S.selectedTournamentId = S.tournaments.length ? S.tournaments[0].tournament_id : null;
+    }
+    if (S.selectedTournamentId) {
+      const detailResponse = await fetch("/api/tournaments/" + encodeURIComponent(S.selectedTournamentId));
+      S.selectedTournament = detailResponse.ok ? await detailResponse.json() : null;
+    } else {
+      S.selectedTournament = null;
+    }
+    renderTournaments();
+  } catch (_) {}
+}
+
 // ---------- API Sync ----------
 
 async function loadMe() {
@@ -1603,6 +1761,7 @@ async function refreshAll() {
       }
       renderLobby();
     }
+    await refreshTournaments();
     S.lastLobbySync = Date.now();
   } catch (_) {
     $("mqtt-dot").className = "dot err";
@@ -2086,6 +2245,96 @@ $("games-list").addEventListener("click", e => {
   const item = e.target.closest("[data-game-id]");
   if (item) selectGame(item.dataset.gameId, true);
 });
+$("tournaments-list").addEventListener("click", e => {
+  const item = e.target.closest("[data-tournament-id]");
+  if (!item) return;
+  S.selectedTournamentId = item.dataset.tournamentId;
+  refreshTournaments();
+});
+$("tournament-detail").addEventListener("click", async e => {
+  const watch = e.target.closest("[data-watch-game]");
+  if (watch) {
+    selectGame(watch.dataset.watchGame, true);
+    return;
+  }
+  const button = e.target.closest("[data-t-action]");
+  if (!button || !S.selectedTournamentId) return;
+  const action = button.dataset.tAction;
+  let body = {};
+  let endpoint = `/api/tournaments/${encodeURIComponent(S.selectedTournamentId)}`;
+  if (action === "join-self") {
+    endpoint += "/join";
+  } else if (action === "add-participant" || action === "add-bot") {
+    endpoint += "/join";
+    body.participant_id = action === "add-bot"
+      ? $("tournament-bot-id").value
+      : $("tournament-participant-id").value.trim();
+    if (!body.participant_id) return;
+  } else if (action === "start-round") {
+    endpoint += "/start_round";
+  } else {
+    return;
+  }
+  if (action === "start-round") {
+    button.disabled = true;
+  }
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    const feedback = $("tournament-feedback");
+    if (!response.ok) {
+      feedback.textContent = fmtErr(data.detail, "No se pudo actualizar el torneo");
+      feedback.className = "feedback err";
+      return;
+    }
+    feedback.textContent = "Torneo actualizado.";
+    feedback.className = "feedback";
+    await refreshAll();
+  } catch (_) {
+    $("tournament-feedback").textContent = "Error de conexión con el servidor.";
+    $("tournament-feedback").className = "feedback err";
+  } finally {
+    if (action === "start-round") button.disabled = false;
+  }
+});
+$("btn-create-tournament").addEventListener("click", async () => {
+  const feedback = $("tournament-feedback");
+  if (!S.user) {
+    feedback.textContent = "Inicia sesión para crear un torneo.";
+    feedback.className = "feedback err";
+    return;
+  }
+  try {
+    const response = await fetch("/api/tournaments", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        name: $("tournament-name").value.trim(),
+        format: $("tournament-format").value,
+        time_control_sec: Number($("tournament-time").value),
+      }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      feedback.textContent = fmtErr(data.detail, "No se pudo crear el torneo");
+      feedback.className = "feedback err";
+      return;
+    }
+    S.selectedTournamentId = data.tournament_id;
+    $("tournament-name").value = "";
+    feedback.textContent = "Torneo creado. Añade participantes para continuar.";
+    feedback.className = "feedback";
+    await refreshAll();
+  } catch (_) {
+    feedback.textContent = "Error de conexión con el servidor.";
+    feedback.className = "feedback err";
+  }
+});
+$("btn-refresh-tournaments").addEventListener("click", refreshTournaments);
 $("moves-box").addEventListener("click", e => {
   const cell = e.target.closest("[data-ply]");
   if (cell && cell.dataset.ply) stepPly(Number(cell.dataset.ply), true);

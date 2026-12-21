@@ -22,6 +22,7 @@
 - Hardware must match the chess position before external movement. Ambiguous capture, incomplete dragging, promotion require confirmation.
 - Only standard chess; Chess960 requires a separate castling mapping and tests.
 - Remote/Lichess orchestration is a first integration scaffold, not a certified fully recovered tournament session. Before unattended online games implement handshake, bidirectional move acknowledgements and resynchronization against the external authority (remote topic sequences are already persisted).
+- The Azure CloudHub persists tournaments alongside its existing users, games and sessions in `cloud_server_state.json`; knockout brackets advance only after decisive results, while round-robin schedules are launched one round at a time. Game clocks are decremented by the cloud server and their remaining times are returned with game details.
 
 ## Non-goals and constraints
 

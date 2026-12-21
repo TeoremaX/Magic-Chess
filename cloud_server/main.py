@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import copy
 import hashlib
 import hmac
 import json
@@ -46,6 +47,7 @@ MAX_SESSIONS_PER_USER = int(os.getenv("CLOUD_MAX_SESSIONS_PER_USER", "5"))
 DEFAULT_ELO = 1200
 K_FACTOR = 32
 BOT_MIN_DELAY_SEC = 0.45
+TOURNAMENT_TIME_CONTROLS = {180, 300, 600, 1200}
 
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{2,24}$")
 PROMO_MAP = {
@@ -680,6 +682,7 @@ class CloudHub:
         self.boards: dict[str, dict] = {}
         self.queue: list[str] = []
         self.games: dict[str, dict] = {}
+        self.tournaments: dict[str, dict] = {}
         self.users: dict[str, dict] = {}
         self.sessions: dict[str, dict] = {}
         self.mqtt_connected = False
@@ -772,13 +775,31 @@ class CloudHub:
                     "draw_offer_by": g.get("draw_offer_by") if status == "active" else None,
                     "last_move_at": g.get("last_move_at", g.get("created_at", 0)),
                     "time_control_sec": g.get("time_control_sec", 600),
+                    "white_time_left": float(g.get("white_time_left", g.get("time_control_sec", 600))),
+                    "black_time_left": float(g.get("black_time_left", g.get("time_control_sec", 600))),
+                    "clock_started_at": float(g.get("clock_started_at", g.get("last_move_at", g.get("created_at", now_load)))),
+                    "tournament_id": g.get("tournament_id"),
+                    "tournament_round": g.get("tournament_round"),
                     "created_at": g.get("created_at", 0),
                 }
+            for tid, tournament in data.get("tournaments", {}).items():
+                if isinstance(tournament, dict):
+                    self.tournaments[tid] = copy.deepcopy(tournament)
+            for game in self.games.values():
+                if game.get("status") == "finished" and game.get("tournament_id"):
+                    self._on_game_finished_locked(game)
         except Exception as exc:
             LOG.warning("No se pudo cargar estado previo: %s", exc)
 
     def _save(self):
         try:
+            tournament_game_ids = {
+                match.get("game_id")
+                for tournament in self.tournaments.values()
+                for round_data in tournament.get("rounds", [])
+                for match in round_data.get("matches", [])
+                if match.get("game_id")
+            }
             recent_games = dict(
                 sorted(
                     self.games.items(),
@@ -786,6 +807,9 @@ class CloudHub:
                     reverse=True,
                 )[:MAX_SAVED_GAMES]
             )
+            for game_id in tournament_game_ids:
+                if game_id in self.games:
+                    recent_games[game_id] = self.games[game_id]
             now_save = int(time.time())
             self.sessions = {
                 k: v for k, v in self.sessions.items()
@@ -806,6 +830,7 @@ class CloudHub:
                         "games": recent_games,
                         "users": self.users,
                         "sessions": self.sessions,
+                        "tournaments": self.tournaments,
                     },
                     separators=(",", ":"),
                     ensure_ascii=False,
@@ -1278,6 +1303,308 @@ class CloudHub:
         self.bots.schedule_if_needed(game_id)
         return result
 
+    def create_tournament(
+        self,
+        name: str,
+        tournament_format: str,
+        time_control_sec: int,
+        created_by: str,
+    ) -> dict:
+        clean_name = (name or "").strip()[:64]
+        clean_format = (tournament_format or "").strip().lower()
+        if not clean_name:
+            raise ValueError("El nombre del torneo es obligatorio")
+        if clean_format not in {"knockout", "rounds"}:
+            raise ValueError("El formato debe ser 'knockout' o 'rounds'")
+        if time_control_sec not in TOURNAMENT_TIME_CONTROLS:
+            raise ValueError("Control de tiempo no válido; usa 180, 300, 600 o 1200 segundos")
+
+        with self.lock:
+            tournament_id = f"tournament-{uuid4().hex[:8]}"
+            tournament = {
+                "tournament_id": tournament_id,
+                "name": clean_name,
+                "format": clean_format,
+                "time_control_sec": time_control_sec,
+                "status": "draft",
+                "participants": [],
+                "rounds": [],
+                "created_by": created_by,
+                "created_at": int(time.time()),
+            }
+            self.tournaments[tournament_id] = tournament
+            self._save()
+            return copy.deepcopy(tournament)
+
+    def _tournament_owner_locked(self, tournament: dict, token: str | None) -> bool:
+        user = self._get_user_by_token_locked(token)
+        return bool(user and user["user_key"] == tournament.get("created_by"))
+
+    def _participant_account_key_locked(self, participant_id: str) -> str:
+        if participant_id.startswith("web:"):
+            user = self.users.get(participant_id.lower())
+            if not user or user.get("auth_type") != "web":
+                raise ValueError("No existe esa cuenta web")
+            return user["user_key"]
+        if participant_id.startswith("srv_bot_"):
+            preset_id = participant_id[len("srv_bot_"):]
+            if preset_id not in BOT_PRESETS_BY_ID:
+                raise ValueError("Bot del servidor no válido")
+            return self._resolve_account_locked(participant_id, participant_id)["user_key"]
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", participant_id):
+            raise ValueError("Identificador de participante no válido")
+        linked = self._find_linked_user_locked(participant_id)
+        if linked:
+            return linked["user_key"]
+        name = self.boards.get(participant_id, {}).get("player_name", participant_id)
+        return self._resolve_account_locked(participant_id, name)["user_key"]
+
+    def add_tournament_participant(
+        self,
+        tournament_id: str,
+        participant_id: str | None,
+        token: str | None,
+    ) -> dict:
+        with self.lock:
+            tournament = self.tournaments.get(tournament_id)
+            if not tournament:
+                raise KeyError("Torneo no encontrado")
+            user = self._get_user_by_token_locked(token)
+            is_owner = self._tournament_owner_locked(tournament, token)
+            if participant_id is None:
+                if not user or user.get("auth_type") != "web":
+                    raise PermissionError("Inicia sesión para apuntarte al torneo")
+                clean_id = user["user_key"]
+            else:
+                clean_id = participant_id.strip()
+                if clean_id.lower().startswith("web:"):
+                    clean_id = clean_id.lower()
+                if not is_owner:
+                    linked = self._find_linked_user_locked(clean_id)
+                    is_self = bool(
+                        user
+                        and (
+                            clean_id == user["user_key"]
+                            or (linked and linked["user_key"] == user["user_key"])
+                        )
+                    )
+                    if not is_self:
+                        raise PermissionError("Solo el creador puede añadir a otros participantes")
+
+            if tournament["status"] != "draft":
+                raise RuntimeError("No se pueden cambiar participantes después de iniciar el torneo")
+            if clean_id.startswith("srv_bot_") and not is_owner:
+                raise PermissionError("Solo el creador puede añadir bots")
+            account_key = self._participant_account_key_locked(clean_id)
+            if any(
+                participant == clean_id
+                or self._participant_account_key_locked(participant) == account_key
+                for participant in tournament["participants"]
+            ):
+                raise ValueError("Ese jugador ya participa en el torneo")
+            if tournament["format"] == "knockout" and len(tournament["participants"]) >= 16:
+                raise ValueError("El cuadro admite como máximo 16 participantes")
+
+            tournament["participants"].append(clean_id)
+            self._save()
+            return copy.deepcopy(tournament)
+
+    def _round_robin_pairings(self, participants: list[str], round_number: int) -> list[tuple[str | None, str | None]]:
+        players: list[str | None] = list(participants)
+        if len(players) % 2:
+            players.append(None)
+        rotating = players[1:]
+        shift = (round_number - 1) % len(rotating)
+        if shift:
+            rotating = rotating[-shift:] + rotating[:-shift]
+        players = [players[0], *rotating]
+        return [
+            (players[index], players[-index - 1])
+            for index in range(len(players) // 2)
+        ]
+
+    def _round_robin_round_count(self, participant_count: int) -> int:
+        slots = participant_count + participant_count % 2
+        return slots - 1
+
+    def start_tournament_round(self, tournament_id: str, token: str | None) -> dict:
+        schedule_bots: list[str] = []
+        with self.lock:
+            tournament = self.tournaments.get(tournament_id)
+            if not tournament:
+                raise KeyError("Torneo no encontrado")
+            for game in self.games.values():
+                if game.get("status") == "active":
+                    self._expire_clock_locked(game)
+            if not self._tournament_owner_locked(tournament, token):
+                raise PermissionError("Solo el creador puede lanzar rondas")
+            if tournament["status"] == "finished":
+                raise RuntimeError("El torneo ya ha terminado")
+
+            participants = list(tournament["participants"])
+            tournament_format = tournament["format"]
+            rounds = tournament["rounds"]
+            if rounds and rounds[-1].get("status") != "finished":
+                raise RuntimeError("La ronda actual aún tiene partidas activas")
+
+            if tournament_format == "knockout":
+                if not rounds:
+                    if len(participants) not in (4, 8, 16):
+                        raise ValueError("Un cuadro necesita exactamente 4, 8 o 16 participantes")
+                else:
+                    previous_matches = rounds[-1]["matches"]
+                    winners = [match.get("winner_id") for match in previous_matches]
+                    if not all(winners):
+                        raise RuntimeError("La ronda tiene partidas sin ganador; no se puede avanzar el cuadro")
+                    participants = winners
+                    if len(participants) == 1:
+                        tournament["winner_id"] = participants[0]
+                        tournament["status"] = "finished"
+                        self._save()
+                        return copy.deepcopy(tournament)
+                    if len(participants) % 2:
+                        raise RuntimeError("El cuadro quedó en un estado no válido")
+            else:
+                if len(participants) < 2:
+                    raise ValueError("Se necesitan al menos 2 participantes")
+                round_number = len(rounds) + 1
+                if round_number > self._round_robin_round_count(len(participants)):
+                    self._finish_rounds_tournament_locked(tournament)
+                    self._save()
+                    return copy.deepcopy(tournament)
+
+            active_participants = {
+                participant
+                for game in self.games.values()
+                if game.get("status") == "active"
+                for participant in (game.get("white_board_id"), game.get("black_board_id"))
+            }
+            if any(participant in active_participants for participant in participants):
+                raise RuntimeError("Un participante ya tiene otra partida activa")
+
+            round_number = len(rounds) + 1
+            match_pairs = (
+                list(zip(participants[::2], participants[1::2]))
+                if tournament_format == "knockout"
+                else self._round_robin_pairings(participants, round_number)
+            )
+            round_data = {
+                "round_number": round_number,
+                "status": "active",
+                "matches": [],
+            }
+            for white_id, black_id in match_pairs:
+                if white_id is None or black_id is None:
+                    participant = white_id or black_id
+                    round_data["matches"].append({
+                        "game_id": None,
+                        "white_id": participant,
+                        "black_id": None,
+                        "winner_id": participant,
+                        "status": "bye",
+                    })
+                    continue
+                result = self._create_match(
+                    white_id,
+                    black_id,
+                    time_control_sec=tournament["time_control_sec"],
+                    fixed_colors=True,
+                    tournament_id=tournament_id,
+                    tournament_round=round_number,
+                )
+                game_id = result["game"]["game_id"]
+                round_data["matches"].append({
+                    "game_id": game_id,
+                    "white_id": white_id,
+                    "black_id": black_id,
+                    "winner_id": None,
+                    "status": "active",
+                })
+                schedule_bots.append(game_id)
+
+            round_data["status"] = (
+                "finished"
+                if all(match["status"] != "active" for match in round_data["matches"])
+                else "active"
+            )
+            rounds.append(round_data)
+            tournament["status"] = "active"
+            self._save()
+            response = copy.deepcopy(tournament)
+
+        for game_id in schedule_bots:
+            self.bots.schedule_if_needed(game_id)
+        return response
+
+    def _on_game_finished_locked(self, game: dict):
+        tournament_id = game.get("tournament_id")
+        tournament = self.tournaments.get(tournament_id)
+        if not tournament:
+            return
+        winner_id = None
+        if game.get("result") == "1-0":
+            winner_id = game["white_board_id"]
+        elif game.get("result") == "0-1":
+            winner_id = game["black_board_id"]
+
+        for round_data in tournament.get("rounds", []):
+            for match in round_data.get("matches", []):
+                if match.get("game_id") != game["game_id"]:
+                    continue
+                match["status"] = "finished"
+                match["winner_id"] = winner_id
+                match["result"] = game.get("result")
+                match["result_reason"] = game.get("result_reason")
+                round_data["status"] = (
+                    "finished"
+                    if all(item.get("status") in ("finished", "bye") for item in round_data["matches"])
+                    else "active"
+                )
+                break
+
+        if tournament["format"] == "knockout":
+            latest_round = tournament.get("rounds", [])[-1] if tournament.get("rounds") else {}
+            if (
+                latest_round.get("status") == "finished"
+                and len(latest_round.get("matches", [])) == 1
+                and latest_round["matches"][0].get("winner_id")
+            ):
+                tournament["winner_id"] = latest_round["matches"][0]["winner_id"]
+                tournament["status"] = "finished"
+        elif (
+            tournament.get("rounds")
+            and len(tournament["rounds"]) >= self._round_robin_round_count(len(tournament["participants"]))
+            and all(item.get("status") == "finished" for item in tournament["rounds"])
+        ):
+            self._finish_rounds_tournament_locked(tournament)
+
+    def _finish_rounds_tournament_locked(self, tournament: dict):
+        scores = {participant: 0.0 for participant in tournament["participants"]}
+        for round_data in tournament.get("rounds", []):
+            for match in round_data.get("matches", []):
+                winner = match.get("winner_id")
+                if match.get("status") == "bye" and winner in scores:
+                    scores[winner] += 1.0
+                    continue
+                game = self.games.get(match.get("game_id"))
+                if not game:
+                    continue
+                if game.get("result") == "1-0":
+                    scores[game["white_board_id"]] += 1.0
+                elif game.get("result") == "0-1":
+                    scores[game["black_board_id"]] += 1.0
+                elif game.get("result") == "1/2-1/2":
+                    scores[game["white_board_id"]] += 0.5
+                    scores[game["black_board_id"]] += 0.5
+        top_score = max(scores.values(), default=0.0)
+        leaders = [participant for participant, score in scores.items() if score == top_score]
+        tournament["standings"] = [
+            {"participant_id": participant, "points": score}
+            for participant, score in sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+        ]
+        tournament["winner_id"] = leaders[0] if len(leaders) == 1 else None
+        tournament["status"] = "finished"
+
     def _create_match(
         self,
         board_a: str,
@@ -1285,6 +1612,8 @@ class CloudHub:
         time_control_sec: int = 600,
         fixed_colors: bool = False,
         bot_level: str | None = None,
+        tournament_id: str | None = None,
+        tournament_round: int | None = None,
     ) -> dict:
         if fixed_colors:
             white_id, black_id = board_a, board_b
@@ -1293,7 +1622,8 @@ class CloudHub:
 
         game_id = f"game-{uuid4().hex[:8]}"
         board = chess.Board()
-        now = int(time.time())
+        now_float = time.time()
+        now = int(now_float)
 
         white_name_raw = self.boards.get(white_id, {}).get("player_name", white_id)
         black_name_raw = self.boards.get(black_id, {}).get("player_name", black_id)
@@ -1336,6 +1666,11 @@ class CloudHub:
             "draw_offer_by": None,
             "last_move_at": now,
             "time_control_sec": time_control_sec,
+            "white_time_left": float(time_control_sec),
+            "black_time_left": float(time_control_sec),
+            "clock_started_at": now_float,
+            "tournament_id": tournament_id,
+            "tournament_round": tournament_round,
             "created_at": now,
         }
         self.games[game_id] = game
@@ -1425,7 +1760,62 @@ class CloudHub:
                 self.boards[bid]["game_id"] = None
                 self.boards[bid]["last_seen"] = now
 
+    def _clock_snapshot_locked(self, game: dict, now: float | None = None) -> tuple[float, float]:
+        white_left = float(game.get("white_time_left", game.get("time_control_sec", 600)))
+        black_left = float(game.get("black_time_left", game.get("time_control_sec", 600)))
+        if game.get("status") == "active":
+            current_time = time.time() if now is None else now
+            elapsed = max(0.0, current_time - float(game.get("clock_started_at", current_time)))
+            if game.get("turn") == "white":
+                white_left = max(0.0, white_left - elapsed)
+            else:
+                black_left = max(0.0, black_left - elapsed)
+        return white_left, black_left
+
+    def tick_clocks(self):
+        with self.lock:
+            for game in self.games.values():
+                if game.get("status") == "active":
+                    self._expire_clock_locked(game)
+
+    def _expire_clock_locked(self, game: dict, now: float | None = None) -> bool:
+        if game.get("status") != "active":
+            return False
+        current_time = time.time() if now is None else now
+        turn = game.get("turn", "white")
+        time_key = "white_time_left" if turn == "white" else "black_time_left"
+        elapsed = max(0.0, current_time - float(game.get("clock_started_at", current_time)))
+        remaining = max(0.0, float(game.get(time_key, game.get("time_control_sec", 600))) - elapsed)
+        game[time_key] = remaining
+        game["clock_started_at"] = current_time
+        if remaining > 0:
+            return False
+
+        now_int = int(current_time)
+        game["status"] = "finished"
+        game["result"] = "0-1" if turn == "white" else "1-0"
+        game["result_reason"] = "Tiempo agotado"
+        game["last_move_at"] = now_int
+        game["draw_offer_by"] = None
+        self._apply_elo_locked(game)
+        self._release_boards_locked(game, now_int)
+        self._on_game_finished_locked(game)
+        self._save()
+        self.mqtt.publish(
+            f"magic/v2/games/{game['game_id']}/events",
+            json.dumps({
+                "event_type": "game_over",
+                "game_id": game["game_id"],
+                "board_id": game["white_board_id"] if turn == "white" else game["black_board_id"],
+                "result": game["result"],
+                "reason": game["result_reason"],
+            }),
+            qos=1,
+        )
+        return True
+
     def _game_summary(self, g: dict) -> dict:
+        white_time_left, black_time_left = self._clock_snapshot_locked(g)
         return {
             "game_id": g["game_id"],
             "white_board_id": g["white_board_id"],
@@ -1454,6 +1844,9 @@ class CloudHub:
             "draw_offer_by": g.get("draw_offer_by"),
             "last_move_at": g.get("last_move_at", g.get("created_at", 0)),
             "time_control_sec": g.get("time_control_sec", 600),
+            "white_time_left": white_time_left,
+            "black_time_left": black_time_left,
+            "tournament_id": g.get("tournament_id"),
             "created_at": g.get("created_at", 0),
         }
 
@@ -1464,17 +1857,23 @@ class CloudHub:
                 legal = [m.uci() for m in chess.Board(g["fen"]).legal_moves]
             except Exception:
                 legal = []
+        white_time_left, black_time_left = self._clock_snapshot_locked(g)
         return {
             **g,
+            "white_time_left": white_time_left,
+            "black_time_left": black_time_left,
             "move_count": len(g.get("moves", [])),
             "legal_moves": legal,
         }
 
     def _apply_move_locked(self, game: dict, sender_board_id: str, uci: str, board: chess.Board, move: chess.Move) -> dict:
+        now_float = time.time()
+        if self._expire_clock_locked(game, now_float):
+            return self._game_detail(game)
         san = board.san(move)
         board.push(move)
 
-        now = int(time.time())
+        now = int(now_float)
         new_fen = board.fen()
         game["moves"].append(uci)
         game.setdefault("san_moves", []).append(san)
@@ -1484,6 +1883,7 @@ class CloudHub:
         game["in_check"] = board.is_check()
         game["last_move"] = uci
         game["last_move_at"] = now
+        game["clock_started_at"] = now_float
         game["draw_offer_by"] = None
 
         if sender_board_id in self.boards:
@@ -1516,6 +1916,7 @@ class CloudHub:
         if game["status"] == "finished":
             self._apply_elo_locked(game)
             self._release_boards_locked(game, now)
+            self._on_game_finished_locked(game)
 
         self._save()
         LOG.info("[%s] %s juega %s (%s)", game["game_id"], sender_board_id, san, uci)
@@ -1545,6 +1946,8 @@ class CloudHub:
                 raise KeyError("Partida no encontrada")
             if game["status"] != "active":
                 raise RuntimeError("La partida ya ha terminado")
+            if self._expire_clock_locked(game):
+                raise RuntimeError("Se agotó el tiempo de la partida")
 
             board = chess.Board(game["fen"])
             expected_board = game["white_board_id"] if board.turn == chess.WHITE else game["black_board_id"]
@@ -1562,7 +1965,10 @@ class CloudHub:
                 raise ValueError(f"Jugada ilegal: {clean_uci}")
 
             atomic = build_atomic_actions(board, move)
+            move_count = len(game["moves"])
             detail = self._apply_move_locked(game, clean_bid, clean_uci, board, move)
+            if len(game["moves"]) == move_count:
+                raise RuntimeError("Se agotó el tiempo de la partida")
             ply = len(game["moves"])
 
             payload: dict = {
@@ -1590,6 +1996,8 @@ class CloudHub:
                 raise KeyError("Partida no encontrada")
             if game["status"] != "active":
                 raise RuntimeError("La partida ya ha terminado")
+            if self._expire_clock_locked(game):
+                raise RuntimeError("Se agotó el tiempo de la partida")
 
             if clean_bid not in (game["white_board_id"], game["black_board_id"]):
                 raise PermissionError("No participas en esta partida")
@@ -1612,6 +2020,7 @@ class CloudHub:
             res_code = game["result"]
             res_reason = game["result_reason"]
             self._release_boards_locked(game, now)
+            self._on_game_finished_locked(game)
             self._save()
             detail = self._game_detail(game)
 
@@ -1641,6 +2050,8 @@ class CloudHub:
                 raise KeyError("Partida no encontrada")
             if game["status"] != "active":
                 raise RuntimeError("La partida ya ha terminado")
+            if self._expire_clock_locked(game):
+                raise RuntimeError("Se agotó el tiempo de la partida")
             if clean_bid not in (game["white_board_id"], game["black_board_id"]):
                 raise PermissionError("No participas en esta partida")
             if not self._authorize_seat_locked(game, clean_bid, token):
@@ -1667,6 +2078,7 @@ class CloudHub:
                         game["last_move_at"] = now
                         self._apply_elo_locked(game)
                         self._release_boards_locked(game, now)
+                        self._on_game_finished_locked(game)
                         self._save()
                         detail = self._game_detail(game)
                         detail["draw_status"] = "accepted"
@@ -1701,6 +2113,8 @@ class CloudHub:
                 raise KeyError("Partida no encontrada")
             if game["status"] != "active":
                 raise RuntimeError("La partida ya ha terminado")
+            if self._expire_clock_locked(game):
+                raise RuntimeError("Se agotó el tiempo de la partida")
             if clean_bid not in (game["white_board_id"], game["black_board_id"]):
                 raise PermissionError("No participas en esta partida")
             if not self._authorize_seat_locked(game, clean_bid, token):
@@ -1721,6 +2135,7 @@ class CloudHub:
                 game["last_move_at"] = now
                 self._apply_elo_locked(game)
                 self._release_boards_locked(game, now)
+                self._on_game_finished_locked(game)
                 mqtt_event = {"event_type": "game_over", "game_id": game_id, "board_id": clean_bid, "result": "1/2-1/2", "reason": "Tablas por acuerdo"}
             else:
                 ev = "draw_cancelled" if offer_by == clean_bid else "draw_declined"
@@ -1749,6 +2164,8 @@ class CloudHub:
         with self.lock:
             game = self.games.get(game_id)
             if not game or game["status"] != "active":
+                return
+            if self._expire_clock_locked(game):
                 return
             if game["moves"] and game["moves"][-1] == uci:
                 return
@@ -1948,6 +2365,18 @@ class DrawOfferRequest(BaseModel):
 class DrawRespondRequest(BaseModel):
     board_id: str | None = None
     accept: bool
+
+
+class TournamentCreateRequest(BaseModel):
+    name: str
+    format: str
+    time_control_sec: int
+
+
+class TournamentJoinRequest(BaseModel):
+    participant_id: str | None = None
+
+
 DASHBOARD_HTML_FILE = Path(__file__).with_name("dashboard.html")
 DASHBOARD_HTML = DASHBOARD_HTML_FILE.read_text(encoding="utf-8")
 
@@ -1959,6 +2388,7 @@ def index():
 
 @app.get("/api/health")
 def health():
+    hub.tick_clocks()
     with hub.lock:
         return {
             "status": "ok",
@@ -1980,6 +2410,7 @@ def list_bots():
 
 @app.get("/api/lobby")
 def lobby():
+    hub.tick_clocks()
     with hub.lock:
         ordered = sorted(
             hub.games.values(),
@@ -1998,6 +2429,81 @@ def lobby():
 @app.get("/api/leaderboard")
 def leaderboard():
     return hub.get_leaderboard()
+
+
+@app.get("/api/tournaments")
+def list_tournaments():
+    hub.tick_clocks()
+    with hub.lock:
+        tournaments = sorted(
+            hub.tournaments.values(),
+            key=lambda tournament: tournament.get("created_at", 0),
+            reverse=True,
+        )
+        return {"tournaments": copy.deepcopy(tournaments)}
+
+
+@app.get("/api/tournaments/{tournament_id}")
+def get_tournament(tournament_id: str):
+    hub.tick_clocks()
+    with hub.lock:
+        tournament = hub.tournaments.get(tournament_id)
+        if not tournament:
+            raise HTTPException(status_code=404, detail="Torneo no encontrado")
+        return copy.deepcopy(tournament)
+
+
+@app.post("/api/tournaments")
+def post_tournament(req: TournamentCreateRequest, authorization: str | None = Header(default=None)):
+    user = hub.get_user_by_token(extract_bearer_token(authorization))
+    if not user:
+        raise HTTPException(status_code=401, detail="Inicia sesión para crear un torneo")
+    try:
+        return hub.create_tournament(req.name, req.format, req.time_control_sec, user["user_key"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/tournaments/{tournament_id}/join")
+def join_tournament(
+    tournament_id: str,
+    req: TournamentJoinRequest | None = None,
+    authorization: str | None = Header(default=None),
+):
+    try:
+        return hub.add_tournament_participant(
+            tournament_id,
+            req.participant_id if req else None,
+            extract_bearer_token(authorization),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/tournaments/{tournament_id}/start_round")
+def start_tournament_round(
+    tournament_id: str,
+    authorization: str | None = Header(default=None),
+):
+    try:
+        return hub.start_tournament_round(
+            tournament_id,
+            extract_bearer_token(authorization),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/auth/register")
@@ -2174,6 +2680,7 @@ def get_game(game_id: str):
         game = hub.games.get(game_id)
         if not game:
             raise HTTPException(status_code=404, detail="Partida no encontrada")
+        hub._expire_clock_locked(game)
         return hub._game_detail(game)
 
 
