@@ -1,4 +1,4 @@
-"""Optional local Marlin bridge. The vision referee is the only chess authority.
+"""Optional local Marlin/Klipper bridge. The vision referee is the only chess authority.
 
 No implicit serial connection, homing or movement at startup. A calibrated
 profile and an explicit arm/home request are required; dry-run never sends G-code.
@@ -18,6 +18,14 @@ from server_python.path_planner import plan_actions, PathUnavailable
 from server_python.printer_driver import MarlinPrinter, PrinterError
 from interop import make_event
 import chess
+from urllib.parse import urlparse
+from dotenv import dotenv_values
+from klipper_backend.config import settings_from_mapping
+from klipper_backend.printer_driver import KlipperPrinter
+from klipper_backend.path_planner import (
+    plan_actions as klipper_plan_actions, PathUnavailable as KlipperPathUnavailable,
+    GRAVEYARD_CAPTURE_CAPACITY, INITIAL_RESERVE_PIECE_TYPES, INITIAL_RESERVE_COLORS,
+)
 
 
 class CalibratedMarlin(MarlinPrinter):
@@ -73,34 +81,130 @@ def profile(data):
     return p
 
 
+def klipper_settings(path):
+    # The teammate's measured configuration is copied locally, never committed.
+    # Require explicit operator attestation in that file; don't enable motion
+    # because a sample/default profile happens to parse.
+    if not path or not Path(path).is_file():
+        raise ValueError("Falta VISION_KLIPPER_ENV: archivo .env calibrado de la impresora")
+    values = {k: v for k, v in dotenv_values(path, interpolate=False).items()
+              if k.startswith("MAGIC_") and v is not None}
+    if values.get("MAGIC_MOTION_CALIBRATED", "").lower() not in ("1", "true", "yes"):
+        raise ValueError("La calibracion fisica debe estar verificada (MAGIC_MOTION_CALIBRATED=1)")
+    if not values.get("MAGIC_MOONRAKER_URL"):
+        raise ValueError("Falta MAGIC_MOONRAKER_URL del controlador real")
+    # The teammate's Settings defaults and local overrides are kept exactly;
+    # do not require the operator to reenter values already calibrated there.
+    # Game identity is owned by Vision, not the standalone server.
+    values["MAGIC_MODE"] = "local"
+    p = settings_from_mapping(values)
+    url = urlparse(p.moonraker_url)
+    if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.query or url.fragment:
+        raise ValueError("MAGIC_MOONRAKER_URL debe ser la raiz HTTP(S) de Moonraker")
+    if not p.printer_enabled or not p.motion_calibrated or p.actuator_type != "static_fork":
+        raise ValueError("Klipper requiere la horquilla calibrada y MAGIC_PRINTER_ENABLED=1")
+    return p
+
+
+def plan_klipper(p, board, move, slot, inventory):
+    actions = make_event(board, move, 'robot')['atomic_actions']
+    promotion_piece = None
+    reserve = None
+    if move.promotion:
+        if p.promotion_auto_enabled:
+            piece = chess.Piece(move.promotion, board.turn).symbol()
+            stock = {k: chess.Piece(chess.PIECE_NAMES.index(v), INITIAL_RESERVE_COLORS[k]=="white").symbol()
+                     for k,v in INITIAL_RESERVE_PIECE_TYPES.items()}
+            stock.update(inventory)
+            reserve = next((k for k,v in sorted(stock.items()) if v==piece), None)
+            promotion_piece = chess.piece_name(move.promotion)
+        if reserve is None:
+            raise PathUnavailable("Coronacion: no hay reserva fisica confirmada; sustituye la pieza manualmente")
+    try:
+        cmds = klipper_plan_actions(
+            actions, {chess.square_name(s) for s in board.piece_map()},
+            allow_offboard=p.allow_offboard, overhead=True,
+            available_graveyard_slots=list(range(slot, GRAVEYARD_CAPTURE_CAPACITY)),
+            cell_size_mm=p.cell_size_mm, cell_size_x_mm=p.effective_cell_size_x_mm,
+            cell_size_y_mm=p.effective_cell_size_y_mm, origin_x_mm=p.board_origin_x_mm,
+            origin_y_mm=p.board_origin_y_mm, board_color=p.board_color,
+            board_z_row1_mm=p.effective_z_grab_height,
+            board_z_delta_rank8_mm=p.board_z_delta_rank8_mm,
+            graveyard_z_mm=p.graveyard_z_mm, graveyard_first_x_mm=p.graveyard_first_x_mm,
+            graveyard_step_x_mm=p.graveyard_step_x_mm, graveyard_columns=p.graveyard_columns,
+            graveyard_rows=p.graveyard_rows, graveyard_side=p.graveyard_side,
+            board_border_y_mm=p.board_border_y_mm, graveyard_gap_y_mm=p.graveyard_gap_y_mm,
+            graveyard_step_y_mm=p.graveyard_step_y_mm, graveyard_piece_radius_mm=p.graveyard_piece_radius_mm,
+            graveyard_row_y_mm=(p.graveyard_row1_y_mm,p.graveyard_row2_y_mm,p.graveyard_row3_y_mm),
+            fork_approach_mm=p.fork_approach_mm, fork_release_retreat_y_mm=p.fork_release_retreat_y_mm,
+            x_min_mm=p.motion_x_min_mm, x_max_mm=p.motion_x_max_mm,
+            y_min_mm=p.motion_y_min_mm, y_max_mm=p.motion_y_max_mm,
+            promotion_piece=promotion_piece, promotion_reserve_slot=reserve)
+        # Reuse the exact teammate transfer algorithm with a no-op transport:
+        # check every approach, retraction, height and final camera park before
+        # any physical command is sent (also on multi-transfer captures/castling).
+        preview = KlipperPrinter(p)
+        preview.send_gcode = lambda *a, **kw: None
+        for i, cmd in enumerate(cmds):
+            preview.execute_transfer(cmd["waypoints"], park_after=i==len(cmds)-1)
+    except (KlipperPathUnavailable, RuntimeError) as exc:
+        raise PathUnavailable(str(exc)) from exc
+    return cmds, len(actions["removals"])
+
+
+def reserve_klipper_inventory(inventory, board, move, commands):
+    # Persist slots before dispatch. Never reuse an uncertain capture or reserve.
+    removals = iter(make_event(board,move,'robot')['atomic_actions']['removals'])
+    for cmd in commands:
+        if cmd['action']=='capture':
+            piece = board.piece_at(chess.parse_square(next(removals)['at']))
+            inventory[cmd['waypoints'][-1]['slot']] = piece.symbol()
+        elif cmd['action']=='promotion_pawn':
+            inventory[cmd['waypoints'][-1]['slot']] = board.piece_at(move.from_square).symbol()
+
+
 class RobotBridge:
-    def __init__(self, mode='off', settings=None, factory=CalibratedMarlin):
-        if mode not in ('off','dry-run','serial'):
-            raise ValueError("VISION_PRINTER_MODE: off, dry-run o serial")
-        self.mode=mode;self.settings=settings;self.factory=factory
+    def __init__(self, mode='off', settings=None, factory=None):
+        if mode not in ('off','dry-run','serial','klipper'):
+            raise ValueError("VISION_PRINTER_MODE: off, dry-run, serial o klipper")
+        self.mode=mode;self.settings=settings;self.factory=factory or (KlipperPrinter if mode=='klipper' else CalibratedMarlin);self.inventory={}
         self.armed=False;self.printer=None;self.future=None;self.note=''
-        self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='vision-marlin') if mode!='off' else None
+        self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='vision-printer') if mode!='off' else None
         if mode!='off' and settings is None:raise ValueError("Falta perfil de impresora calibrado")
         if mode=='serial' and (not settings.serial_calibrated or settings.actuator_type!='static_fork' or not settings.printer_port or not isinstance(settings.printer_baud,int) or settings.printer_baud<=0):
             raise ValueError('Configura perfil serial calibrado, horquilla pasiva, puerto y baudrate reales')
+
+        if mode=='klipper' and (not settings.motion_calibrated or not settings.printer_enabled
+                                or settings.actuator_type!='static_fork'):
+            raise ValueError("Activa solo el montaje Klipper/horquilla calibrado")
+
+    @property
+    def real(self):
+        return self.mode in ('serial','klipper')
 
     @classmethod
     def from_env(cls):
         mode=os.getenv('VISION_PRINTER_MODE','off')
         if mode=='off':return cls()
+        if mode=='klipper':return cls(mode,klipper_settings(os.getenv('VISION_KLIPPER_ENV','')))
         return cls(mode,profile(json.loads(Path(os.environ['VISION_PRINTER_PROFILE']).read_text(encoding='utf-8'))))
 
     def arm(self):
         if self.mode=='off' or self.armed or self.future is not None:
             raise ValueError("Impresora no disponible para armar")
         def home():
-            if self.mode=='serial':
+            if self.real:
                 if self.printer is None:self.printer=self.factory(self.settings)
-                self.printer.home()
+                if self.mode=='klipper':
+                    # Read only; the teammate forbids automatic homing.
+                    self.printer.verify_homed_axes()
+                else:self.printer.home()
             return 'home'
         self.future=self.executor.submit(home)
 
     def plan(self,board,move,slot):
+        if self.mode=='klipper':
+            return plan_klipper(self.settings,board,move,slot,self.inventory)
         if move.promotion:
             raise PathUnavailable("Coronacion: sustituye la pieza manualmente")
         p=self.settings
@@ -118,13 +222,18 @@ class RobotBridge:
                 if p.actuator_type=='static_fork':check_xy(p,x-p.fork_slide_x_mm,y-p.fork_slide_y_mm)
         return cmds, len(actions['removals'])
 
+    def reserve(self,board,move,commands):
+        if self.mode=='klipper':
+            reserve_klipper_inventory(self.inventory,board,move,commands)
+
     def start(self,commands):
         if not self.armed or self.future is not None:
             raise ValueError("Impresora no armada o ocupada")
         if not commands:raise ValueError("Plan de movimiento vacio")
         def execute():
-            if self.mode=='serial':
+            if self.real:
                 for i,cmd in enumerate(commands):
+                    if self.mode=='klipper':self.printer.verify_homed_axes()
                     self.printer.execute_transfer(cmd['waypoints'],park_after=i==len(commands)-1)
             return 'transfer'
         self.future=self.executor.submit(execute)

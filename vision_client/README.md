@@ -296,3 +296,66 @@ si conservas una copia o un PGN.
 Para ejecutar las pruebas HTTP del archivo en el entorno de desarrollo, instala
 también pytest y httpx. Desde vision_client ejecuta
 `python -m pytest -q tests/test_game_archive.py` con server en PYTHONPATH.
+
+### Integración con la impresora Klipper de vuestro compañero
+
+La rama de visión incorpora el planificador y controlador Moonraker de
+`feat/nrf52840-serial-hmi` (42022ec6), sin modificar su servidor independiente.
+Vision conserva una única partida oficial. No ejecutes simultáneamente
+`server_python.main`, `test_horquilla.py` ni otra aplicación que ordene movimientos.
+
+1. En el PC de visión, edita `vision_client/server/.env` **sin perder sus
+   credenciales existentes**. Indica el archivo local con la misma calibración
+   `MAGIC_*` que vuestro compañero ha probado realmente (no subas ese archivo):
+   ```dotenv
+   VISION_PRINTER_MODE=klipper
+   VISION_KLIPPER_ENV=C:/Users/User/Documents/Magic-Chess/calibracion_pinza.env
+   VISION_PRINTER_VOICE_LOCAL=0
+   ```
+   La ruta es un ejemplo: usa la ruta real. Se exige `MAGIC_MOTION_CALIBRATED=1`
+   como atestación del operador y `MAGIC_MOONRAKER_URL` con la dirección real de
+   Moonraker. Se reutilizan las mismas constantes calibradas y overrides
+   de ese commit. Este modo admite la horquilla pasiva probada.
+2. Dejad Klipper listo con las referencias X/Y/Z establecidas manualmente
+   por quien conoce vuestro montaje. **Vision no manda G28 ni hace homing
+   automáticamente en modo Klipper.** Comprobad el alcance, el aparcado
+   para cámara y el cementerio; mantened una parada física accesible.
+3. Inicia Vision normalmente; en una partida local vacía pulsa **Armar /
+   verificar XYZ**. El servidor solo consulta Moonraker al armar y no mueve
+   el cabezal. Asegúrate de que la posición inicial, el cementerio y las
+   reservas coinciden con la realidad. Selecciona después Stockfish, Azure,
+   Lichess o MQTT remoto.
+4. Tu jugada física se valida como antes. El movimiento rival se ejecuta
+   sin pulsación ni dictado, con precomprobación visual en los modos con
+   cámara; en respaldo se confía en la colocación ya confirmada. Se espera
+   M400 y el aparcado para visión antes de registrar la jugada. No introduce
+   una confirmación visual posterior falsa. La cámara debe ver la posición
+   oficial correcta antes del siguiente movimiento en modos con visión.
+5. Opcional: `VISION_PRINTER_VOICE_LOCAL=1` hace que una jugada propia
+   dictada se mueva con la horquilla al autorizarla (modo asistido), o al
+   decir CONFIRMAR (respaldo). Solo se registra/envía tras finalizar la
+   tarea física. Una jugada hecha a mano no se repite con la impresora.
+6. Para cada nueva partida vacía el cementerio y repón las reservas
+   (si la promoción automática está activada); no dejes capturas manuales
+   en los huecos reservados por el robot. El inventario se guarda junto al
+   estado de Vision. Si se agotan las reservas, una maniobra está fuera
+   de los límites o no hay ruta válida, se indica reproducción manual
+   antes de enviar G-code. No se inventan alturas o trayectorias alternativas.
+
+Klipper se comprueba antes de cada transferencia, y el plan completo,
+incluidas aproximaciones, retirada lateral y aparcado, se valida previamente
+sin tráfico al controlador. Si se pierde la conexión o las referencias XYZ
+durante una orden, no se reenvía ni se registra como completada; inspecciona,
+desarma/recupera y resincroniza. M400 no prueba que una pieza permanezca en la
+pinza. Las dimensiones y holguras reales siguen siendo responsabilidad de la
+calibración física ya probada. No cambies los límites para evitar un rechazo
+sin que el operador pruebe antes la maniobra correspondiente.
+
+Con la geometría predeterminada del commit del compañero, la aproximación
+de 27.5 mm desde la primera fila física (centro Y=15 mm) puede salir del
+rango permitido. El plan completo se rechaza; no se cambia el sentido ni se
+acorta el recorrido automáticamente. Usad vuestra calibración real probada
+para esa fila; si no está validada, reproducid esa jugada a mano. Después de
+una partida con capturas o reservas usadas, al reiniciar Vision desarma el
+robot: volved al modo local vacío, despejad el cementerio y rearmad para
+una nueva partida automática.

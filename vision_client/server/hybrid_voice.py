@@ -181,6 +181,9 @@ class HybridVoice:
         if self.manual:
             self.prepare_manual('Comprueba '+self.proposed+'; di CONFIRMAR si es correcta');return
         if not self.synchronized():raise ValueError('Espera tablero sincronizado antes de autorizar')
+        if getattr(self.core,'robot_voice_local_enabled',lambda:False)():
+            self.core.schedule_local_voice_move(self.proposed)
+            return
         self.phase='physical';self.deadline=self.clock()+120;self.note='Mueve la pieza fisicamente; luego confirma'
     def choose(self,piece):
         self.refresh()
