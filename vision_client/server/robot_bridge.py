@@ -121,6 +121,7 @@ class RobotBridge:
     def start(self,commands):
         if not self.armed or self.future is not None:
             raise ValueError("Impresora no armada o ocupada")
+        if not commands:raise ValueError("Plan de movimiento vacio")
         def execute():
             if self.mode=='serial':
                 for i,cmd in enumerate(commands):

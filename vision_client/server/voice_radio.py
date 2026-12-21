@@ -1,6 +1,6 @@
 """BLE central. Guided firmware acknowledges actual PDM start before the speech cue."""
-import asyncio,logging,os,secrets,random
-from edge_voice.voice_ble_protocol import NAME,SERVICE,COMMAND,RESULT,command,decode
+import asyncio,logging,os,secrets,random,time
+from edge_voice.voice_ble_protocol import NAME,SERVICE,COMMAND,RESULT,command,decode,capture_duration
 LOG=logging.getLogger('uvicorn.error.vision.voice')
 
 def process_result(core,controller,ticket,event):
@@ -29,7 +29,7 @@ async def run(core,controller):
             await locked(controller.set_link,False,'Buscando MCVoice')
             device=await find(NAME,SERVICE,address)
             async with BleakClient(device,timeout=15) as client:
-                loop=asyncio.get_running_loop();pending={};guided=False
+                loop=asyncio.get_running_loop();pending={};guided=False;guided_seconds=3.0
                 def deliver(event):
                     pair=pending.get(event['request'])
                     if pair is None:return
@@ -38,7 +38,9 @@ async def run(core,controller):
                     if not target.done():target.set_result(event)
                 def receive(_,data):
                     e=decode(data)
-                    if e is not None:loop.call_soon_threadsafe(deliver,e)
+                    if e is not None:
+                        e['received_at']=time.monotonic()
+                        loop.call_soon_threadsafe(deliver,e)
                 await client.start_notify(RESULT,receive)
                 async def ask(op,ticket=None):
                     rid=secrets.randbelow(0xffffffff)+1
@@ -50,7 +52,9 @@ async def run(core,controller):
                             if start not in done:
                                 if future in done:return future.result()
                                 raise RuntimeError('No llego ACK de inicio PDM')
-                            if ticket is not None:await locked(controller.capture_started,ticket,3.0)
+                            if ticket is not None:
+                                ack=start.result()
+                                await locked(controller.capture_started,ticket,capture_duration(ack,guided_seconds),ack['received_at'])
                         elif ticket is not None:
                             # Legacy firmware: approximate start from GATT write; no artificial 800 ms delay.
                             await locked(controller.capture_started,ticket,1.5)
@@ -59,14 +63,14 @@ async def run(core,controller):
                         pending.pop(rid,None);start.cancel()
                         if not future.done():future.cancel()
                 async def health():
-                    nonlocal guided
+                    nonlocal guided,guided_seconds
                     st=await ask('s')
                     if st['kind']!=0 or not st['pdm'] or not st['model']:
                         raise RuntimeError('MCVoice sin microfono o modelo listo')
-                    guided=st['guided']
-                    await locked(controller.set_link,True,'MCVoice conectado; '+('captura guiada 3 s' if guided else 'firmware anterior 1.5 s'),guided)
+                    guided=st['guided'];guided_seconds=capture_duration(st)
+                    await locked(controller.set_link,True,'MCVoice conectado; '+(f'captura guiada {guided_seconds:g} s' if guided else 'firmware anterior 1.5 s'),guided,guided_seconds)
                 await health()
-                LOG.info('MCVoice BLE conectado: %s (%s)',device.address,'guiado 3 s' if guided else 'legado 1.5 s')
+                LOG.info('MCVoice BLE conectado: %s (%s)',device.address,f'guiado {guided_seconds:g} s' if guided else 'legado 1.5 s')
                 last_health=loop.time()
                 while client.is_connected and await locked(lambda:controller.mode)!='vision':
                     ticket=await locked(controller.claim)

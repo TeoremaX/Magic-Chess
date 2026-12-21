@@ -1,4 +1,4 @@
-import sys,unittest
+import sys,unittest,asyncio
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'server'))
@@ -25,4 +25,26 @@ class Tests(unittest.TestCase):
         from hardware_state import board_info
         s=dict(self.s,moves=['e2e4','e7e5','g1f3'],last='g1f3');self.assertEqual(board_info(s)[:3],('N','g1f3','ULTIMA'))
         s.update(expected='b8c6');self.assertEqual(board_info(s)[:3],('n','b8c6','RIVAL'))
+    def test_confirmed_move_feedback_for_every_mode(self):
+        for mode,kind in [('local','human'),('engine','human'),('remote','human'),('lichess','human'),('azure','human'),('azure','bot')]:
+            with self.subTest(mode=mode,kind=kind):
+                baseline=dict(self.s,mode=mode,match={'game':'g','kind':kind})
+                f=Feedback();self.assertIsNone(f.update(baseline))
+                self.assertIsNone(f.update(dict(baseline,ready=True,candidate='e2e4')))
+                confirmed=dict(baseline,moves=['e2e4'],revision=1,last='e2e4')
+                self.assertEqual(f.update(confirmed),'ok');self.assertIsNone(f.update(confirmed))
+    def test_robot_status_takes_priority_over_voice_fallback(self):
+        s=dict(self.s,moves=['e2e4'],expected='e7e5',turn='black',voice={'manual':True},robot={'automatic_rival':True},camera_connected=False)
+        self.assertEqual(frame(s).split('|')[1],'ESPERA ROBOT')
+        s['robot']['pending']={'phase':'moving'}
+        self.assertEqual(frame(s).split('|')[1],'IMPRESORA')
+    def test_buzzer_probe_wire_message(self):
+        from ble_common import send_sound
+        from ble_protocol import ENCODER_RX
+        class Client:
+            async def write_gatt_char(self,char,data,response):
+                self.last=(char,data,response)
+        c=Client()
+        asyncio.run(send_sound(c,ENCODER_RX,'demo'))
+        self.assertEqual(c.last,(ENCODER_RX,b'SOUND|demo\n',True))
 if __name__=='__main__':unittest.main()

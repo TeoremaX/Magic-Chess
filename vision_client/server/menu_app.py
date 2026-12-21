@@ -53,6 +53,7 @@ def handle(core,menu,d):
         was_active=bool(voice and voice.active)
         s=core.status()
         if core.switching or getattr(core,"action_busy",False):return
+        if ((s.get("robot") or {}).get("pending") or {}).get("phase") in ("home","moving","complete"):return
         if was_active:
             if voice.active and voice.encoder(typ,delta):
                 core.confirm_with_feedback('encoder')
@@ -72,7 +73,7 @@ def handle(core,menu,d):
             return
         action,data=menu.event(typ,delta,s)
         if action=='confirm':
-            if s.get('expected') and not (voice and voice.manual):return
+            if s.get('expected') and ((s.get('robot') or {}).get('automatic_rival') or not (voice and voice.manual)):return
             if voice and (voice.manual or voice.mode=='auto' and not s.get('ready')) and not voice.start_reason():
                 voice.start();return
             if hasattr(core,'confirm_with_feedback'):core.confirm_with_feedback('encoder')
@@ -118,6 +119,8 @@ def create_app():
             voice.refresh()
             s['voice']=voice.status()
             s['encoder_last']=getattr(core,'encoder_last',None)
+            robot_busy=((s.get('robot') or {}).get('pending') or {}).get('phase') in ('home','moving','complete')
+            if robot_busy:menu.close()
             s['menu_phase']=menu.phase
             s['voice']['can_start']=s['voice']['can_start'] and menu.phase=='closed'
             if menu.phase!='closed':s['voice']['start_reason']='Cierra el menu fisico'
@@ -125,12 +128,14 @@ def create_app():
                 # Quality diagnostics stay visible; a visual proposal cannot be
                 # committed in explicit fallback mode.
                 s['ready']=False;s['candidate']=None;s['promotion']=None
-                s['ready_reason']='Respaldo de voz: comprueba la jugada y di CONFIRMAR'
+                if not robot_busy and not s.get('fault') and not s.get('sending') and not s.get('outcome') and not (s.get('robot') or {}).get('automatic_rival'):
+                    s['ready_reason']='Respaldo de voz: comprueba la jugada y di CONFIRMAR'
             p=s.get('promotion')
-            if voice.active:
+            if robot_busy:s['hardware_menu']=None
+            elif voice.active:
                 s['ready']=s['ready'] and voice.physical_ready()
                 s['ready_reason']=s['voice']['message']
-                s['hardware_menu']=voice.view()
+                s['hardware_menu']=voice.view(update_phase=False) # same phase as the web state above
             elif p:
                 opts=p['options'];i=opts.index(p['selected']) if p.get('selected') else 0
                 ready=s.get('ready')
@@ -182,4 +187,3 @@ def register_voice(core,menu,voice):
                 else:raise ValueError('Accion de voz no valida')
             except ValueError as exc:raise HTTPException(409,str(exc))
             return core.status()
-
