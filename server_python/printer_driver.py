@@ -144,8 +144,9 @@ class KlipperPrinter:
         homed_axes = toolhead.get("homed_axes")
         if not isinstance(homed_axes, str) or not set("xyz").issubset(homed_axes):
             raise PrinterError(
-                "Klipper X/Y/Z coordinates are not initialized; set safe coordinates manually "
-                "with SET_KINEMATIC_POSITION before motion"
+                "Klipper has lost its X/Y/Z homing references, possibly after entering standby "
+                "due to idle_timeout. Increase the timeout in the [idle_timeout] section of "
+                "printer.cfg, then home the axes manually before motion."
             )
 
     def home(self) -> None:
@@ -195,7 +196,12 @@ class KlipperPrinter:
     def park(self) -> None:
         """Park at the center of the safe X travel, away from the Z brackets."""
         self.move_z(self.settings.z_travel_safe)
-        self.move_xy_board(self.settings.park_x_mm, self.settings.park_y_mm)
+        park_feedrate = (
+            self.settings.fork_xy_travel_feedrate
+            if self.settings.actuator_type == "static_fork"
+            else self.settings.xy_feedrate
+        )
+        self.move_xy_board(self.settings.park_x_mm, self.settings.park_y_mm, park_feedrate)
 
     def execute_transfer(self, waypoints: list[dict], park_after: bool = True) -> None:
         """Transfer with the configured actuator; static fork enters/exits one cell."""
@@ -244,22 +250,22 @@ class KlipperPrinter:
 
             self.send_gcode("G21")
             self.send_gcode("G90")
-            self.move_z(self.settings.z_travel_safe, self.settings.fork_z_feedrate)
+            self.move_z(self.settings.z_travel_safe, self.settings.fork_z_up_empty_feedrate)
             self.move_xy_board(
                 ox, oy + approach_direction_y * approach,
                 self.settings.fork_xy_travel_feedrate,
             )
-            self.move_z(origin_z, self.settings.fork_z_feedrate)
+            self.move_z(origin_z, self.settings.fork_z_down_feedrate)
             self.move_xy_board(ox, oy, self.settings.fork_xy_approach_feedrate)
-            self.move_z(lift_z, self.settings.fork_z_feedrate)
+            self.move_z(lift_z, self.settings.fork_z_up_piece_feedrate)
 
             self.move_xy_board(dx, dy, self.settings.fork_xy_travel_feedrate)
-            self.move_z(dest_z, self.settings.fork_z_feedrate)
+            self.move_z(dest_z, self.settings.fork_z_down_feedrate)
             self.move_xy_board(
                 dx, dy + retreat_direction_y * retreat,
                 self.settings.fork_xy_release_feedrate,
             )
-            self.move_z(self.settings.z_travel_safe, self.settings.fork_z_feedrate)
+            self.move_z(self.settings.z_travel_safe, self.settings.fork_z_up_empty_feedrate)
         else:
             ox = float(origin["x_mm"])
             oy = float(origin["y_mm"])

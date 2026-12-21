@@ -11,31 +11,34 @@ BED_X_MAX_MM = 218.0
 BED_Y_MIN_MM = 0.0
 BED_Y_MAX_MM = 300.0
 GRAVEYARD_COLUMNS = 12
-GRAVEYARD_ROWS = 2
+GRAVEYARD_ROWS = 3
 GRAVEYARD_TOTAL_SLOTS = GRAVEYARD_COLUMNS * GRAVEYARD_ROWS
-GRAVEYARD_FIRST_X_MM = 10.0
+GRAVEYARD_FIRST_X_MM = 7.7
 GRAVEYARD_STEP_X_MM = 18.0
+DEFAULT_CELL_SIZE_MM = 27.43
+DEFAULT_CELL_SIZE_X_MM = 192.0 / 7.0
+DEFAULT_CELL_SIZE_Y_MM = 188.0 / 7.0
 INITIAL_RESERVE_PIECE_TYPES = {
-    16: "queen",
-    17: "queen",
-    18: "rook",
-    19: "knight",
-    20: "queen",
-    21: "queen",
-    22: "rook",
-    23: "knight",
+    28: "queen",
+    29: "queen",
+    30: "rook",
+    31: "knight",
+    32: "queen",
+    33: "queen",
+    34: "rook",
+    35: "knight",
 }
 INITIAL_RESERVE_COLORS = {
-    16: "white",
-    17: "white",
-    18: "white",
-    19: "white",
-    20: "black",
-    21: "black",
-    22: "black",
-    23: "black",
+    28: "white",
+    29: "white",
+    30: "white",
+    31: "white",
+    32: "black",
+    33: "black",
+    34: "black",
+    35: "black",
 }
-# The eight starting spares occupy these slots, leaving 16 empty for captures.
+# The eight starting spares occupy these slots, leaving 28 empty for captures.
 INITIAL_RESERVE_COUNT = len(INITIAL_RESERVE_PIECE_TYPES)
 GRAVEYARD_CAPTURE_CAPACITY = GRAVEYARD_TOTAL_SLOTS - INITIAL_RESERVE_COUNT
 
@@ -59,15 +62,15 @@ def capture_slot_coord(slot_index: int) -> tuple[int, int]:
     raise PathUnavailable("Capture storage full (16/16 slots used)")
 
 
-def graveyard_slot_xy(slot_index: int, cell_size_mm: float = 27.5,
-                      origin_y_mm: float = 18.75,
+def graveyard_slot_xy(slot_index: int, cell_size_mm: float | None = None,
+                      origin_y_mm: float = 1.571429,
                       first_x_mm: float = GRAVEYARD_FIRST_X_MM,
                       step_x_mm: float = GRAVEYARD_STEP_X_MM,
                       columns: int = GRAVEYARD_COLUMNS,
                       rows: int = GRAVEYARD_ROWS,
                       board_border_y_mm: float = 0.0,
-                      gap_y_mm: float = 13.75,
-                      step_y_mm: float = 27.5,
+                      gap_y_mm: float = 25.571429,
+                      step_y_mm: float = 25.0,
                       piece_radius_mm: float = 7.7,
                       side: str = "back",
                       x_min_mm: float = BED_X_MIN_MM,
@@ -76,10 +79,13 @@ def graveyard_slot_xy(slot_index: int, cell_size_mm: float = 27.5,
                       y_max_mm: float = BED_Y_MAX_MM,
                       cell_size_y_mm: float | None = None) -> tuple[float, float]:
     """Map a slot into the configured cemetery rows beside the board."""
-    cell_y = cell_size_mm if cell_size_y_mm is None else cell_size_y_mm
+    cell_x = DEFAULT_CELL_SIZE_X_MM if cell_size_mm is None else cell_size_mm
+    cell_y = (
+        DEFAULT_CELL_SIZE_Y_MM if cell_size_mm is None else cell_size_mm
+    ) if cell_size_y_mm is None else cell_size_y_mm
     if not (0 <= slot_index < columns * rows):
         raise PathUnavailable(f"Graveyard slot {slot_index} outside 0..{columns * rows - 1}")
-    if not (cell_size_mm > 0 and cell_y > 0 and step_x_mm >= 2 * piece_radius_mm
+    if not (cell_x > 0 and cell_y > 0 and step_x_mm >= 2 * piece_radius_mm
             and step_y_mm >= 2 * piece_radius_mm and columns > 0 and rows > 0
             and board_border_y_mm >= 0 and gap_y_mm >= piece_radius_mm
             and piece_radius_mm >= 0 and side in {"front", "back"}):
@@ -120,8 +126,8 @@ def route(source: tuple[int, int], target: tuple[int, int], blocked: set[tuple[i
             queue.append(nxt)
     raise PathUnavailable(f"No collision-free square-center path from {source} to {target}")
 
-def logical_to_bed_mm(gx: int, gy: int, cell_size_mm: float = 27.5,
-                      origin_x_mm: float = -1.0, origin_y_mm: float = 18.75,
+def logical_to_bed_mm(gx: int, gy: int, cell_size_mm: float | None = None,
+                      origin_x_mm: float = -13.714285, origin_y_mm: float = 1.571429,
                       board_color: str = "white",
                       x_min_mm: float = BED_X_MIN_MM,
                       x_max_mm: float = BED_X_MAX_MM,
@@ -132,8 +138,11 @@ def logical_to_bed_mm(gx: int, gy: int, cell_size_mm: float = 27.5,
     """Map square centers from the outer corner of a1, rotating 180° for black."""
     if not (0 <= gy <= 7):
         raise PathUnavailable(f"Grid Y {gy} outside playable rows 0..7")
-    cell_x = cell_size_mm if cell_size_x_mm is None else cell_size_x_mm
-    cell_y = cell_size_mm if cell_size_y_mm is None else cell_size_y_mm
+    shared_cell_size = DEFAULT_CELL_SIZE_MM if cell_size_mm is None else cell_size_mm
+    default_cell_x = DEFAULT_CELL_SIZE_X_MM if cell_size_mm is None else shared_cell_size
+    default_cell_y = DEFAULT_CELL_SIZE_Y_MM if cell_size_mm is None else shared_cell_size
+    cell_x = default_cell_x if cell_size_x_mm is None else cell_size_x_mm
+    cell_y = default_cell_y if cell_size_y_mm is None else cell_size_y_mm
     if cell_x <= 0 or cell_y <= 0:
         raise PathUnavailable("Cell dimensions must be positive")
 
@@ -215,16 +224,16 @@ def _build_transfer(via: list[tuple[int, int]], cell_size_mm: float,
 
 def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = False,
                  available_graveyard_slots: list[int] | None = None, overhead: bool = False,
-                 cell_size_mm: float = 27.5, origin_x_mm: float = -1.0,
-                 origin_y_mm: float = 18.75, board_color: str = "white",
+                 cell_size_mm: float | None = None, origin_x_mm: float = -13.714285,
+                 origin_y_mm: float = 1.571429, board_color: str = "white",
                  graveyard_first_x_mm: float = GRAVEYARD_FIRST_X_MM,
                  graveyard_step_x_mm: float = GRAVEYARD_STEP_X_MM,
                  graveyard_columns: int = GRAVEYARD_COLUMNS,
                  graveyard_rows: int = GRAVEYARD_ROWS,
                  graveyard_side: str = "back",
                  board_border_y_mm: float = 0.0,
-                 graveyard_gap_y_mm: float = 13.75,
-                 graveyard_step_y_mm: float = 27.5,
+                 graveyard_gap_y_mm: float = 25.571429,
+                 graveyard_step_y_mm: float = 25.0,
                  graveyard_piece_radius_mm: float = 7.7,
                  fork_approach_mm: float = 27.5,
                  fork_release_retreat_y_mm: float = 12.0,
@@ -240,8 +249,11 @@ def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = Fa
                  board_z_delta_rank8_mm: float = 0.0,
                  graveyard_z_mm: float | None = None) -> list[dict]:
     """Genera los comandos físicos de pick & place para la Sidewinder X2."""
-    cell_x = cell_size_mm if cell_size_x_mm is None else cell_size_x_mm
-    cell_y = cell_size_mm if cell_size_y_mm is None else cell_size_y_mm
+    shared_cell_size = DEFAULT_CELL_SIZE_MM if cell_size_mm is None else cell_size_mm
+    default_cell_x = DEFAULT_CELL_SIZE_X_MM if cell_size_mm is None else shared_cell_size
+    default_cell_y = DEFAULT_CELL_SIZE_Y_MM if cell_size_mm is None else shared_cell_size
+    cell_x = default_cell_x if cell_size_x_mm is None else cell_size_x_mm
+    cell_y = default_cell_y if cell_size_y_mm is None else cell_size_y_mm
     if cell_x <= 0 or cell_y <= 0:
         raise PathUnavailable("Cell dimensions must be positive")
     blocked = {grid(square) for square in occupied}
@@ -256,7 +268,7 @@ def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = Fa
 
     def board_waypoint(gx: int, gy: int) -> dict:
         x_mm, y_mm = logical_to_bed_mm(
-            gx, gy, cell_size_mm, origin_x_mm, origin_y_mm, board_color,
+            gx, gy, shared_cell_size, origin_x_mm, origin_y_mm, board_color,
             x_min_mm, x_max_mm, y_min_mm, y_max_mm,
             cell_size_x_mm=cell_x, cell_size_y_mm=cell_y,
         )
@@ -269,7 +281,7 @@ def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = Fa
 
     def graveyard_waypoint(slot: int, **extra) -> dict:
         x_mm, y_mm = graveyard_slot_xy(
-            slot, cell_size_mm, origin_y_mm, graveyard_first_x_mm,
+            slot, shared_cell_size, origin_y_mm, graveyard_first_x_mm,
             graveyard_step_x_mm, graveyard_columns, graveyard_rows,
             board_border_y_mm, graveyard_gap_y_mm, graveyard_step_y_mm,
             graveyard_piece_radius_mm, graveyard_side,
@@ -305,7 +317,7 @@ def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = Fa
         else:
             to = capture_slot_coord(legacy_capture_slot)
             via = route(frm, to, blocked, allow_offboard=True)
-            commands.append(_build_transfer(via, cell_size_mm, origin_x_mm, origin_y_mm,
+            commands.append(_build_transfer(via, shared_cell_size, origin_x_mm, origin_y_mm,
                                             action="capture", overhead=False, board_color=board_color,
                                             x_min_mm=x_min_mm, x_max_mm=x_max_mm,
                                             y_min_mm=y_min_mm, y_max_mm=y_max_mm))
@@ -349,7 +361,7 @@ def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = Fa
             blocked.add(to)
             continue
         via = [frm, to] if overhead else route(frm, to, blocked, allow_offboard=allow_offboard)
-        commands.append(_build_transfer(via, cell_size_mm, origin_x_mm, origin_y_mm,
+        commands.append(_build_transfer(via, shared_cell_size, origin_x_mm, origin_y_mm,
                                         action="move", overhead=overhead, board_color=board_color,
                                         x_min_mm=x_min_mm, x_max_mm=x_max_mm,
                                         y_min_mm=y_min_mm, y_max_mm=y_max_mm,

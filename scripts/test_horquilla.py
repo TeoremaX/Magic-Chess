@@ -1,7 +1,7 @@
 """Staged, environment-configured test utility for the static fork.
 
-Defaults are provisional. Physical sends require --step, initialized XYZ, and
-interactive confirmation; inspect every coordinate before authorizing a move.
+Configured coordinates are staged but remain physically unverified. Sends
+require --step, initialized XYZ, and interactive confirmation.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from server_python.config import Settings
+from server_python.path_planner import GRAVEYARD_CAPTURE_CAPACITY
 
 SETTINGS = Settings()
 
@@ -25,8 +26,8 @@ MOONRAKER_URL = SETTINGS.moonraker_url
 CELL_SIZE_MM = SETTINGS.cell_size_mm
 CELL_X_MM = SETTINGS.effective_cell_size_x_mm
 CELL_Y_MM = SETTINGS.effective_cell_size_y_mm
-A1_CENTER_X = SETTINGS.board_origin_x_mm + CELL_X_MM / 2
-A1_CENTER_Y = SETTINGS.board_origin_y_mm + CELL_Y_MM / 2
+A1_CENTER_X = round(SETTINGS.board_origin_x_mm + CELL_X_MM / 2, 2)
+A1_CENTER_Y = round(SETTINGS.board_origin_y_mm + CELL_Y_MM / 2, 2)
 
 Z_BOARD_SURFACE = SETTINGS.board_surface_z_mm
 Z_GRAB = SETTINGS.effective_z_grab_height
@@ -37,36 +38,39 @@ FORK_APPROACH_Y = SETTINGS.fork_approach_mm
 XY_TRAVEL_FEED = SETTINGS.fork_xy_travel_feedrate
 XY_APPROACH_FEED = SETTINGS.fork_xy_approach_feedrate
 XY_RELEASE_FEED = SETTINGS.fork_xy_release_feedrate
-Z_FEED = SETTINGS.fork_z_feedrate
+Z_UP_PIECE_FEED = SETTINGS.fork_z_up_piece_feedrate
+Z_UP_EMPTY_FEED = SETTINGS.fork_z_up_empty_feedrate
+Z_DOWN_FEED = SETTINGS.fork_z_down_feedrate
 
 X_MIN, X_MAX = SETTINGS.motion_x_min_mm, SETTINGS.motion_x_max_mm
 Y_MIN, Y_MAX = SETTINGS.motion_y_min_mm, SETTINGS.motion_y_max_mm
 Z_MIN, Z_MAX_SAFE = SETTINGS.motion_z_min_mm, SETTINGS.motion_z_max_mm
 
-# === CEMENTERIO (24 slots en el lado configurado del tablero) ===
+# === CEMENTERIO (36 slots en el lado configurado del tablero) ===
 GRAVEYARD_COLS = SETTINGS.graveyard_columns
 GRAVEYARD_ROWS = SETTINGS.graveyard_rows
-GRAVEYARD_CAPTURE_CAPACITY = 16
 GRAVEYARD_SIDE = SETTINGS.graveyard_side
 GRAVEYARD_FIRST_X = SETTINGS.graveyard_first_x_mm
 GRAVEYARD_STEP_X = SETTINGS.graveyard_step_x_mm
-GRAVEYARD_ROW1_Y = (
+GRAVEYARD_ROW1_Y = round(
     SETTINGS.board_origin_y_mm
     + 8 * CELL_Y_MM
     + SETTINGS.board_border_y_mm
-    + SETTINGS.graveyard_gap_y_mm
+    + SETTINGS.graveyard_gap_y_mm,
+    2,
 )
 GRAVEYARD_STEP_Y = SETTINGS.graveyard_step_y_mm
 PROMOTION_RESERVE_SLOTS = {
-    "reswq1": 16, "reswq2": 17, "reswr": 18, "reswn": 19,
-    "resbq1": 20, "resbq2": 21, "resbr": 22, "resbn": 23,
+    "reswq1": 28, "reswq2": 29, "reswr": 30, "reswn": 31,
+    "resbq1": 32, "resbq2": 33, "resbr": 34, "resbn": 35,
 }
 
 
 def configure(settings: Settings) -> None:
     global SETTINGS, MOONRAKER_URL, CELL_SIZE_MM, CELL_X_MM, CELL_Y_MM, A1_CENTER_X, A1_CENTER_Y
     global Z_BOARD_SURFACE, Z_GRAB, Z_TRAVEL, FORK_SLIDE_Y, FORK_APPROACH_Y
-    global XY_TRAVEL_FEED, XY_APPROACH_FEED, XY_RELEASE_FEED, Z_FEED
+    global XY_TRAVEL_FEED, XY_APPROACH_FEED, XY_RELEASE_FEED
+    global Z_UP_PIECE_FEED, Z_UP_EMPTY_FEED, Z_DOWN_FEED
     global X_MIN, X_MAX, Y_MIN, Y_MAX, Z_MIN, Z_MAX_SAFE
     global GRAVEYARD_COLS, GRAVEYARD_ROWS, GRAVEYARD_SIDE
     global GRAVEYARD_FIRST_X, GRAVEYARD_STEP_X
@@ -77,8 +81,8 @@ def configure(settings: Settings) -> None:
     CELL_SIZE_MM = settings.cell_size_mm
     CELL_X_MM = settings.effective_cell_size_x_mm
     CELL_Y_MM = settings.effective_cell_size_y_mm
-    A1_CENTER_X = settings.board_origin_x_mm + CELL_X_MM / 2
-    A1_CENTER_Y = settings.board_origin_y_mm + CELL_Y_MM / 2
+    A1_CENTER_X = round(settings.board_origin_x_mm + CELL_X_MM / 2, 2)
+    A1_CENTER_Y = round(settings.board_origin_y_mm + CELL_Y_MM / 2, 2)
     Z_BOARD_SURFACE = settings.board_surface_z_mm
     Z_GRAB = settings.effective_z_grab_height
     Z_TRAVEL = settings.z_travel_safe
@@ -87,7 +91,9 @@ def configure(settings: Settings) -> None:
     XY_TRAVEL_FEED = settings.fork_xy_travel_feedrate
     XY_APPROACH_FEED = settings.fork_xy_approach_feedrate
     XY_RELEASE_FEED = settings.fork_xy_release_feedrate
-    Z_FEED = settings.fork_z_feedrate
+    Z_UP_PIECE_FEED = settings.fork_z_up_piece_feedrate
+    Z_UP_EMPTY_FEED = settings.fork_z_up_empty_feedrate
+    Z_DOWN_FEED = settings.fork_z_down_feedrate
     X_MIN, X_MAX = settings.motion_x_min_mm, settings.motion_x_max_mm
     Y_MIN, Y_MAX = settings.motion_y_min_mm, settings.motion_y_max_mm
     Z_MIN, Z_MAX_SAFE = settings.motion_z_min_mm, settings.motion_z_max_mm
@@ -95,11 +101,12 @@ def configure(settings: Settings) -> None:
     GRAVEYARD_SIDE = settings.graveyard_side
     GRAVEYARD_FIRST_X = settings.graveyard_first_x_mm
     GRAVEYARD_STEP_X = settings.graveyard_step_x_mm
-    GRAVEYARD_ROW1_Y = (
+    GRAVEYARD_ROW1_Y = round(
         settings.board_origin_y_mm
         + 8 * CELL_Y_MM
         + settings.board_border_y_mm
-        + settings.graveyard_gap_y_mm
+        + settings.graveyard_gap_y_mm,
+        2,
     )
     GRAVEYARD_STEP_Y = settings.graveyard_step_y_mm
 
@@ -123,18 +130,20 @@ def graveyard_slot_xy(slot: int) -> tuple[float, float]:
     if not (X_MIN + radius <= x_mm <= X_MAX - radius
             and Y_MIN + radius <= y_mm <= Y_MAX - radius):
         raise ValueError(f"cap{slot} ({x_mm:.1f}, {y_mm:.1f}) supera el margen seguro del cementerio")
-    return x_mm, y_mm
+    return round(x_mm, 2), round(y_mm, 2)
 
 def resolve_point(label: str, args: argparse.Namespace) -> tuple[float, float]:
     s = label.strip().lower()
     if s.startswith("cap"):
         idx = s[3:]
         if not (idx.isascii() and idx.isdigit()):
-            raise ValueError(f"Hueco invalido: '{label}' (usa cap0..cap15)")
+            raise ValueError(
+                f"Hueco invalido: '{label}' (usa cap0..cap{GRAVEYARD_CAPTURE_CAPACITY - 1})"
+            )
         slot = int(idx)
         if not 0 <= slot < GRAVEYARD_CAPTURE_CAPACITY:
             raise ValueError(
-                f"'{label}' no es un hueco de captura; cap16..cap23 estan reservados para coronaciones"
+                f"'{label}' no es un hueco de captura; cap28..cap35 estan reservados para coronaciones"
             )
         return graveyard_slot_xy(slot)
     if s in PROMOTION_RESERVE_SLOTS:
@@ -343,24 +352,24 @@ def build_move_steps(
     return [
         ("Modo absoluto", ["G90"]),
         (f"Subir a Z viaje ({travel_machine_z:.2f} mm)",
-         [f"G1 Z{travel_machine_z:.2f} F{Z_FEED}", "M400"]),
+         [f"G1 Z{travel_machine_z:.2f} F{Z_UP_EMPTY_FEED}", "M400"]),
         (f"Colocar frente a {src.upper()} ({ox:.2f}, {oy + approach_direction * approach:.2f})",
          [f"G1 X{ox:.2f} Y{oy + approach_direction * approach:.2f} F{XY_TRAVEL_FEED}", "M400"]),
         (f"Bajar al cuello en origen ({origin_machine_z:.2f} mm)",
-         [f"G1 Z{origin_machine_z:.2f} F{Z_FEED}", "M400"]),
+         [f"G1 Z{origin_machine_z:.2f} F{Z_DOWN_FEED}", "M400"]),
         (f"Abrazar {src.upper()} ({ox:.2f}, {oy:.2f})",
          [f"G1 X{ox:.2f} Y{oy:.2f} F{XY_APPROACH_FEED}", "M400"]),
         (f"Levantar pieza ({lift_machine_z:.2f} mm)",
-         [f"G1 Z{lift_machine_z:.2f} F{Z_FEED}", "M400"]),
+         [f"G1 Z{lift_machine_z:.2f} F{Z_UP_PIECE_FEED}", "M400"]),
         (f"Viajar sobre {dst.upper()} ({dx:.2f}, {dy:.2f})",
          [f"G1 X{dx:.2f} Y{dy:.2f} F{XY_TRAVEL_FEED}", "M400"]),
         (f"Apoyar pieza en destino ({dest_machine_z:.2f} mm)",
-         [f"G1 Z{dest_machine_z:.2f} F{Z_FEED}", "M400"]),
+         [f"G1 Z{dest_machine_z:.2f} F{Z_DOWN_FEED}", "M400"]),
         (f"Soltar rapido ({retreat_direction * retreat:+.1f} mm) "
          f"({dx:.2f}, {dy + retreat_direction * retreat:.2f})",
          [f"G1 X{dx:.2f} Y{dy + retreat_direction * retreat:.2f} F{XY_RELEASE_FEED}", "M400"]),
         (f"Despejar arriba ({travel_machine_z:.2f} mm)",
-         [f"G1 Z{travel_machine_z:.2f} F{Z_FEED}", "M400"]),
+         [f"G1 Z{travel_machine_z:.2f} F{Z_UP_EMPTY_FEED}", "M400"]),
     ]
 
 
@@ -371,8 +380,10 @@ def cmd_calibrate(vals: list[float], slide_y: float) -> None:
     if cell_x <= 0 or cell_y <= 0:
         raise ValueError("Comprueba el orden: primero centro de A1 (ax ay), luego centro de H8 (hx hy).")
 
-    origin_x = ax - cell_x / 2.0
-    origin_y = ay - cell_y / 2.0
+    origin_x = round(ax - cell_x / 2.0, 6)
+    if origin_x + round(cell_x, 6) / 2.0 < X_MIN:
+        origin_x = round(origin_x + 0.000001, 6)
+    origin_y = round(ay - cell_y / 2.0, 6)
     cell_avg = (cell_x + cell_y) / 2.0
 
     print("=== RESULTADO DE CALIBRACION (2 puntos: A1 y H8) ===")
@@ -394,6 +405,18 @@ def cmd_calibrate(vals: list[float], slide_y: float) -> None:
     print(f"MAGIC_CELL_SIZE_Y_MM={cell_y:.6f}")
     print(f"MAGIC_BOARD_ORIGIN_X_MM={origin_x:.6f}")
     print(f"MAGIC_BOARD_ORIGIN_Y_MM={origin_y:.6f}")
+    print(f"MAGIC_BOARD_Z_DELTA_RANK8_MM={SETTINGS.board_z_delta_rank8_mm:.2f}")
+    print(f"MAGIC_GRAVEYARD_COLUMNS={SETTINGS.graveyard_columns}")
+    print(f"MAGIC_GRAVEYARD_ROWS={SETTINGS.graveyard_rows}")
+    print(f"MAGIC_GRAVEYARD_FIRST_X_MM={SETTINGS.graveyard_first_x_mm:.1f}")
+    print(f"MAGIC_GRAVEYARD_STEP_X_MM={SETTINGS.graveyard_step_x_mm:.1f}")
+    print(f"MAGIC_GRAVEYARD_GAP_Y_MM={SETTINGS.graveyard_gap_y_mm:.6f}")
+    print(f"MAGIC_GRAVEYARD_STEP_Y_MM={SETTINGS.graveyard_step_y_mm:.1f}")
+    if SETTINGS.graveyard_z_mm is not None:
+        print(f"MAGIC_GRAVEYARD_Z_MM={SETTINGS.graveyard_z_mm:.2f}")
+    print(f"MAGIC_Z_GRAB_HEIGHT={SETTINGS.effective_z_grab_height:.2f}")
+    print(f"MAGIC_Z_TRAVEL_SAFE={SETTINGS.z_travel_safe:.2f}")
+    print(f"MAGIC_Z_LIFT_AFTER_PICK_MM={SETTINGS.z_lift_after_pick_mm:.2f}")
     print("MAGIC_TOOL_OFFSET_X=0.0")
     print("MAGIC_TOOL_OFFSET_Y=0.0")
     print(f"MAGIC_FORK_RELEASE_RETREAT_Y_MM={slide_y:.1f}")
@@ -477,7 +500,7 @@ def main() -> None:
             steps = [
                 ("Modo absoluto", ["G90"]),
                 (f"Subir a Z viaje ({travel_machine_z:.2f} mm)",
-                 [f"G1 Z{travel_machine_z:.2f} F{Z_FEED}", "M400"]),
+                 [f"G1 Z{travel_machine_z:.2f} F{Z_UP_EMPTY_FEED}", "M400"]),
                 (f"Situarse sobre {args.hover.upper()} ({x:.2f}, {y:.2f})",
                  [f"G1 X{x:.2f} Y{y:.2f} F{XY_TRAVEL_FEED}", "M400"]),
             ]

@@ -28,11 +28,11 @@ On a production Pi, use the systemd service in `deploy/` with protected environm
 
 Set a long random `MAGIC_ADMIN_TOKEN` (not the example placeholder). In Windows PowerShell, you can generate a token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Paste the resulting value into `.env` (without surrounding quotes) and **restart** `python -m scripts.run_server` whenever you edit `.env`.
 
-Open `http://127.0.0.1:8000/`, paste the **exact value after `MAGIC_ADMIN_TOKEN=`** into the password field, and click **Actualizar estado**. The first page load intentionally makes no authenticated request. The token is required, not optional, and is never printed by the server. If you see `Invalid admin token`, check that you entered the admin token (not the MQTT password), that the server was restarted after changing `.env`, and that you are accessing port 8000 of the correct server.
+Open the deployed UI at `https://magicchess-joel.duckdns.org`, paste the **exact value after `MAGIC_ADMIN_TOKEN=`** into the password field, and click **Actualizar estado**. The first page load intentionally makes no authenticated request. The token is required, not optional, and is never printed by the server. If you see `Invalid admin token`, check that you entered the admin token (not the MQTT password) and that the server was restarted after changing `.env`.
 
-On a Windows PC using a loopback-only Mosquitto test broker, `MAGIC_MQTT_HOST=127.0.0.1` and `MAGIC_MQTT_PORT=1883`. If the broker is configured for no authentication **on loopback only**, leave `MAGIC_MQTT_USERNAME` and `MAGIC_MQTT_PASSWORD` empty. Do not allow anonymous connections on a network-accessible broker. First check `Test-NetConnection 127.0.0.1 -Port 1883` and verify `TcpTestSucceeded: True`; this checks the TCP listener, not MQTT credentials. Note that an ESP32 on Wi-Fi cannot reach the PC using `127.0.0.1`: use the PC's reachable LAN IP with authentication when you integrate hardware.
+For the Azure MQTT broker, configure `MAGIC_MQTT_HOST=158.158.16.159`, `MAGIC_MQTT_PORT=8883`, and `MAGIC_MQTT_TLS=1`, and provide the broker credentials in `.env`. The CA certificate is `certs/ca.crt`; use it when configuring a client that accepts an explicit CA file. In PowerShell, `Test-NetConnection 158.158.16.159 -Port 8883` checks the TCP listener, not MQTT credentials or TLS validation.
 
-The UI shows the official position and allows an explicit move confirmation or recovery after a board mismatch. To access it from a phone on the LAN, set `MAGIC_HTTP_HOST=0.0.0.0` with the required `MAGIC_ADMIN_TOKEN` (use HTTPS via a protected reverse proxy for wider access).
+The UI shows the official position and allows an explicit move confirmation or recovery after a board mismatch. The Azure deployment serves it over HTTPS at `https://magicchess-joel.duckdns.org`.
 
 ## 3. ESP32 firmware
 
@@ -84,7 +84,7 @@ In terminal B publish the currently saved official position:
 python -m scripts.simulate_sensors --software-only
 ```
 
-On `http://127.0.0.1:8000/`, provide the admin token from `.env` and click **Actualizar estado**. The JSON should show `sensor_connected: true` and `physical_sync: true` when the saved board position matches the simulated snapshot. To test the complete reconstruction of a human move, execute:
+On `https://magicchess-joel.duckdns.org`, provide the admin token from `.env` and click **Actualizar estado**. The JSON should show `sensor_connected: true` and `physical_sync: true` when the saved board position matches the simulated snapshot. To test the complete reconstruction of a human move, execute:
 
 ```powershell
 python -m scripts.simulate_sensors --software-only --move e2e4

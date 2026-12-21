@@ -38,23 +38,23 @@ class Settings:
     printer_enabled: bool = env_bool("MAGIC_PRINTER_ENABLED", True)
     moonraker_url: str = os.getenv("MAGIC_MOONRAKER_URL", "http://joel.local")
     motion_calibrated: bool = env_bool("MAGIC_MOTION_CALIBRATED", False)
-    cell_size_mm: float = float(os.getenv("MAGIC_CELL_SIZE_MM", "27.5"))
-    cell_size_x_mm: float | None = (
-        float(os.environ["MAGIC_CELL_SIZE_X_MM"])
-        if "MAGIC_CELL_SIZE_X_MM" in os.environ else None
-    )
-    cell_size_y_mm: float | None = (
-        float(os.environ["MAGIC_CELL_SIZE_Y_MM"])
-        if "MAGIC_CELL_SIZE_Y_MM" in os.environ else None
-    )
-    board_origin_x_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_X_MM", "-1.0"))
-    board_origin_y_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_Y_MM", "18.75"))
+    cell_size_mm: float = float(os.getenv("MAGIC_CELL_SIZE_MM", "27.43"))
+    cell_size_x_mm: float | None = float(os.getenv(
+        "MAGIC_CELL_SIZE_X_MM",
+        os.getenv("MAGIC_CELL_SIZE_MM", "27.428571"),
+    ))
+    cell_size_y_mm: float | None = float(os.getenv(
+        "MAGIC_CELL_SIZE_Y_MM",
+        os.getenv("MAGIC_CELL_SIZE_MM", "26.857143"),
+    ))
+    board_origin_x_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_X_MM", "-13.714285"))
+    board_origin_y_mm: float = float(os.getenv("MAGIC_BOARD_ORIGIN_Y_MM", "1.571429"))
     board_border_x_mm: float = float(os.getenv("MAGIC_BOARD_BORDER_X_MM", "0.0"))
     board_border_y_mm: float = float(os.getenv("MAGIC_BOARD_BORDER_Y_MM", "0.0"))
-    board_z_delta_rank8_mm: float = float(os.getenv("MAGIC_BOARD_Z_DELTA_RANK8_MM", "0.0"))
+    board_z_delta_rank8_mm: float = float(os.getenv("MAGIC_BOARD_Z_DELTA_RANK8_MM", "-4.0"))
     graveyard_z_mm: float | None = (
         float(os.environ["MAGIC_GRAVEYARD_Z_MM"])
-        if "MAGIC_GRAVEYARD_Z_MM" in os.environ else None
+        if "MAGIC_GRAVEYARD_Z_MM" in os.environ else 9.0
     )
     tool_offset_x: float = float(os.getenv("MAGIC_TOOL_OFFSET_X", "0.0"))
     tool_offset_y: float = float(os.getenv("MAGIC_TOOL_OFFSET_Y", "0.0"))
@@ -67,28 +67,30 @@ class Settings:
     motion_z_max_mm: float = float(os.getenv("MAGIC_MOTION_Z_MAX_MM", "380.0"))
     board_surface_z_mm: float = float(os.getenv("MAGIC_BOARD_SURFACE_Z_MM", "0.0"))
     neck_engage_height_mm: float = float(os.getenv("MAGIC_NECK_ENGAGE_HEIGHT_MM", "24.5"))
-    graveyard_first_x_mm: float = float(os.getenv("MAGIC_GRAVEYARD_FIRST_X_MM", "10.0"))
+    graveyard_first_x_mm: float = float(os.getenv("MAGIC_GRAVEYARD_FIRST_X_MM", "7.7"))
     graveyard_step_x_mm: float = float(os.getenv("MAGIC_GRAVEYARD_STEP_X_MM", "18.0"))
-    graveyard_step_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_STEP_Y_MM", "27.5"))
+    graveyard_step_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_STEP_Y_MM", "25.0"))
     graveyard_columns: int = int(os.getenv("MAGIC_GRAVEYARD_COLUMNS", "12"))
-    graveyard_rows: int = int(os.getenv("MAGIC_GRAVEYARD_ROWS", "2"))
+    graveyard_rows: int = int(os.getenv("MAGIC_GRAVEYARD_ROWS", "3"))
     graveyard_side: str = os.getenv("MAGIC_GRAVEYARD_SIDE", "back").lower()
-    graveyard_gap_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_GAP_Y_MM", "13.75"))
+    graveyard_gap_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_GAP_Y_MM", "25.571429"))
     graveyard_piece_radius_mm: float = float(os.getenv("MAGIC_GRAVEYARD_PIECE_RADIUS_MM", "7.7"))
     z_engage_height: float = float(os.getenv("MAGIC_Z_ENGAGE_HEIGHT", "34.0"))
-    z_travel_safe: float = float(os.getenv("MAGIC_Z_TRAVEL_SAFE", "62.0"))
+    z_travel_safe: float = float(os.getenv("MAGIC_Z_TRAVEL_SAFE", "55.0"))
     z_grab_height: float | None = (
         float(os.environ["MAGIC_Z_GRAB_HEIGHT"])
-        if "MAGIC_Z_GRAB_HEIGHT" in os.environ else None
+        if "MAGIC_Z_GRAB_HEIGHT" in os.environ else 15.0
     )
-    z_lift_after_pick_mm: float = float(os.getenv("MAGIC_Z_LIFT_AFTER_PICK_MM", "100.0"))
+    z_lift_after_pick_mm: float = float(os.getenv("MAGIC_Z_LIFT_AFTER_PICK_MM", "40.0"))
     promotion_auto_enabled: bool = env_bool("MAGIC_PROMOTION_AUTO", False)
     fork_approach_mm: float = float(os.getenv("MAGIC_FORK_APPROACH_MM", "27.5"))
     fork_release_retreat_y_mm: float = float(os.getenv("MAGIC_FORK_RELEASE_RETREAT_Y_MM", "12.0"))
-    fork_xy_travel_feedrate: int = int(os.getenv("MAGIC_FORK_XY_TRAVEL_FEEDRATE", "1800"))
-    fork_xy_approach_feedrate: int = int(os.getenv("MAGIC_FORK_XY_APPROACH_FEEDRATE", "900"))
-    fork_xy_release_feedrate: int = int(os.getenv("MAGIC_FORK_XY_RELEASE_FEEDRATE", "3600"))
-    fork_z_feedrate: int = int(os.getenv("MAGIC_FORK_Z_FEEDRATE", "300"))
+    fork_xy_travel_feedrate: int = int(os.getenv("MAGIC_FORK_XY_TRAVEL_FEEDRATE", "2400"))
+    fork_xy_approach_feedrate: int = int(os.getenv("MAGIC_FORK_XY_APPROACH_FEEDRATE", "750"))
+    fork_xy_release_feedrate: int = int(os.getenv("MAGIC_FORK_XY_RELEASE_FEEDRATE", "2400"))
+    fork_z_up_piece_feedrate: int = int(os.getenv("MAGIC_FORK_Z_UP_PIECE_FEEDRATE", "600"))
+    fork_z_up_empty_feedrate: int = int(os.getenv("MAGIC_FORK_Z_UP_EMPTY_FEEDRATE", "1200"))
+    fork_z_down_feedrate: int = int(os.getenv("MAGIC_FORK_Z_DOWN_FEEDRATE", "450"))
     xy_feedrate: int = int(os.getenv("MAGIC_XY_FEEDRATE", "3600"))
     z_feedrate: int = int(os.getenv("MAGIC_Z_FEEDRATE", "1200"))
     park_x_mm: float = float(os.getenv("MAGIC_PARK_X_MM", "109.0"))
@@ -112,8 +114,8 @@ class Settings:
         if self.graveyard_step_x_mm <= 0 or self.graveyard_step_y_mm <= 0:
             raise ValueError("Graveyard slot spacing must be positive")
         if (self.graveyard_columns <= 0 or self.graveyard_rows <= 0
-                or self.graveyard_columns * self.graveyard_rows != 24):
-            raise ValueError("Graveyard columns and rows must define exactly 24 slots")
+                or self.graveyard_columns * self.graveyard_rows != 36):
+            raise ValueError("Graveyard columns and rows must define exactly 36 slots")
         if self.graveyard_side not in {"front", "back"}:
             raise ValueError("MAGIC_GRAVEYARD_SIDE must be 'front' or 'back'")
         if self.graveyard_gap_y_mm < 0 or self.graveyard_piece_radius_mm < 0:
@@ -140,6 +142,15 @@ class Settings:
             raise ValueError("MAGIC_FORK_APPROACH_MM must be positive")
         if self.fork_release_retreat_y_mm <= 0:
             raise ValueError("MAGIC_FORK_RELEASE_RETREAT_Y_MM must be positive")
+        if any(rate <= 0 for rate in (
+            self.fork_xy_travel_feedrate,
+            self.fork_xy_approach_feedrate,
+            self.fork_xy_release_feedrate,
+            self.fork_z_up_piece_feedrate,
+            self.fork_z_up_empty_feedrate,
+            self.fork_z_down_feedrate,
+        )):
+            raise ValueError("Fork feedrates must be positive")
         if self.mode == "remote" and (not self.remote_peer_id or self.remote_peer_id == self.board_id):
             raise ValueError("Remote games require a distinct MAGIC_REMOTE_PEER_ID")
         if self.mode == "lichess" and not (self.lichess_token and self.lichess_game_id):

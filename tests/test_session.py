@@ -10,7 +10,22 @@ import server_python.session_manager as session_manager
 
 def config(tmp_path):
     return SimpleNamespace(storage_file=str(tmp_path / "game.json"), board_id="a", game_id="test",
-                           mode="local", board_color="white", allow_offboard=False)
+                           mode="local", board_color="white", allow_offboard=False,
+                           cell_size_mm=27.43, effective_cell_size_x_mm=27.428571,
+                           effective_cell_size_y_mm=26.857143,
+                           board_origin_x_mm=-13.714285, board_origin_y_mm=1.571429,
+                           graveyard_first_x_mm=7.7, graveyard_step_x_mm=18.0,
+                           graveyard_columns=12, graveyard_rows=3,
+                           graveyard_gap_y_mm=25.571429, graveyard_step_y_mm=25.0,
+                           graveyard_piece_radius_mm=7.7, graveyard_side="back",
+                           board_border_x_mm=0.0, board_border_y_mm=0.0,
+                           motion_x_min_mm=0.0, motion_x_max_mm=218.0,
+                           motion_y_min_mm=0.0, motion_y_max_mm=300.0,
+                           motion_z_min_mm=0.0, motion_z_max_mm=380.0,
+                           board_surface_z_mm=0.0, board_z_delta_rank8_mm=-4.0,
+                           graveyard_z_mm=9.0, z_grab_height=15.0,
+                           effective_z_grab_height=15.0,
+                           z_travel_safe=55.0, z_lift_after_pick_mm=40.0)
 
 
 def sensor_message(squares, seq=0):
@@ -153,9 +168,6 @@ def test_remote_promotion_waits_for_piece_change(tmp_path):
 def test_external_promotion_uses_matching_reserved_piece(tmp_path):
     cfg = config(tmp_path)
     cfg.allow_offboard = True
-    cfg.cell_size_mm = 27.5
-    cfg.board_origin_x_mm = -1.0
-    cfg.board_origin_y_mm = 18.75
     cfg.promotion_auto_enabled = True
     sent = []
     s = GameSession(cfg, motor_publish=sent.append)
@@ -165,21 +177,21 @@ def test_external_promotion_uses_matching_reserved_piece(tmp_path):
     s.accept_external("a7a8q", "engine")
 
     assert sent[0]["action"] == "promotion_reserve"
-    assert sent[0]["waypoints"][0]["graveyard_slot"] == 16
+    assert sent[0]["waypoints"][0]["graveyard_slot"] == 28
     assert s.capture_slot == 0
     assert s.promotion_reserve_used_slots == set()
-    assert s.graveyard_inventory[16]["piece_type"] == "queen"
-    assert s.graveyard_inventory[16]["status"] == "in_transit"
-    assert s.graveyard_inventory[16]["pending_replacement"]["piece_type"] == "pawn"
+    assert s.graveyard_inventory[28]["piece_type"] == "queen"
+    assert s.graveyard_inventory[28]["status"] == "in_transit"
+    assert s.graveyard_inventory[28]["pending_replacement"]["piece_type"] == "pawn"
     recovered = GameSession(cfg)
     assert recovered.capture_slot == 0
     assert recovered.promotion_reserve_used_slots == set()
-    assert recovered.graveyard_inventory[16]["status"] == "needs_inspection"
-    assert 16 in recovered.promotion_reserve_uncertain_slots
+    assert recovered.graveyard_inventory[28]["status"] == "needs_inspection"
+    assert 28 in recovered.promotion_reserve_uncertain_slots
     assert "manual inspection required" in recovered.error
     s.receive_motor_status({"command_id": sent[0]["command_id"], "state": "completed"})
     assert sent[-1]["action"] == "promotion_pawn"
-    assert sent[-1]["waypoints"][-1]["slot"] == 16
+    assert sent[-1]["waypoints"][-1]["slot"] == 28
     s.receive_motor_status({"command_id": sent[-1]["command_id"], "state": "completed"})
 
     after = s.board.copy()
@@ -188,16 +200,13 @@ def test_external_promotion_uses_matching_reserved_piece(tmp_path):
     assert s.history == ["a7a8q"]
     assert s.promotion_reserve_used_slots == set()
     assert s.capture_slot == 0
-    assert s.graveyard_inventory[16]["piece_type"] == "pawn"
-    assert s.graveyard_inventory[16]["status"] == "placed"
+    assert s.graveyard_inventory[28]["piece_type"] == "pawn"
+    assert s.graveyard_inventory[28]["status"] == "placed"
 
 
 def test_captured_piece_identity_is_persisted_by_graveyard_slot(tmp_path):
     cfg = config(tmp_path)
     cfg.allow_offboard = True
-    cfg.cell_size_mm = 27.5
-    cfg.board_origin_x_mm = -1.0
-    cfg.board_origin_y_mm = 18.75
     sent = []
     s = GameSession(cfg, motor_publish=sent.append)
     s.board = chess.Board()
@@ -216,8 +225,8 @@ def test_captured_piece_identity_is_persisted_by_graveyard_slot(tmp_path):
         "source": "capture",
         "status": "in_transit",
     }
-    assert s.status()["graveyard_inventory"][0]["x_mm"] == 10.0
-    assert s.status()["graveyard_inventory"][0]["y_mm"] == 252.5
+    assert s.status()["graveyard_inventory"][0]["x_mm"] == 7.7
+    assert s.status()["graveyard_inventory"][0]["y_mm"] == 242.0
 
     s.receive_motor_status({"command_id": sent[0]["command_id"], "state": "completed"})
     s.receive_motor_status({"command_id": sent[1]["command_id"], "state": "completed"})
@@ -239,9 +248,6 @@ def test_captured_piece_identity_is_persisted_by_graveyard_slot(tmp_path):
 def test_black_promotion_uses_black_reserve_slot(tmp_path):
     cfg = config(tmp_path)
     cfg.allow_offboard = True
-    cfg.cell_size_mm = 27.5
-    cfg.board_origin_x_mm = -1.0
-    cfg.board_origin_y_mm = 18.75
     cfg.promotion_auto_enabled = True
     sent = []
     s = GameSession(cfg, motor_publish=sent.append)
@@ -253,17 +259,14 @@ def test_black_promotion_uses_black_reserve_slot(tmp_path):
     assert sent[0]["action"] == "promotion_reserve"
     s.receive_motor_status({"command_id": sent[0]["command_id"], "state": "completed"})
     assert sent[1]["action"] == "promotion_pawn"
-    assert sent[0]["waypoints"][0]["graveyard_slot"] == 20
-    assert s.graveyard_inventory[20]["color"] == "black"
+    assert sent[0]["waypoints"][0]["graveyard_slot"] == 32
+    assert s.graveyard_inventory[32]["color"] == "black"
     assert s.promotion_reserve_used_slots == set()
 
 
 def test_captured_queen_can_be_reused_for_matching_promotion(tmp_path):
     cfg = config(tmp_path)
     cfg.allow_offboard = True
-    cfg.cell_size_mm = 27.5
-    cfg.board_origin_x_mm = -1.0
-    cfg.board_origin_y_mm = 18.75
     cfg.promotion_auto_enabled = True
     sent = []
     s = GameSession(cfg, motor_publish=sent.append)
@@ -305,11 +308,11 @@ def test_status_lists_reserve_piece_color_and_provisional_slot(tmp_path):
 
     white_queen = next(
         reserve for reserve in status["promotion_reserves"]
-        if reserve["slot"] == 16
+        if reserve["slot"] == 28
     )
     black_queen = next(
         reserve for reserve in status["promotion_reserves"]
-        if reserve["slot"] == 20
+        if reserve["slot"] == 32
     )
     assert (white_queen["piece_type"], white_queen["color"], white_queen["status"]) == (
         "queen", "white", "available"
@@ -326,11 +329,13 @@ def test_status_lists_reserve_piece_color_and_provisional_slot(tmp_path):
 def test_status_uses_configured_graveyard_geometry(tmp_path):
     cfg = config(tmp_path)
     cfg.cell_size_mm = 27.5
-    cfg.board_origin_y_mm = 20.0
+    cfg.effective_cell_size_x_mm = 27.5
+    cfg.effective_cell_size_y_mm = 27.5
+    cfg.board_origin_y_mm = 1.6
     cfg.board_border_x_mm = 15.0
-    cfg.board_border_y_mm = 15.0
-    cfg.graveyard_gap_y_mm = 10.0
-    cfg.graveyard_step_y_mm = 18.0
+    cfg.board_border_y_mm = 0.0
+    cfg.graveyard_gap_y_mm = 7.7
+    cfg.graveyard_step_y_mm = 24.0
     s = GameSession(cfg)
     s.graveyard_inventory[0] = {
         "piece_type": "queen",
@@ -342,9 +347,9 @@ def test_status_uses_configured_graveyard_geometry(tmp_path):
     }
 
     status = s.status()
-    assert status["graveyard_inventory"][0]["y_mm"] == 265.0
-    assert status["calibration_geometry"]["board_outer_bounds_mm"]["y_max"] == 255.0
-    assert status["calibration_geometry"]["graveyard_last_center_mm"] == (208.0, 283.0)
+    assert status["graveyard_inventory"][0]["y_mm"] == 229.3
+    assert status["calibration_geometry"]["board_outer_bounds_mm"]["y_max"] == 221.6
+    assert status["calibration_geometry"]["graveyard_last_center_mm"] == (205.7, 277.3)
 
 
 def test_new_game_does_not_reuse_graveyard_slots_until_explicitly_cleared(tmp_path):
@@ -388,8 +393,53 @@ def test_legacy_graveyard_state_is_not_misread_as_promotion_stock(tmp_path):
 
     s = GameSession(cfg)
 
-    assert s.capture_slot == 24
-    assert s.graveyard_untracked_slots == set(range(24))
-    assert 20 in s.promotion_reserve_uncertain_slots
-    assert s.status()["capture_slots_remaining"] == 0
+    assert s.capture_slot == 17
+    assert s.graveyard_untracked_slots == set(range(17)) | set(range(28, 36))
+    assert 32 in s.promotion_reserve_uncertain_slots
+    assert s.status()["capture_slots_remaining"] == 11
     assert "overlap promotion reserves" in s.error
+
+
+def test_schema_three_reserves_migrate_to_last_row_without_losing_uncertainty(tmp_path):
+    cfg = config(tmp_path)
+    state = {
+        "inventory_schema": 3,
+        "board_id": "a",
+        "game_id": "test",
+        "moves": [],
+        "capture_slot": 24,
+        "graveyard_inventory": {
+            str(slot): {
+                "piece_type": "queen",
+                "color": "white",
+                "source": "initial_reserve",
+                "status": "in_transit" if slot == 22 else "available",
+            }
+            for slot in range(16, 23)
+        },
+        "graveyard_untracked_slots": [23],
+        "promotion_reserve_used_slots": [20],
+        "promotion_reserve_uncertain_slots": [21],
+        "promotion_reserve_in_transit_slots": [22],
+        "board_color": "white",
+        "mode": "local",
+        "motion_in_flight": True,
+    }
+    with open(cfg.storage_file, "w", encoding="utf-8") as file:
+        json.dump(state, file)
+
+    session = GameSession(cfg)
+
+    assert set(session.graveyard_inventory) == set(range(28, 35))
+    assert session.graveyard_untracked_slots == {35}
+    assert session.promotion_reserve_used_slots == {32}
+    assert session.promotion_reserve_uncertain_slots == {33, 34}
+    assert session.promotion_reserve_in_transit_slots == set()
+    assert session.graveyard_inventory[34]["status"] == "needs_inspection"
+    assert "manual inspection required" in session.error
+
+    session.set_board_color("white")
+    with open(cfg.storage_file, encoding="utf-8") as file:
+        saved = json.load(file)
+    assert saved["inventory_schema"] == 4
+    assert set(saved["graveyard_inventory"]) == {str(slot) for slot in range(28, 35)}

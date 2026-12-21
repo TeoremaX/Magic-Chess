@@ -21,6 +21,8 @@ def test_black_board_rotation_plans_180_degree_coordinates(tmp_path):
         actuator_type="static_fork",
         printer_enabled=False,
         cell_size_mm=27.5,
+        cell_size_x_mm=27.5,
+        cell_size_y_mm=27.5,
         board_origin_x_mm=45.0,
         board_origin_y_mm=70.0,
         storage_file=str(tmp_path / "state.json"),
@@ -72,18 +74,33 @@ def test_static_fork_full_cell_pick_and_place_sequence_gcode():
 
     xy_moves = [cmd for cmd in sent_gcode if cmd.startswith("G1 X")]
     assert xy_moves == [
-        "G1 X132.50 Y233.00 F1800",
-        "G1 X132.50 Y260.50 F900",
-        "G1 X132.50 Y210.50 F1800",
-        "G1 X132.50 Y198.50 F3600",
+        "G1 X132.50 Y233.00 F2400",
+        "G1 X132.50 Y260.50 F750",
+        "G1 X132.50 Y210.50 F2400",
+        "G1 X132.50 Y198.50 F2400",
     ]
     z_moves = [cmd for cmd in sent_gcode if cmd.startswith("G1 Z")]
     assert z_moves == [
-        "G1 Z62.00 F300",
-        "G1 Z24.50 F300",
-        "G1 Z124.50 F300",
-        "G1 Z24.50 F300",
-        "G1 Z62.00 F300",
+        "G1 Z62.00 F1200",
+        "G1 Z24.50 F450",
+        "G1 Z124.50 F600",
+        "G1 Z24.50 F450",
+        "G1 Z62.00 F1200",
+    ]
+
+
+def test_static_fork_park_uses_empty_z_and_xy_travel_speeds():
+    printer = MarlinPrinter(Settings(actuator_type="static_fork"))
+    sent_gcode = []
+
+    with patch.object(printer, "send_gcode", side_effect=sent_gcode.append):
+        printer.park()
+
+    assert sent_gcode == [
+        "G1 Z55.00 F1200",
+        "M400",
+        "G1 X109.00 Y290.00 F2400",
+        "M400",
     ]
 
 
@@ -107,11 +124,11 @@ def test_static_fork_uses_waypoint_heights_and_validates_both_before_motion():
         )
 
     assert [command for command in sent_gcode if command.startswith("G1 Z")] == [
-        "G1 Z88.00 F300",
-        "G1 Z48.00 F300",
-        "G1 Z88.00 F300",
-        "G1 Z41.50 F300",
-        "G1 Z88.00 F300",
+        "G1 Z88.00 F1200",
+        "G1 Z48.00 F450",
+        "G1 Z88.00 F600",
+        "G1 Z41.50 F450",
+        "G1 Z88.00 F1200",
     ]
 
     sent_gcode.clear()
@@ -157,6 +174,7 @@ def test_static_fork_uses_measured_board_and_neck_heights_with_tool_offset():
         board_surface_z_mm=114.0,
         neck_engage_height_mm=9.0,
         tool_offset_z_mm=33.0,
+        z_grab_height=None,
         z_travel_safe=177.0,
         z_lift_after_pick_mm=100.0,
     )
@@ -170,11 +188,11 @@ def test_static_fork_uses_measured_board_and_neck_heights_with_tool_offset():
 
     z_moves = [command for command in sent_gcode if command.startswith("G1 Z")]
     assert z_moves == [
-        "G1 Z210.00 F300",
-        "G1 Z156.00 F300",
-        "G1 Z256.00 F300",
-        "G1 Z156.00 F300",
-        "G1 Z210.00 F300",
+        "G1 Z210.00 F1200",
+        "G1 Z156.00 F450",
+        "G1 Z256.00 F600",
+        "G1 Z156.00 F450",
+        "G1 Z210.00 F1200",
     ]
 
 
@@ -191,7 +209,7 @@ def test_static_fork_uses_front_graveyard_release_direction():
             park_after=False,
         )
 
-    assert "G1 X132.50 Y42.00 F3600" in sent_gcode
+    assert "G1 X132.50 Y42.00 F2400" in sent_gcode
 
 
 def test_printer_driver_uses_configured_xy_motion_limits():
@@ -208,8 +226,8 @@ def test_settings_reject_inverted_motion_limits():
 
 
 def test_graveyard_layout_must_preserve_physical_inventory_capacity():
-    assert Settings(graveyard_columns=8, graveyard_rows=3).graveyard_columns == 8
-    with pytest.raises(ValueError, match="exactly 24 slots"):
+    assert Settings(graveyard_columns=9, graveyard_rows=4).graveyard_columns == 9
+    with pytest.raises(ValueError, match="exactly 36 slots"):
         Settings(graveyard_columns=10, graveyard_rows=2)
 
 
@@ -250,7 +268,7 @@ def test_moonraker_driver_requires_all_axes_to_be_initialized():
     response.__enter__.return_value = response
 
     with patch("server_python.printer_driver.urllib.request.urlopen", return_value=response):
-        with pytest.raises(PrinterError, match="SET_KINEMATIC_POSITION"):
+        with pytest.raises(PrinterError, match=r"idle_timeout.*printer\.cfg.*home the axes manually"):
             printer.verify_homed_axes()
 
 

@@ -16,7 +16,6 @@ from server_python.chess_logic import resolve_occupancy, encode_move, decode_mov
 from server_python.path_planner import (
     plan_actions,
     PathUnavailable,
-    GRAVEYARD_CAPTURE_CAPACITY,
     GRAVEYARD_TOTAL_SLOTS,
     INITIAL_RESERVE_COLORS,
     INITIAL_RESERVE_PIECE_TYPES,
@@ -86,10 +85,19 @@ class GameSession:
             board.push_uci(move)  # Throws if tampered/invalid; never reset silently.
         self.board, self.history = board, list(data.get("moves", []))
         inventory_schema = data.get("inventory_schema", 1)
-        if type(inventory_schema) is not int or inventory_schema not in {1, 2, 3}:
+        if type(inventory_schema) is not int or inventory_schema not in {1, 2, 3, 4}:
             raise SessionError("Saved inventory schema is unsupported")
+        legacy_reserve_slots = {
+            old_slot: new_slot
+            for old_slot, new_slot in zip(range(16, 24), range(28, 36))
+        }
         self.capture_slot = data.get("capture_slot", 0)
-        max_saved_capture_slot = {1: 20, 2: GRAVEYARD_CAPTURE_CAPACITY, 3: GRAVEYARD_TOTAL_SLOTS}[
+        max_saved_capture_slot = {
+            1: 20,
+            2: 16,
+            3: 24,
+            4: GRAVEYARD_TOTAL_SLOTS,
+        }[
             inventory_schema
         ]
         if type(self.capture_slot) is not int or not 0 <= self.capture_slot <= max_saved_capture_slot:
@@ -97,6 +105,22 @@ class GameSession:
         raw_inventory = data.get("graveyard_inventory", {})
         if not isinstance(raw_inventory, dict):
             raise SessionError("Saved graveyard inventory is invalid")
+        if inventory_schema < 4:
+            migrated_inventory = {}
+            for raw_slot, item in raw_inventory.items():
+                try:
+                    slot = int(raw_slot)
+                except (TypeError, ValueError):
+                    migrated_inventory[raw_slot] = item
+                    continue
+                if (str(slot) == raw_slot and slot in legacy_reserve_slots
+                        and isinstance(item, dict)
+                        and item.get("source") in {"initial_reserve", "promotion_pawn"}):
+                    raw_slot = str(legacy_reserve_slots[slot])
+                if raw_slot in migrated_inventory:
+                    raise SessionError("Saved graveyard inventory has duplicate migrated slots")
+                migrated_inventory[raw_slot] = item
+            raw_inventory = migrated_inventory
         valid_piece_types = {"pawn", "knight", "bishop", "rook", "queen", "king"}
         valid_inventory_statuses = {"available", "in_transit", "placed", "needs_inspection"}
         for raw_slot, item in raw_inventory.items():
@@ -141,27 +165,35 @@ class GameSession:
                        for slot in raw_untracked_slots)):
             raise SessionError("Saved untracked graveyard slots are invalid")
         self.graveyard_untracked_slots = set(raw_untracked_slots)
-        if self.graveyard_untracked_slots.intersection(self.graveyard_inventory):
-            raise SessionError("Saved graveyard inventory overlaps or exceeds the capture counter")
         used_reserves = data.get("promotion_reserve_used_slots", [])
-        if (not isinstance(used_reserves, list)
-                or any(type(slot) is not int or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
-                       for slot in used_reserves)):
-            raise SessionError("Saved promotion reserve state is invalid")
-        self.promotion_reserve_used_slots = set(used_reserves)
         uncertain_reserves = data.get("promotion_reserve_uncertain_slots", [])
         in_transit_reserves = data.get("promotion_reserve_in_transit_slots", [])
-        for reserve_slots in (uncertain_reserves, in_transit_reserves):
+        for reserve_slots in (used_reserves, uncertain_reserves, in_transit_reserves):
             if (not isinstance(reserve_slots, list)
                     or any(type(slot) is not int or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
                            for slot in reserve_slots)):
-                raise SessionError("Saved promotion reserve status is invalid")
+                raise SessionError("Saved promotion reserve state is invalid")
+        if inventory_schema < 4:
+            self.graveyard_untracked_slots = {
+                legacy_reserve_slots.get(slot, slot)
+                for slot in self.graveyard_untracked_slots
+            }
+            used_reserves = [legacy_reserve_slots.get(slot, slot) for slot in used_reserves]
+            uncertain_reserves = [
+                legacy_reserve_slots.get(slot, slot) for slot in uncertain_reserves
+            ]
+            in_transit_reserves = [
+                legacy_reserve_slots.get(slot, slot) for slot in in_transit_reserves
+            ]
+        if self.graveyard_untracked_slots.intersection(self.graveyard_inventory):
+            raise SessionError("Saved graveyard inventory overlaps or exceeds the capture counter")
+        self.promotion_reserve_used_slots = set(used_reserves)
         self.promotion_reserve_uncertain_slots = set(uncertain_reserves)
         self.promotion_reserve_in_transit_slots = set(in_transit_reserves)
         if inventory_schema < 3:
             legacy_capture_slots = min(
                 self.capture_slot,
-                20 if inventory_schema == 1 else GRAVEYARD_CAPTURE_CAPACITY,
+                20 if inventory_schema == 1 else 16,
             )
             if inventory_schema == 1:
                 self.graveyard_untracked_slots.update(
@@ -169,22 +201,24 @@ class GameSession:
                 )
                 self.graveyard_untracked_slots.update(INITIAL_RESERVE_PIECE_TYPES)
             self.promotion_reserve_uncertain_slots.update(self.promotion_reserve_used_slots)
-            for slot, piece_type in INITIAL_RESERVE_PIECE_TYPES.items():
-                if slot in self.graveyard_inventory or slot in self.graveyard_untracked_slots:
-                    continue
-                if slot in self.promotion_reserve_used_slots or slot in self.promotion_reserve_uncertain_slots:
-                    self.graveyard_untracked_slots.add(slot)
-                    continue
-                self.graveyard_inventory[slot] = {
-                    "piece_type": piece_type,
-                    "color": INITIAL_RESERVE_COLORS[slot],
-                    "source": "initial_reserve",
-                    "status": "available",
-                }
-            if inventory_schema == 1 and self.capture_slot > GRAVEYARD_CAPTURE_CAPACITY:
+            if inventory_schema == 1 and self.capture_slot > 16:
                 self.error = (
                     "Legacy graveyard slots overlap promotion reserves; inspect and clear inventory"
                 )
+        for slot, piece_type in INITIAL_RESERVE_PIECE_TYPES.items():
+            if slot in self.graveyard_inventory or slot in self.graveyard_untracked_slots:
+                continue
+            if (slot in self.promotion_reserve_used_slots
+                    or slot in self.promotion_reserve_uncertain_slots
+                    or slot in self.promotion_reserve_in_transit_slots):
+                self.graveyard_untracked_slots.add(slot)
+                continue
+            self.graveyard_inventory[slot] = {
+                "piece_type": piece_type,
+                "color": INITIAL_RESERVE_COLORS[slot],
+                "source": "initial_reserve",
+                "status": "available",
+            }
         self.capture_slot = self._next_free_graveyard_slot()
         stored_mode = data.get("mode", self.mode)
         if stored_mode != self.mode and self.history:
@@ -202,7 +236,7 @@ class GameSession:
         path = Path(self.settings.storage_file)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps({"inventory_schema": 3,
+        tmp.write_text(json.dumps({"inventory_schema": 4,
                                    "board_id": self.settings.board_id,
                                    "game_id": self.settings.game_id,
                                    "moves": self.history, "capture_slot": self.capture_slot,
@@ -228,16 +262,16 @@ class GameSession:
     def _graveyard_xy(self, slot: int) -> tuple[float, float]:
         return graveyard_slot_xy(
             slot,
-            cell_size_mm=getattr(self.settings, "cell_size_mm", 27.5),
-            origin_y_mm=getattr(self.settings, "board_origin_y_mm", 18.75),
-            first_x_mm=getattr(self.settings, "graveyard_first_x_mm", 10.0),
+            cell_size_mm=getattr(self.settings, "cell_size_mm", 27.43),
+            origin_y_mm=getattr(self.settings, "board_origin_y_mm", 1.571429),
+            first_x_mm=getattr(self.settings, "graveyard_first_x_mm", 7.7),
             step_x_mm=getattr(self.settings, "graveyard_step_x_mm", 18.0),
             columns=getattr(self.settings, "graveyard_columns", 12),
-            rows=getattr(self.settings, "graveyard_rows", 2),
+            rows=getattr(self.settings, "graveyard_rows", 3),
             side=getattr(self.settings, "graveyard_side", "back"),
             board_border_y_mm=getattr(self.settings, "board_border_y_mm", 0.0),
-            gap_y_mm=getattr(self.settings, "graveyard_gap_y_mm", 13.75),
-            step_y_mm=getattr(self.settings, "graveyard_step_y_mm", 27.5),
+            gap_y_mm=getattr(self.settings, "graveyard_gap_y_mm", 25.571429),
+            step_y_mm=getattr(self.settings, "graveyard_step_y_mm", 25.0),
             piece_radius_mm=getattr(self.settings, "graveyard_piece_radius_mm", 7.7),
             x_min_mm=getattr(self.settings, "motion_x_min_mm", 0.0),
             x_max_mm=getattr(self.settings, "motion_x_max_mm", 218.0),
@@ -245,7 +279,7 @@ class GameSession:
             y_max_mm=getattr(self.settings, "motion_y_max_mm", 300.0),
             cell_size_y_mm=getattr(
                 self.settings, "effective_cell_size_y_mm",
-                getattr(self.settings, "cell_size_mm", 27.5),
+                getattr(self.settings, "cell_size_mm", 27.43),
             ),
         )
 
@@ -262,20 +296,20 @@ class GameSession:
             reserve_inventory = []
             cell_size_x = getattr(
                 self.settings, "effective_cell_size_x_mm",
-                getattr(self.settings, "cell_size_mm", 27.5),
+                getattr(self.settings, "cell_size_mm", 27.428571),
             )
             cell_size_y = getattr(
                 self.settings, "effective_cell_size_y_mm",
-                getattr(self.settings, "cell_size_mm", 27.5),
+                getattr(self.settings, "cell_size_mm", 26.857143),
             )
-            origin_x = getattr(self.settings, "board_origin_x_mm", -1.0)
-            origin_y = getattr(self.settings, "board_origin_y_mm", 18.75)
+            origin_x = getattr(self.settings, "board_origin_x_mm", -13.714285)
+            origin_y = getattr(self.settings, "board_origin_y_mm", 1.571429)
             board_width_x = 8 * cell_size_x
             board_width_y = 8 * cell_size_y
             grab_height = getattr(
                 self.settings,
                 "effective_z_grab_height",
-                getattr(self.settings, "z_grab_height", 24.5),
+                getattr(self.settings, "z_grab_height", 15.0),
             )
             for slot, item in sorted(self.graveyard_inventory.items()):
                 if item["piece_type"] not in PROMOTION_PIECE_TYPES:
@@ -304,7 +338,7 @@ class GameSession:
                 captured_inventory.append({"slot": slot, **item, "x_mm": x_mm, "y_mm": y_mm})
             return {
                 "calibration_geometry": {
-                    "cell_size_mm": getattr(self.settings, "cell_size_mm", 27.5),
+                    "cell_size_mm": getattr(self.settings, "cell_size_mm", 27.43),
                     "cell_size_x_mm": cell_size_x,
                     "cell_size_y_mm": cell_size_y,
                     "board_playable_bounds_mm": {
@@ -329,15 +363,15 @@ class GameSession:
                     },
                     "z_calibration_mm": {
                         "board_surface": getattr(self.settings, "board_surface_z_mm", 0.0),
-                        "rank8_delta": getattr(self.settings, "board_z_delta_rank8_mm", 0.0),
-                        "graveyard": getattr(self.settings, "graveyard_z_mm", None),
+                        "rank8_delta": getattr(self.settings, "board_z_delta_rank8_mm", -4.0),
+                        "graveyard": getattr(self.settings, "graveyard_z_mm", 9.0),
                         "neck_engage_above_board": getattr(
                             self.settings, "neck_engage_height_mm", 24.5
                         ),
                         "effective_grab_height": grab_height,
                         "tool_offset": getattr(self.settings, "tool_offset_z_mm", 0.0),
-                        "travel_safe": getattr(self.settings, "z_travel_safe", 62.0),
-                        "lift_after_pick": getattr(self.settings, "z_lift_after_pick_mm", 100.0),
+                        "travel_safe": getattr(self.settings, "z_travel_safe", 55.0),
+                        "lift_after_pick": getattr(self.settings, "z_lift_after_pick_mm", 40.0),
                     },
                     "graveyard_first_center_mm": self._graveyard_xy(0),
                     "graveyard_last_center_mm": self._graveyard_xy(GRAVEYARD_TOTAL_SLOTS - 1),
@@ -535,29 +569,29 @@ class GameSession:
                                     allow_offboard=self.settings.allow_offboard,
                                     available_graveyard_slots=available_graveyard_slots,
                                     overhead=True,
-                                    cell_size_mm=getattr(self.settings, "cell_size_mm", 27.5),
+                                    cell_size_mm=getattr(self.settings, "cell_size_mm", 27.43),
                                     cell_size_x_mm=getattr(
                                         self.settings, "effective_cell_size_x_mm",
-                                        getattr(self.settings, "cell_size_mm", 27.5),
+                                        getattr(self.settings, "cell_size_mm", 27.428571),
                                     ),
                                     cell_size_y_mm=getattr(
                                         self.settings, "effective_cell_size_y_mm",
-                                        getattr(self.settings, "cell_size_mm", 27.5),
+                                        getattr(self.settings, "cell_size_mm", 26.857143),
                                     ),
-                                    origin_x_mm=getattr(self.settings, "board_origin_x_mm", -1.0),
-                                    origin_y_mm=getattr(self.settings, "board_origin_y_mm", 18.75),
+                                    origin_x_mm=getattr(self.settings, "board_origin_x_mm", -13.714285),
+                                    origin_y_mm=getattr(self.settings, "board_origin_y_mm", 1.571429),
                                     board_color=self.board_color,
                                     board_z_row1_mm=board_z_row1_mm,
                                     board_z_delta_rank8_mm=board_z_delta_rank8_mm,
                                     graveyard_z_mm=graveyard_z_mm,
-                                    graveyard_first_x_mm=getattr(self.settings, "graveyard_first_x_mm", 10.0),
+                                    graveyard_first_x_mm=getattr(self.settings, "graveyard_first_x_mm", 7.7),
                                     graveyard_step_x_mm=getattr(self.settings, "graveyard_step_x_mm", 18.0),
                                     graveyard_columns=getattr(self.settings, "graveyard_columns", 12),
-                                    graveyard_rows=getattr(self.settings, "graveyard_rows", 2),
+                                    graveyard_rows=getattr(self.settings, "graveyard_rows", 3),
                                     graveyard_side=getattr(self.settings, "graveyard_side", "back"),
                                     board_border_y_mm=getattr(self.settings, "board_border_y_mm", 0.0),
-                                    graveyard_gap_y_mm=getattr(self.settings, "graveyard_gap_y_mm", 13.75),
-                                    graveyard_step_y_mm=getattr(self.settings, "graveyard_step_y_mm", 27.5),
+                                    graveyard_gap_y_mm=getattr(self.settings, "graveyard_gap_y_mm", 25.571429),
+                                    graveyard_step_y_mm=getattr(self.settings, "graveyard_step_y_mm", 25.0),
                                     graveyard_piece_radius_mm=getattr(self.settings, "graveyard_piece_radius_mm", 7.7),
                                     fork_approach_mm=getattr(self.settings, "fork_approach_mm", 27.5),
                                     fork_release_retreat_y_mm=getattr(
