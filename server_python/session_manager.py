@@ -913,7 +913,7 @@ class GameSession:
             self.pending = None; self.error = ""; self._save()
 
     def clear_graveyard_after_inspection(self):
-        """Restore physical graveyard stock while leaving manual reserves untouched."""
+        """Restore physical reserve stock and retain legacy manual inventory."""
         with self.lock:
             if self.pending or self.homing_id or self.error:
                 raise SessionError("Resolve the current board error before clearing the graveyard")

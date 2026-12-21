@@ -57,7 +57,6 @@ def test_static_fork_full_cell_pick_and_place_sequence_gcode():
         cell_size_mm=27.5,
         tool_offset_x=0.0,
         tool_offset_y=-28.0,
-        vision_park_y_mm=252.0,
         z_travel_safe=62.0,
         z_grab_height=24.5,
         z_lift_after_pick_mm=100.0,
@@ -106,9 +105,8 @@ def test_static_fork_park_uses_empty_z_and_xy_travel_speeds():
     ]
 
 
-def test_static_fork_transfer_finishes_at_configured_vision_park():
-    settings = Settings(actuator_type="static_fork")
-    printer = MarlinPrinter(settings)
+def test_static_fork_transfer_finishes_at_vision_park():
+    printer = MarlinPrinter(Settings(actuator_type="static_fork"))
     sent_gcode = []
 
     with patch.object(printer, "send_gcode", side_effect=sent_gcode.append):

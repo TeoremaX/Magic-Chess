@@ -204,7 +204,7 @@ class KlipperPrinter:
         self.move_xy_board(self.settings.park_x_mm, self.settings.park_y_mm, park_feedrate)
 
     def park_for_vision(self) -> None:
-        """Raise the tool, then move the board to the camera-clear position."""
+        """Raise the tool before moving the board to the camera-clear position."""
         self._machine_z_target(self.settings.vision_park_z_mm)
         self._machine_xy_target(
             self.settings.park_x_mm,

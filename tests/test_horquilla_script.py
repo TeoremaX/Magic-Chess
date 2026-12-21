@@ -37,7 +37,8 @@ def test_default_settings_reflect_the_staged_calibration():
         horquilla.GRAVEYARD_ROW1_Y,
         horquilla.GRAVEYARD_ROW2_Y,
         horquilla.GRAVEYARD_ROW3_Y,
-    ) == (241.0, 272.0, 297.0)
+        horquilla.GRAVEYARD_STEP_Y,
+    ) == (241.0, 272.0, 297.0, 25.0)
     assert [horquilla.graveyard_slot_xy(slot)[1] for slot in (0, 12, 24)] == [
         241.0, 272.0, 297.0
     ]

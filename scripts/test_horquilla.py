@@ -50,7 +50,7 @@ X_MIN, X_MAX = SETTINGS.motion_x_min_mm, SETTINGS.motion_x_max_mm
 Y_MIN, Y_MAX = SETTINGS.motion_y_min_mm, SETTINGS.motion_y_max_mm
 Z_MIN, Z_MAX_SAFE = SETTINGS.motion_z_min_mm, SETTINGS.motion_z_max_mm
 
-# === CEMENTERIO (31 posiciones fisicas; cinco reservas quedan fuera de la impresora) ===
+# === CEMENTERIO (31 posiciones fisicas; cinco reservas quedan fuera) ===
 GRAVEYARD_COLS = SETTINGS.graveyard_columns
 GRAVEYARD_ROWS = SETTINGS.graveyard_rows
 GRAVEYARD_SIDE = SETTINGS.graveyard_side
@@ -121,10 +121,8 @@ def graveyard_slot_xy(slot: int) -> tuple[float, float]:
         row, col = divmod(slot, GRAVEYARD_COLS)
     x_mm = GRAVEYARD_FIRST_X + col * GRAVEYARD_STEP_X
     row_y = (GRAVEYARD_ROW1_Y, GRAVEYARD_ROW2_Y, GRAVEYARD_ROW3_Y)
-    y_mm = (
-        row_y[row]
-        if GRAVEYARD_SIDE == "back"
-        else SETTINGS.board_origin_y_mm - SETTINGS.board_border_y_mm
+    y_mm = row_y[row] if GRAVEYARD_SIDE == "back" else (
+        SETTINGS.board_origin_y_mm - SETTINGS.board_border_y_mm
         - SETTINGS.graveyard_gap_y_mm - row * GRAVEYARD_STEP_Y
     )
     y_in_safe_range = (
@@ -147,7 +145,7 @@ def resolve_point(label: str, args: argparse.Namespace) -> tuple[float, float]:
         slot = int(idx)
         if not 0 <= slot < GRAVEYARD_CAPTURE_CAPACITY:
             raise ValueError(
-                f"'{label}' no es un hueco de captura; cap28..cap35 estan reservados para coronaciones"
+                f"'{label}' no es un hueco de captura; cap28..cap30 estan reservados para coronaciones"
             )
         return graveyard_slot_xy(slot)
     if s in PROMOTION_RESERVE_SLOTS:

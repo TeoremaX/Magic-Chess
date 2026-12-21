@@ -94,6 +94,7 @@ def test_calibrated_capture_plan_uses_piece_specific_z_and_retreat():
         board_z_row1_mm=15.0,
         board_z_delta_rank8_mm=-4.0,
         graveyard_z_mm=7.5,
+        graveyard_row_y_mm=(241.0, 272.0, 297.0),
     )
 
     capture = commands[0]
@@ -108,7 +109,7 @@ def test_calibrated_capture_plan_uses_piece_specific_z_and_retreat():
     }
 
 
-def test_three_row_graveyard_uses_only_the_validated_last_row_columns():
+def test_three_row_graveyard_uses_only_validated_last_row_columns():
     assert graveyard_slot_xy(0) == (7.7, 241.0)
     assert graveyard_slot_xy(11) == (205.7, 241.0)
     assert graveyard_slot_xy(12) == (7.7, 272.0)
@@ -167,7 +168,6 @@ def test_graveyard_layout_can_change_shape_while_preserving_24_slots():
         gap_y_mm=13.75,
         step_x_mm=18.0,
         step_y_mm=18.0,
-        row_y_mm=None,
     ) == (10.0, 270.5)
 
 

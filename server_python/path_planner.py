@@ -34,7 +34,7 @@ INITIAL_RESERVE_COLORS = {
     29: "white",
     30: "white",
 }
-# Three promotion reserves occupy physical slots 28-30, leaving 28 capture places.
+# Three physical promotion reserves occupy slots 28-30, leaving 28 capture places.
 INITIAL_RESERVE_COUNT = len(INITIAL_RESERVE_PIECE_TYPES)
 GRAVEYARD_CAPTURE_CAPACITY = GRAVEYARD_TOTAL_SLOTS - INITIAL_RESERVE_COUNT
 
@@ -273,7 +273,11 @@ def plan_actions(actions: dict, occupied: set[str], *, allow_offboard: bool = Fa
         raise PathUnavailable("Cell dimensions must be positive")
     blocked = {grid(square) for square in occupied}
     commands: list[dict] = []
-    available_slots = list(range(GRAVEYARD_TOTAL_SLOTS)) if available_graveyard_slots is None else list(available_graveyard_slots)
+    available_slots = (
+        list(range(GRAVEYARD_CAPTURE_CAPACITY))
+        if available_graveyard_slots is None
+        else list(available_graveyard_slots)
+    )
     if (len(available_slots) != len(set(available_slots))
             or any(type(slot) is not int or not 0 <= slot < GRAVEYARD_TOTAL_SLOTS
                    for slot in available_slots)):
