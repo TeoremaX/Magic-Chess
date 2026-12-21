@@ -28,7 +28,11 @@ class TestIntegration(unittest.TestCase):
         self.observe(b,snap);self.t+=2.1;return self.observe(b,snap)
     def propose(self,uci):
         b=app.board.copy();b.push_uci(uci)
-        self.assertTrue(self.stable(b)['ready']);app.confirm()
+        rival=app.expected_required();s=self.stable(b)
+        if rival:
+            self.assertEqual(s['moves'][-1],uci);self.assertEqual(s['confirmation']['source'],'vision-rival')
+        else:
+            self.assertTrue(s['ready']);app.confirm()
     def test_complete_real_protocol_simulation(self):
         self.azure([]);self.assertEqual(app.match['game'],'game-123');self.assertEqual(app.match['color'],'white')
         self.propose('f2f3');self.assertEqual(app.history(app.board),[]);self.assertTrue(app.lichess_pending['topic'].endswith('/1'))
@@ -64,3 +68,4 @@ class TestIntegration(unittest.TestCase):
             d=detect(b,snapshot(after));self.assertEqual(d['observed'],piece)
         after=b.copy();after.push_uci('a7a8q');raw=snapshot(after);raw=raw[:56]+'P'+raw[57:]
         self.assertIsNone(detect(b,raw)['observed'])
+

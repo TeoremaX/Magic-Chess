@@ -2,7 +2,7 @@
 Integración del cliente de Teo con Magic-Chess Cloud v2.4.0, basado en el merge de Joel en `feat/nrf52840-serial-hmi` (7356ee3). El resto del repositorio (servidor central, CAD, sensores, actuadores y HMI de Joel) no se modifica. Los dos clientes son alternativas: no arrancar `api_tablero.py` para el mismo `board_01` mientras este cliente está en una partida.
 
 ## Requisitos
-Windows, Python 3.11/3.12, Node.js, Mosquitto local, Stockfish 17.1 instalado automáticamente por setup (opcional), cámara, ESP32-C6 con firmware encoder_sound_ble y nRF52840 con display_menu_ble (firmwares incluidos como referencia; si ya funcionan, no volver a flashear). Los sensores Hall y motores no se accionan desde este cliente. Voz/TinyML está integrada en `edge_voice/`: el grabador tiene su servidor separado y el juego usa directamente MCVoice por BLE. No comparte los pinouts ni los puertos de la pantalla.
+Windows, Python 3.11/3.12, Node.js, Mosquitto local, Stockfish 17.1 instalado automáticamente por setup (opcional), cámara, ESP32-C6 con firmware encoder_sound_ble y nRF52840 con display_menu_ble (firmwares incluidos como referencia; si ya funcionan, no volver a flashear). Los Hall no se accionan desde este cliente; la impresora local dispone de un puente opcional, desactivado por defecto. Voz/TinyML está integrada en `edge_voice/`: el grabador tiene su servidor separado y el juego usa directamente MCVoice por BLE. No comparte los pinouts ni los puertos de la pantalla.
 
 ## Instalación segura
 Desde esta carpeta (`vision_client`):
@@ -59,7 +59,7 @@ ventana. Entra en http://localhost:5173 y conecta con el token habitual.
 El micrófono se conecta desde SERVIDOR; su estado PDM/modelo se comprueba por BLE.
 Si falta un periférico, los puentes reintentan al encenderlo. Ctrl+C detiene
 los procesos de esta sesión, sin parar un broker preexistente. No salgas
-durante un envío de jugada pendiente. No instala dependencias, no cambia el
+durante un envío de jugada pendiente ni mientras la impresora esté moviéndose. No instala dependencias, no cambia el
 firmware ni toca el historial, dataset, modelo local, certificados o `.env`.
 Si los puertos web/servidor ya están ocupados, no inicia una segunda sesión.
 
@@ -103,10 +103,10 @@ Abre http://localhost:5173, introduce VISION_TOKEN, pulsa Conectar. Ajustes perm
 5. Para trasladar el cliente a otro PC, clona este repositorio, ejecuta setup, configura sus credenciales locales y arranca los mismos procesos. Apaga los puentes del PC anterior. Los dispositivos BLE pueden detectarse automáticamente; puedes fijar sus direcciones desde Ajustes. La WiFi del PC se gestiona en Windows. No es necesario volver a flashear los periféricos por cambiar de servidor o PC.
 
 ## Azure
-Selecciona Magic Chess · Azure, elige bot de Azure (prueba inicial recomendada) o humano, elige nivel/color si bot, nueva partida con posición física inicial. La cola asigna ID, color y rival automáticamente. En humano, ambos tableros entran en cola con IDs/credenciales diferentes y el servidor asigna colores; no es una invitación privada. Espera asignación; abre cámara e inicia/resincroniza. El tiempo es informativo, no un reloj competitivo fiable. Cuando toca tu color, mueve y confirma. El cliente publica UCI + atomic_actions + game_context (ply global en topic); ignora propio eco MQTT y espera historial HTTPS oficial. Cuando llega rival, reproduce física y confirma, sin republicar. Si hay pendiente incierto, no reintentar a ciegas: revisa estado Azure. Cancelar cola, abortar (antes de dos medias jugadas), rendirse, ofrecer/aceptar/rechazar/retirar tablas están disponibles en web y menú físico según el estado. Si board_01 está vinculado a una cuenta Azure, inicia sesión en **Ajustes → Cuenta Azure** con la cuenta propietaria (no con la contraseña MQTT). La sesión queda en RAM y se pierde al reiniciar. El control usa HTTPS y consulta el resultado oficial; nunca considera un PUBACK la aceptación del servidor.
+Selecciona Magic Chess · Azure, elige bot de Azure (prueba inicial recomendada) o humano, elige nivel/color si bot, nueva partida con posición física inicial. La cola asigna ID, color y rival automáticamente. En humano, ambos tableros entran en cola con IDs/credenciales diferentes y el servidor asigna colores; no es una invitación privada. Espera asignación; abre cámara e inicia/resincroniza. El tiempo es informativo, no un reloj competitivo fiable. Cuando toca tu color, mueve y confirma. El cliente publica UCI + atomic_actions + game_context (ply global en topic); ignora propio eco MQTT y espera historial HTTPS oficial. Cuando llega rival, reproduce la jugada física (o espera al robot si está armado); la cámara verifica las 64 casillas y la registra automáticamente, sin republicarla. Si hay pendiente incierto, no reintentar a ciegas: revisa estado Azure. Cancelar cola, abortar (antes de dos medias jugadas), rendirse, ofrecer/aceptar/rechazar/retirar tablas están disponibles en web y menú físico según el estado. Si board_01 está vinculado a una cuenta Azure, inicia sesión en **Ajustes → Cuenta Azure** con la cuenta propietaria (no con la contraseña MQTT). La sesión queda en RAM y se pierde al reiniciar. El control usa HTTPS y consulta el resultado oficial; nunca considera un PUBACK la aceptación del servidor.
 Si hay una partida activa de board_01 creada desde otro cliente, no la adoptes si hay historial incompatible; finalízala desde el cliente original. No usar simultáneamente dos clientes del mismo tablero. En fallo de recuperación, compara historial Azure y posición física antes de volver a inicializar.
 ## Lichess
-Token personal con permiso board:play, no bot:play. Crea/acepta partida estándar amistosa desde posición inicial (recomendado 30+0, empieza sin jugar todavía). Modo Lichess > Buscar mis partidas > elegir ID/color > Nueva partida. Si no aparece, ID público de 8 caracteres y color manual. Espera stream conectado. Mueve/confirmar y reproduce rival. No crea desafíos ni controla el reloj. Abortar/rendirse y ofrecer/aceptar/rechazar tablas usan la Board API. Si el servidor rechaza la acción, se informa en pantalla/web sin falsificar el resultado. No usar análisis Stockfish durante partida online; el backend lo bloquea. Revisión disponible tras terminar. Consulta https://lichess.org/page/eboards.
+Token personal con permiso board:play, no bot:play. Crea/acepta partida estándar amistosa desde posición inicial (recomendado 30+0, empieza sin jugar todavía). Modo Lichess > Buscar mis partidas > elegir ID/color > Nueva partida. Si no aparece, ID público de 8 caracteres y color manual. Espera stream conectado. Mueve y confirma tu jugada; reproduce la del rival y espera la verificación automática. No crea desafíos ni controla el reloj. Abortar/rendirse y ofrecer/aceptar/rechazar tablas usan la Board API. Si el servidor rechaza la acción, se informa en pantalla/web sin falsificar el resultado. No usar análisis Stockfish durante partida online; el backend lo bloquea. Revisión disponible tras terminar. Consulta https://lichess.org/page/eboards.
 ## Coronación
 Cuando peón llega a última fila (o captura en ella), la lectura completa activa el selector. Elige dama, torre, alfil o caballo, por web o girando encoder; si pulsas sin haber elegido, selecciona dama. Coloca físicamente exactamente la pieza seleccionada. No se confirma mientras la lectura sea incierta o el modelo detecte otra pieza. Tras estabilidad pulsa encoder. Para una coronación rival, el tipo viene fijado por UCI. La detección real en cámara debe validarse con las piezas del usuario.
 ## Encoder y LED
@@ -143,14 +143,14 @@ Usa los mismos cinco procesos indicados arriba. Enciende el nRF52840 Sense ya en
 - **Respaldo · voz sin visión**: se activa explícitamente si la cámara no es fiable. No se concede validez visual a esta entrada; se exige verificar personalmente la propuesta y decir una palabra CONFIRMAR independiente del dictado. Consulta el flujo específico debajo.
 - En los tres modos normales, con tablero sincronizado y turno propio, pulsa encoder (auto) o Dictar jugada. No muevas piezas. En cada solicitud espera HABLA AHORA y di una palabra: `alfa, bravo, charlie, delta, eco, foxtrot, golf, hotel` y `uno ... ocho`. Para e2e4: eco / dos / eco / cuatro. Se reconoce cada palabra por separado; clase desconocida o coordenada sin jugada legal se repite, no se inventa una jugada. El firmware conserva su umbral de entrenamiento; el servidor además exige confianza >= 0.8. Tras cuatro palabras aparece la propuesta.
 - Pulsa para **autorizar** (no registrar) o gira para cancelar. Si hay promoción, gira para elegir dama/torre/alfil/caballo; también se elige o cancela en web. Coloca físicamente las piezas (incluida captura, enroque, promoción, etc.). No hay motores integrados. Cuando la cámara demuestra exactamente esa posición y la propuesta legal durante 2 s, pulsa encoder otra vez, o Confirmar jugada en web. Solo entonces el árbitro original registra y publica la jugada.
-- En los modos normales, la voz no interviene en las jugadas del rival o Stockfish: se reproducen físicamente y confirman como antes. Si mueves otra pieza después de autorizar, no se acepta; recoloca y repite. Si transcurren 120 s después de autorizar, cancela explícitamente y vuelve a sincronizar. El encoder gira para cancelar durante dictado/validación (en selección de promoción, girar elige; cancelar desde web). Durante escucha un nuevo giro cancela y los resultados BLE atrasados se descartan.
+- En los modos normales, la voz no interviene en las jugadas del rival o Stockfish: se reproducen físicamente y se registran automáticamente tras verificación exacta y estable de las 64 casillas. Si mueves otra pieza después de autorizar, no se acepta; recoloca y repite. Si transcurren 120 s después de autorizar, cancela explícitamente y vuelve a sincronizar. El encoder gira para cancelar durante dictado/validación (en selección de promoción, girar elige; cancelar desde web). Durante escucha un nuevo giro cancela y los resultados BLE atrasados se descartan.
 - Prueba primero local. Comprueba en pantalla las fases VOZ / DICTADO, PROPUESTA DE VOZ, VALIDACION FISICA. Si la cámara tiene una casilla incierta (?), corrige luz, encuadre y manos; la voz en modo normal exige las 64 lecturas completas para evitar confirmar dos estados distintos. La cámara no es infalible; verifica la propuesta y posición antes de confirmar.
 
 ### Cuando la cámara falla: respaldo por voz
 
 1. Activa **Entrada de jugadas → Respaldo · voz sin visión** y acepta el aviso. No se cambia automáticamente por un fallo de cámara. No se necesita cámara activa ni resincronización para empezar a dictar. Los otros modos conservan sus requisitos de visión.
 2. En tu turno, pulsa el encoder o Dictar jugada. Dicta las cuatro coordenadas por separado (por ejemplo, eco / dos / eco / cuatro), esperando HABLA AHORA. Comprueba la propuesta legal antes de confirmarla. Si hay promoción, elige la pieza por encoder/web y autoriza.
-3. Reproduce la propuesta en el tablero físico, si corresponde. En una captura nueva e independiente, di **confirmar** solo si es correcta. Si no, di cancelar o corrige la coordenada. El botón normal Confirmar jugada no sustituye esa palabra. No hay motores integrados. Se registra la jugada en el árbitro y se señala su origen por voz, sin verificación visual.
+3. Reproduce la propuesta en el tablero físico, si corresponde. En una captura nueva e independiente, di **confirmar** solo si es correcta. Si no, di cancelar o corrige la coordenada. El botón normal Confirmar jugada no sustituye esa palabra. El respaldo no acciona motores. Se registra la jugada en el árbitro y se señala su origen por voz, sin verificación visual.
 4. Si hay una jugada recibida de Stockfish, Lichess o Azure, no necesitas dictarla de nuevo: reproduce únicamente la jugada oficial mostrada, pulsa para confirmar por voz y di confirmar cuando se solicite. Las reglas de turno, legalidad, envíos pendientes y aceptación del servidor siguen vigentes. El estado digital no se adelanta al historial oficial de Azure/Lichess.
 5. Para volver a Automático o Solo visión, corrige el tablero físico según la posición oficial y consigue lectura completa y estable. No se reinicia la partida ni se reescriben jugadas confirmadas. La cámara no confirma movimientos en modo respaldo. La responsabilidad de que el tablero físico coincida recae en el jugador.
 
@@ -172,7 +172,7 @@ A (CLK) → D8, B (DT) → D9, común de los tres contactos → GND, SW → D10 
 3. Cierra el monitor y el puente encoder. En server: `.\.venv\Scripts\python.exe -u encoder_probe.py`. Debe mostrar 10 right, 10 left y 3 press para esa prueba, sin gaps. Esta prueba no usa MQTT ni publica jugadas. Si funciona, cierra el probe y arranca encoder_ble_bridge.py. En Partida la web muestra el último evento recibido (incluye dirección y página). Si BLE muestra giros pero la web no, revisa MQTT local y el puente; si web muestra giros pero pantalla no cambia, revisa el puente de pantalla y el estado del menú.
 
 ### Visión y dictado
-La interfaz muestra la calidad de la lectura arriba, antes de confirmar: número de casillas fiables, inciertas, discrepancias y motivo exacto que bloquea voz. Se usa una ventana corta de inferencias distintas con consenso independiente de la posición oficial y se rechaza el encuadre geométrico inválido. El árbitro puede recuperar una única jugada legal a partir de las 64 casillas fiables aunque el PGN provisional se desvíe, pero solo con nueva confirmación física. No se inventan casillas a partir de FEN; las casillas movidas deben concordar con la lectura. Si hay discrepancias, no fuerces: retira la mano, recoloca o resincroniza. Cámara fija, cuatro esquinas visibles, luz difusa desde dos lados, sin sombras ni reflejos, buena separación entre piezas. Usa la cámara trasera y resolución efectiva de vídeo alta; prefieren la nitidez y encuadre al zoom digital.
+La interfaz muestra la calidad de la lectura arriba, antes de confirmar: número de casillas fiables, inciertas, discrepancias y motivo exacto que bloquea voz. Se usa una ventana corta de inferencias distintas con consenso independiente de la posición oficial y se rechaza el encuadre geométrico inválido. El árbitro puede recuperar una única jugada legal a partir de las 64 casillas fiables aunque el PGN provisional se desvíe. Las propias requieren confirmación; las del rival se registran automáticamente cuando coinciden con la esperada. No se inventan casillas a partir de FEN; las casillas movidas deben concordar con la lectura. Si hay discrepancias, no fuerces: retira la mano, recoloca o resincroniza. Cámara fija, cuatro esquinas visibles, luz difusa desde dos lados, sin sombras ni reflejos, buena separación entre piezas. Usa la cámara trasera y resolución efectiva de vídeo alta; prefieren la nitidez y encuadre al zoom digital.
 
 ### Nuevo timing de dictado
 Con el Sketch del Sense actualizado, el comando BLE g arma una captura de 3 s y envía un ACK de inicio. Solo entonces aparecen HABLA AHORA en pantalla y web. Se elige una ventana continua de 1,5 s de mayor energía, conservando el modelo y su normalización, y se clasifica localmente. r sigue siendo la captura anterior de 1,5 s. El arranque del nuevo firmware debe indicar MCVoice · 3 s; si muestra legado, aún tienes el firmware anterior. Hay latencia de transporte/dibujo residual; di una sola palabra inmediatamente después del aviso, evita ruidos fuertes, y espera procesando. No se envía audio ni se modifica el modelo. Corrige una coordenada errónea con el botón Corregir última palabra antes de autorizar.
@@ -184,3 +184,72 @@ Revisar partida abre un espacio independiente: calificación estimada por pérdi
 
 ### PCB10: revisión de conectores del encoder
 El sketch original encoder_esp32.ino de Magic Chess v0.3 documentaba C17=A/D8, D17=B/D9, E17=SW/D10 y F17=GND. Son coordenadas históricas, no una comprobación física de tu PCB. Si el montaje conserva ese plano, compara con las pistas/prolongaciones soldadas por detrás. El común de rotación y el retorno del pulsador deben llegar a GND. Si SWI1 y SWI2 son los dos contactos aislados del pulsador (verificar con continuidad sin alimentación), uno va a SW/D10 y el otro a GND, sin polaridad. Si son etiquetas de una placa distinta, no asumir su función. No conectar un pin de función desconocida a 5 V ni a 3,3 V; confirmar pinout y continuidad antes.
+
+
+
+## Impresora local opcional y verificación automática del rival
+
+El árbitro de Vision conserva el único historial local. Stockfish, Azure,
+Lichess y MQTT directo proporcionan una jugada esperada UCI. La jugada rival
+no se registra por recibirla: primero se verifica que las 64 casillas
+coinciden exactamente con su sucesor legal, durante al menos dos segundos y
+dos frames distintos. No se repite por voz ni se pulsa el encoder. En modo
+**Respaldo sin visión** la revisión humana sigue siendo imprescindible.
+
+Por defecto `VISION_PRINTER_MODE=off`: reproduce físicamente la jugada rival
+de forma manual y espera la confirmación automática. No abrir el puerto ni
+ejecutar homing. Esta función no requiere recompilar la pantalla ni la voz.
+
+### Simulación reproducible (sin impresora ni G-code real)
+Desde `vision_client/server`, edita el .env local sin subirlo:
+
+```
+VISION_PRINTER_MODE=dry-run
+VISION_PRINTER_PROFILE=printer_profile.dry_run.json
+```
+
+El perfil incluido es **sintético y no corresponde a una Genius**. Arranca como
+siempre. En partida local vacía y sin trabajo pendiente, pulsa Armar/homing
+(simulado). Inicia una partida contra Stockfish; mueve y confirma tu jugada,
+deja la cámara ver la posición previa exacta. Se genera una orden única, se
+simula su ejecución y se espera una observación nueva de la posición posterior.
+Mueve tú la pieza rival en este modo. Comprueba historial y estado de impresora.
+
+### Con impresora real: pendiente de calibración y prueba física
+No reutilices límites, park, offsets ni geometría Sidewinder X2. El perfil
+local debe ser una copia aparte, con todos los valores **medidos en vuestra
+Artillery Genius y montaje real**: límites seguros XY/Z, tamaño de casilla,
+origen físico, orientación fija del tablero (no el color de la partida),
+offset herramienta, desplazamiento lateral de horquilla, altura de agarre,
+altura libre por encima de todas las piezas, velocidades, zona de estacionamiento
+libre, puerto y baudrate probados. `serial_calibrated` solo se cambia a true
+cuando se ha probado todo físicamente. El modo serial admite la horquilla
+pasiva; no conecta salidas de calentadores ni automatiza otros efectores.
+Con `allow_offboard=false` las capturas se reproducen manualmente; activarlo
+solo con cementerio calibrado, reservado para el robot, dentro de alcance
+y sin colisiones. Las coronaciones se reproducen manualmente. Despeja el
+cementerio al iniciar una nueva partida. No presupongas que quepan ambos
+cementerios en la Genius.
+
+Con el perfil validado por el operador configurar
+`VISION_PRINTER_MODE=serial` y la ruta absoluta de `VISION_PRINTER_PROFILE`.
+Usa únicamente el servidor Vision conectado al USB; cierra el antiguo
+`server_python.main`, OctoPrint u otro programa que controle ese puerto.
+Nunca se arma automáticamente: con cama vacía y zona segura, en modo local
+sin jugadas pulsa Armar/homing. Coloca el tablero solo una vez termine.
+No introduzcas manos u objetos en el área de movimiento; mantén parada física
+accesible. Inicia la partida y sincroniza la cámara.
+
+El puente reutiliza `server_python/path_planner.py` y el transporte serie y
+transferencias de `server_python/printer_driver.py`. No arranca otra GameSession.
+Comprueba todos los waypoints (incluida la aproximación lateral) con el perfil
+antes de ordenar nada. Captura antes de traslado, enroque en dos transferencias.
+Se guarda la operación antes de dispararla; una tarea serie por vez; M400
+espera la finalización mecánica, pero no demuestra que la pinza llegara a
+mover la pieza. Después del fin del trabajo el árbitro exige evidencia
+visual nueva para registrar la jugada. Si el perfil no permite una maniobra,
+no mueve nada y pide reproducción manual. La simulación y las pruebas de
+software no certifican holguras, pinza, finales de carrera ni calibración.
+Ante fallo o reinicio no se reenvía una orden física; detén e inspecciona,
+usa Recuperar tras inspección para desarmar, y resincroniza manualmente.
+No es una parada de emergencia por software; utiliza la parada física.

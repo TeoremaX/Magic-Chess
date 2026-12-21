@@ -61,7 +61,7 @@ def handle(core,menu,d):
         if promo and not (voice and voice.manual):
             if menu.phase!='closed':menu.close()
             if promo['fixed']:
-                if typ=='confirm':core.confirm_with_feedback('encoder')
+                if typ=='confirm' and not s.get('expected'):core.confirm_with_feedback('encoder')
                 return
             options=promo['options'];selected=promo.get('selected')
             if typ=='rotate':
@@ -72,6 +72,7 @@ def handle(core,menu,d):
             return
         action,data=menu.event(typ,delta,s)
         if action=='confirm':
+            if s.get('expected') and not (voice and voice.manual):return
             if voice and (voice.manual or voice.mode=='auto' and not s.get('ready')) and not voice.start_reason():
                 voice.start();return
             if hasattr(core,'confirm_with_feedback'):core.confirm_with_feedback('encoder')
@@ -133,7 +134,7 @@ def create_app():
             elif p:
                 opts=p['options'];i=opts.index(p['selected']) if p.get('selected') else 0
                 ready=s.get('ready')
-                s['hardware_menu']=dict(title='CORONACION',pos=p['base'],selected=NAMES[opts[i]].upper(),prev=NAMES[opts[(i-1)%4]],next=NAMES[opts[(i+1)%4]],detail='Coloca '+NAMES[opts[i]],hint='PULSA PARA CONFIRMAR' if ready else ('GIRA PARA ELEGIR' if not p['fixed'] and not p.get('selected') else 'ESPERA LECTURA'),accent='G' if ready else 'Y')
+                s['hardware_menu']=dict(title='CORONACION',pos=p['base'],selected=NAMES[opts[i]].upper(),prev=NAMES[opts[(i-1)%4]],next=NAMES[opts[(i+1)%4]],detail='Coloca '+NAMES[opts[i]],hint='VERIFICACION AUTOMATICA' if s.get('expected') else 'PULSA PARA CONFIRMAR' if ready else ('GIRA PARA ELEGIR' if not p['fixed'] and not p.get('selected') else 'ESPERA LECTURA'),accent='G' if ready else 'Y')
             else:s['hardware_menu']=menu.view()
             s['switching']=core.switching
             s['game_actions']=options(s)
@@ -181,3 +182,4 @@ def register_voice(core,menu,voice):
                 else:raise ValueError('Accion de voz no valida')
             except ValueError as exc:raise HTTPException(409,str(exc))
             return core.status()
+

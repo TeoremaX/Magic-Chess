@@ -52,10 +52,26 @@ function onlineActions(s){
  runAction(async()=>{const result=await api('game/action',{action:cmd,...origin});render(await api('state'));$('action-feedback').textContent=result.message;});};return b;}));
 }
 function render(s){state=s;if(running&&recorder&&anchor!==historyAnchor(s)){startRecorder(s)}draw(s.fen,s.last);$('connection').textContent='Servidor conectado';$('connection').classList.add('online');$('turn').textContent=s.outcome?'Resultado: '+s.outcome:'Turno: '+(s.turn==='white'?'blancas':'negras');$('white-player').classList.toggle('active',s.turn==='white'&&!s.outcome);$('black-player').classList.toggle('active',s.turn==='black'&&!s.outcome);$('active-mode').textContent=modeNames[s.mode]||s.mode;
-const remoteMode=['remote','lichess','azure'].includes(s.mode), rival=s.mode==='azure'?(s.match?.opponent||'Buscando rival'):s.mode==='remote'?(s.match?.peer||'Rival'): 'Lichess';showPromotion(s);onlineActions(s);renderVoice(s);renderVisionQuality(s);
-$('black-name').textContent=s.mode==='engine'?'Stockfish · movimiento manual':remoteMode&&s.match?.color==='white'?rival:'Jugador local';$('white-name').textContent=remoteMode&&s.match?.color==='black'?rival:'Jugador local';$('move-count').textContent=s.moves.length+' medias jugadas';
-$('proposal').textContent=s.fault|| (s.outcome?'Partida finalizada · '+s.outcome:s.mode==='azure'&&!s.match?.game?'Buscando partida en Azure':s.sending?'Envío pendiente · espera confirmación':s.expected?`Reproduce ${s.expected}`+(s.ready?' · listo para confirmar':''):s.candidate?s.candidate+(s.ready?' · listo para confirmar':' · estabilizando'):remoteMode&&!s.local_turn?'Esperando jugada rival':s.message);$('proposal').classList.toggle('ready',s.ready);$('confirm').disabled=!s.ready;$('referee').textContent='Arbitro: '+(s.ready?'Jugada legal y estable. Pulsa el encoder.':s.ready_reason||s.message);const cf=s.confirmation;$('encoder-feedback').textContent=cf?`${cf.source==='encoder'?'Encoder':cf.source==='voice-manual'?'Voz (sin visión)':'Confirmacion web'}: ${cf.ok?'ACEPTADA':'RECHAZADA'} · ${cf.message} (#${cf.count})`:'Encoder: esperando primera pulsacion';$('engine').disabled=s.mode!=='engine'||s.turn!=='black'||!!s.expected||!!s.outcome;showHistory(s.san,s.moves);
+const remoteMode=['remote','lichess','azure'].includes(s.mode), rival=s.mode==='azure'?(s.match?.opponent||'Buscando rival'):s.mode==='remote'?(s.match?.peer||'Rival'): 'Lichess';showPromotion(s);onlineActions(s);renderVoice(s);renderVisionQuality(s);renderPrinter(s);
+$('black-name').textContent=s.mode==='engine'?'Stockfish':remoteMode&&s.match?.color==='white'?rival:'Jugador local';$('white-name').textContent=remoteMode&&s.match?.color==='black'?rival:'Jugador local';$('move-count').textContent=s.moves.length+' medias jugadas';
+$('proposal').textContent=s.fault|| (s.outcome?'Partida finalizada · '+s.outcome:s.mode==='azure'&&!s.match?.game?'Buscando partida en Azure':s.sending?'Envío pendiente · espera confirmación':s.expected?rivalInstruction(s):s.candidate?s.candidate+(s.ready?' · listo para confirmar':' · estabilizando'):remoteMode&&!s.local_turn?'Esperando jugada rival':s.message);$('proposal').classList.toggle('ready',s.ready);$('confirm').disabled=!s.ready;$('referee').textContent='Arbitro: '+(s.ready?'Jugada legal y estable. Pulsa el encoder.':s.ready_reason||s.message);const cf=s.confirmation;$('encoder-feedback').textContent=cf?`${cf.source==='encoder'?'Encoder':cf.source==='voice-manual'?'Voz (sin visión)':cf.source==='vision-rival'?'Visión automática (rival)':'Confirmacion web'}: ${cf.ok?'ACEPTADA':'RECHAZADA'} · ${cf.message} (#${cf.count})`:'Encoder: esperando primera pulsacion';$('engine').disabled=s.mode!=='engine'||s.turn!=='black'||!!s.expected||!!s.outcome;showHistory(s.san,s.moves);
 $('status').textContent=`Cámara: ${s.camera_connected?'activa':'sin lectura reciente'} · MQTT local: ${s.mqtt_connected?'conectado':'sin conexión'} · ${modeNames[s.mode]}${remoteMode?' · enlace: '+((s.mode==='azure'?s.azure_connected:s.mode==='remote'?s.remote_connected:s.lichess_connected)?'conectado':'desconectado')+' · partida: '+(s.match?.game||'')+(s.external_status?' · '+s.external_status:''):''}`}
+function rivalInstruction(s){
+ const r=s.robot||{};
+ if(r.pending?.phase==='moving')return 'Impresora: '+s.expected+' · no tocar';
+ if(s.voice?.manual)return 'Reproduce '+s.expected+' · confirma solo sin cámara';
+ if(r.mode==='serial'&&r.armed&&!r.manual_required)
+   return r.pending?.phase==='verify'?'Verificando posición tras movimiento de '+s.expected:'Espera robot y sincronización: '+s.expected+' · no tocar';
+ return 'Reproduce '+s.expected+' · verificación automática';
+}
+function renderPrinter(s){
+ const p=s.robot||{}, pending=p.pending;
+ $('printer-panel').hidden=p.mode==='off'&&!pending;
+ $('printer-status').textContent=(p.mode==='dry-run'?'Simulación sin movimiento · ':p.mode==='serial'?'Serie · ':'')+(pending?.phase==='moving'?'Movimiento en curso; no tocar. ':pending?.phase==='home'?'Homing en curso; no tocar. ':p.armed?'Armada. ':'Desarmada. ')+(p.note||'');
+ $('printer-disarm').disabled=!p.armed||!!pending;
+ $('printer-arm').disabled=p.mode==='off'||p.armed||!!pending||!!s.fault||s.mode!=='local'||!!s.moves.length;
+ $('printer-recover').disabled=!pending||(!s.fault&&pending.phase!=='verify');
+}
 function renderVisionQuality(s){
  const q=s.vision_quality; if(!q)return;
  $('sync-status').textContent=q.reason+' · '+q.reliable+'/64 casillas fiables';
@@ -165,3 +181,9 @@ action('voice-cancel',()=>voiceAction('cancel'));
 action('voice-rewind',()=>voiceAction('rewind'));
 $('voice-mode').onchange=()=>{const value=$('voice-mode').value;if(value==='fallback'&&!window.confirm('En este modo la cámara no verifica jugadas. Comprueba las coordenadas y la posición física personalmente antes de decir CONFIRMAR. ¿Activar respaldo?')){$('voice-mode').value=state.voice.mode;return;}runAction(()=>voiceAction('mode',value));};
 $('voice-promotion').onchange=()=>{const value=$('voice-promotion').value;runAction(()=>voiceAction('promotion',value));};
+
+
+$('printer-arm').onclick=()=>{if(window.confirm('¿Cama completamente despejada, zona de movimiento libre, calibración verificada y parada física accesible? El homing puede mover los ejes.'))runAction(async()=>render(await api('printer/arm',{confirmed:true})))};
+$('printer-recover').onclick=()=>{if(window.confirm('¿La máquina está parada y has inspeccionado las piezas y la pinza? Se desarmará la impresora; recoloca y verifica la posición manualmente.'))runAction(async()=>render(await api('printer/recover',{confirmed:true})))};
+
+$('printer-disarm').onclick=()=>runAction(async()=>render(await api('printer/disarm',{confirmed:true})));

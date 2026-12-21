@@ -1,0 +1,18 @@
+{
+  "serial_calibrated": false,
+  "printer_port": "",
+  "printer_baud": 115200,
+  "x_min": 0, "x_max": 300,
+  "y_min": 0, "y_max": 300,
+  "z_min": 0, "z_max": 100,
+  "cell_size_mm": 25,
+  "origin_x_mm": 45, "origin_y_mm": 40,
+  "tool_offset_x": 0, "tool_offset_y": 0,
+  "fork_slide_x_mm": 0, "fork_slide_y_mm": 9,
+  "z_grab_height": 24, "z_travel_safe": 60,
+  "xy_feedrate": 1000, "z_feedrate": 500,
+  "park_x": 290, "park_y": 290,
+  "actuator_type": "static_fork",
+  "board_color": "white",
+  "allow_offboard": true
+}

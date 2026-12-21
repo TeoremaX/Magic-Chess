@@ -41,6 +41,7 @@ class HybridVoice:
     def set_mode(self,mode):
         if mode not in MODES:raise ValueError('Modo de entrada no valido')
         if self.mode!=mode:
+            if getattr(self.core,'robot_pending',None):raise ValueError('Espera verificacion o recuperacion de la impresora')
             if self.manual and not self.synchronized():
                 raise ValueError('Antes de volver a vision, recoloca el tablero y espera sincronizacion completa')
             self.cancel('Modo de entrada cambiado');self.mode=mode
@@ -252,3 +253,4 @@ class HybridVoice:
                     manual=self.manual,manual_ack=self.manual_ack,expected_ack=bool(self.manual and self.active and self.origin_expected),
                     prompt=self.prompt() if self.phase in ('prepare','arming','listening','processing') else '',partial=self.partial,proposal=self.proposed,
                     promotions=[u[-1] for u in self.choices] if len(self.choices)>1 else [],message=note,ready=ready,last=self.last,session=self.session)
+
