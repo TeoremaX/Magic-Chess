@@ -9,7 +9,7 @@
 
 // XIAO ESP32-C6, Arduino-ESP32 3.x, USB CDC on boot.
 // Use the existing protected piezo connection. No voltage increase in software.
-constexpr int PIN_A = D8, PIN_B = D9, PIN_SW = D10, BUZZ = D3;
+constexpr int PIN_A = D8, PIN_B = D9, PIN_SW = D1, BUZZ = D3;
 constexpr uint16_t DEFAULT_BASE_HZ = 3000; // Change after SOUND|sweep, then upload again.
 uint16_t baseHz = DEFAULT_BASE_HZ;
 int rawSW, stableSW;

@@ -20,15 +20,21 @@ class AutoTests(unittest.TestCase):
         return SimpleNamespace(lock=threading.RLock(), switching=False,
             status=lambda: state, engine_api=Mock(side_effect=request))
 
-    def test_requests_black_only_once(self):
+    def test_requests_legacy_black_only_once(self):
         c = self.core()
+        self.assertTrue(request_if_due(c))
+        self.assertFalse(request_if_due(c))
+        c.engine_api.assert_called_once()
+
+    def test_requests_white_when_player_is_black(self):
+        c = self.core(turn="white", local_turn=False)
         self.assertTrue(request_if_due(c))
         self.assertFalse(request_if_due(c))
         c.engine_api.assert_called_once()
 
     def test_never_requests_in_other_states(self):
         for state in [dict(mode="local"), dict(mode="remote"), dict(mode="lichess"),
-                      dict(turn="white"), dict(expected="e7e5"), dict(outcome="1-0"),
+                      dict(turn="white"), dict(turn="black",local_turn=True), dict(expected="e7e5"), dict(outcome="1-0"),
                       dict(fault="ERROR"), dict(sending=True)]:
             with self.subTest(state=state):
                 c = self.core(**state)
@@ -44,3 +50,7 @@ class AutoTests(unittest.TestCase):
         with patch("hardware_state.board_info", return_value=("-", "----", "ULTIMA", False, False)):
             self.assertEqual(frame(dict(mode="engine", turn="black",
                 camera_connected=True)).split("|")[1], "ESPERA MOTOR")
+            self.assertEqual(frame(dict(mode="engine", turn="white",local_turn=False,
+                camera_connected=True)).split("|")[1], "ESPERA MOTOR")
+            self.assertEqual(frame(dict(mode="engine", turn="black",local_turn=True,
+                camera_connected=True)).split("|")[1], "JUEGA")

@@ -3,9 +3,9 @@ Only the official core reset endpoint may create a game."""
 from dataclasses import dataclass
 import os,re
 from game_controls import LABELS
-ITEMS=('VOLVER','DOS JUGADORES','STOCKFISH','AZURE PERSONA','AZURE BOT','LICHESS')
-DETAILS=('Continua la partida','Partida local','Juega con blancas','Emparejamiento online','Bot en el servidor','Board API personal')
-MODES=(None,'local','engine','azure','azure_bot','lichess')
+ITEMS=('VOLVER','DOS JUGADORES','STOCKFISH B','AZURE PERSONA','AZURE BOT','LICHESS','STOCKFISH N')
+DETAILS=('Continua la partida','Partida local','Tu juegas con blancas','Emparejamiento online','Bot en el servidor','Board API personal','Tu juegas con negras')
+MODES=(None,'local','engine','azure','azure_bot','lichess','engine_black')
 
 def signature(s):
     m=s.get('match') or {}
@@ -22,7 +22,9 @@ def block_reason(s):
 def profile(mode,env=None):
     env=os.environ if env is None else env
     d={'mode':mode,'confirmed':True,'game':'','peer':'','color':'white'}
-    if mode in ('azure','azure_bot'):
+    if mode=='engine_black':
+        d.update(mode='engine',color='black')
+    elif mode in ('azure','azure_bot'):
         d.update(mode='azure',kind='bot' if mode=='azure_bot' else 'human',player_name=env.get('VISION_PLAYER_NAME','Teo'),bot_level='sf_1600',color='random',time_control_sec=600)
         if not env.get('VISION_REMOTE_PASSWORD'):raise ValueError('Configura Azure en PC')
     elif mode=='remote':

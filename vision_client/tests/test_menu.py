@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'server'))
-from hardware_menu import Menu,menu_frame,profile,signature
+from hardware_menu import Menu,menu_frame,profile,signature,ITEMS
 from menu_app import handle,run_reset
 
 def state(**extra):
@@ -31,6 +31,13 @@ class MenuTests(unittest.TestCase):
         m=Menu();s=state();m.open(s)
         m.event('rotate',1,s);m.event('rotate',1,s);m.event('confirm',0,s);m.event('rotate',1,s)
         self.assertEqual(m.event('confirm',0,s)[1][0]['mode'],'engine')
+    def test_engine_black(self):
+        m=Menu();s=state();m.open(s)
+        m.event('rotate',ITEMS.index('STOCKFISH N'),s);m.event('confirm',0,s);m.event('rotate',1,s)
+        act,data=m.event('confirm',0,s)
+        self.assertEqual(act,'reset')
+        self.assertEqual(data[0]['mode'],'engine')
+        self.assertEqual(data[0]['color'],'black')
     def test_online_protect(self):
         for s in [state(mode='remote'),state(mode='lichess'),state(sending=True)]:
             m=Menu();m.open(s);m.event('rotate',1,s);m.event('confirm',0,s)

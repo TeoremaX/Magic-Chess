@@ -95,7 +95,7 @@ def ready_reason():
 def status():
     with lock:
         return {'vision_quality':gate.diagnostics(piece_snapshot(board)),'fen':board.fen(),'moves':history(board),'san':san_history(board),'mode':mode,'match':match,'local_turn':local_turn(),'revision':revision,'turn':'white' if board.turn else 'black','last':board.peek().uci() if board.move_stack else None,'candidate':gate.candidate if gate.fresh() else None,'ready':gate.ready() and can_confirm() and not expected_required(),'robot':robot_status(),'camera_connected':gate.fresh() and gate.active,'ready_reason':ready_reason(),'confirmation':confirmation,'message':gate.message if gate.fresh() else 'Sin observacion reciente','expected':expected,'page':page,'mqtt_connected':mqtt_online,'remote_connected':bool(remote and remote.subscribed),'azure_connected':bool(azure and azure.online),'promotion':promotion if gate.fresh() and gate.active else None,'lichess_connected':bool(lichess and lichess.online),'external_status':lichess_status,'fault':fault,'sending':bool(outbox or lichess_pending),'external_finished':bool((mode=='azure' and azure_result) or (mode=='lichess' and lichess_result)),'action_busy':action_busy,'action_feedback':action_feedback,'outcome':local_result or (board.result() if board.is_game_over() else (azure_result if mode=='azure' and not expected else (lichess_result if mode=='lichess' and not expected and not lichess_pending else None)))}
-def expected_required(): return mode=='engine' and not board.turn or mode in ('remote','lichess','azure') and not local_turn()
+def expected_required(): return mode in ('engine','remote','lichess','azure') and not local_turn()
 def push(m):
     global action_feedback,revision,expected,promotion
     promotion=None; action_feedback=None; board.push(m); gate.candidate=None; gate.since=gate.clock(); gate.clear_evidence(); gate.message='Jugada confirmada'; revision+=1; expected=None
@@ -643,6 +643,9 @@ def do_reset(req:Reset):
     if not req.confirmed or req.mode not in ('local','engine','remote','lichess','azure'): raise HTTPException(400,'Confirma una partida nueva y selecciona modo')
     try:
         m={}
+        if req.mode=='engine':
+            if req.color not in ('white','black'):raise ValueError('Color invalido')
+            m={'color':req.color}
         if req.mode=='azure':
             configured(BOARD_ID)
             if req.kind not in ('human','bot') or req.bot_level not in BOT_LEVELS or req.color not in ('white','black','random'):raise ValueError('Configuracion Azure no valida')
@@ -685,7 +688,7 @@ def do_reset(req:Reset):
 def engine_api():
     global expected
     with lock:
-        if mode!='engine' or board.turn or board.is_game_over() or local_result or action_busy: raise HTTPException(409,'Solo juega Stockfish con negras en modo motor')
+        if mode!='engine' or local_turn() or board.is_game_over() or local_result or action_busy: raise HTTPException(409,'Solo se solicita una jugada en el turno de Stockfish')
         if expected: return status()
         try:
             with chess.engine.SimpleEngine.popen_uci(os.getenv('VISION_STOCKFISH','stockfish'),timeout=5) as engine: result=engine.play(board,chess.engine.Limit(time=.3))

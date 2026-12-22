@@ -147,8 +147,13 @@ def referee():
 
 @pytest.mark.parametrize("mode,kind",[("engine","bot"),("azure","bot"),("azure","human"),("lichess","human"),("remote","human")])
 @pytest.mark.parametrize("entry",["vision","auto","assisted","fallback"])
-def test_rival_automatic_in_every_game_and_input_mode(referee,mode,kind,entry):
-    app.mode=mode;app.match={"game":"g","kind":kind,"color":"white","board":app.BOARD_ID}
+@pytest.mark.parametrize("own_color",["white","black"])
+def test_rival_automatic_in_every_game_and_input_mode(referee,mode,kind,entry,own_color):
+    app.mode=mode;app.match={"game":"g","kind":kind,"color":own_color,"board":app.BOARD_ID}
+    if own_color=="black":
+        app.board=chess.Board();app.expected="e2e4"
+    before=app.history(app.board);uci=app.expected
+    assert app.expected_required() and not app.local_turn()
     app.azure=SimpleNamespace(online=True);app.lichess=SimpleNamespace(online=True)
     app.remote=SimpleNamespace(subscribed=True);app.lichess_status="started"
     referee.input_mode(entry)
@@ -158,13 +163,76 @@ def test_rival_automatic_in_every_game_and_input_mode(referee,mode,kind,entry):
         referee.stable()
     assert len(app.robot.commands)==1
     assert app.robot_pending["phase"]=="moving"
-    assert app.history(app.board)==["e2e4"]
+    assert app.robot_pending["uci"]==uci
+    assert app.history(app.board)==before
     app.robot.finish()
     app.maybe_rival();app.maybe_rival()
-    assert app.history(app.board)==["e2e4","e7e5"]
+    assert app.history(app.board)==before+[uci]
+    assert app.local_turn() and not app.expected_required()
     assert app.confirmation["source"]=="robot-rival"
     assert app.robot_pending is None and app.outbox is None and app.lichess_pending is None
     assert len(app.robot.commands)==1
+
+
+@pytest.mark.parametrize("own_color",["white","black"])
+def test_engine_actual_endpoint_and_worker_both_colors(referee,monkeypatch,own_color):
+    from stockfish_auto import request_if_due
+    from unittest.mock import MagicMock
+    from fastapi import HTTPException
+    # Test the actual reset endpoint, not just a synthetic match.color.
+    monkeypatch.setattr(app,"archive_confirmed",lambda:None)
+    monkeypatch.setattr(app,"close_links",lambda:None)
+    monkeypatch.setattr(app,"open_link",lambda:None)
+    monkeypatch.setattr(app,"game_id",app.game_id)
+    monkeypatch.setattr(app,"game_date",app.game_date)
+    app.do_reset(app.Reset(mode="engine",confirmed=True,color=own_color))
+    assert app.match["color"]==own_color
+    if own_color=="white":
+        with pytest.raises(HTTPException):app.engine_api()
+        assert not request_if_due(app)
+        referee.stable("e2e4");app.confirm()
+    uci="e7e5" if own_color=="white" else "e2e4"
+    engine=MagicMock()
+    engine.play.return_value=SimpleNamespace(move=chess.Move.from_uci(uci))
+    context=MagicMock();context.__enter__.return_value=engine
+    monkeypatch.setattr(chess.engine.SimpleEngine,"popen_uci",lambda *_a,**_k:context)
+    assert request_if_due(app)
+    assert app.expected==uci
+    assert not request_if_due(app)
+    referee.input_mode("fallback");app.maybe_rival()
+    assert app.robot_pending["uci"]==uci
+    app.robot.finish();app.maybe_rival()
+    assert app.local_turn() and app.expected is None
+    assert not request_if_due(app)
+    with pytest.raises(HTTPException):app.engine_api()
+    assert engine.play.call_count==1 and len(app.robot.commands)==1
+    # A human manual move is never sent back to the printer, regardless of color.
+    referee.input_mode("vision")
+    referee.stable("g1f3" if own_color=="white" else "e7e5")
+    app.confirm()
+    assert len(app.robot.commands)==1
+    assert app.expected_required()
+
+
+def test_azure_assigns_white_bot_and_first_move_to_real_klipper(referee,moonraker):
+    app.robot.close();app.robot=RobotBridge("klipper",settings(MAGIC_MOONRAKER_URL=moonraker.url))
+    app.robot.arm();app.robot.future.result(timeout=3);app.robot.poll()
+    app.mode="azure";app.board=chess.Board();app.expected=None
+    app.match={"board":app.BOARD_ID,"game":"","kind":"bot","color":"random"}
+    app.azure=SimpleNamespace(online=True)
+    referee.input_mode("fallback")
+    official=chess.Board();official.push_uci("e2e4")
+    payload={"game_id":"bot-white","white_board_id":"bot","black_board_id":app.BOARD_ID,
+             "white_name":"Bot","black_name":"Jugador","moves":["e2e4"],"fen":official.fen(),"status":"active"}
+    app.azure_receive(app.azure,payload)
+    assert app.match["color"]=="black" and app.expected=="e2e4"
+    app.maybe_rival()
+    assert app.robot_pending["uci"]=="e2e4"
+    app.azure_receive(app.azure,payload)
+    app.robot.future.result(timeout=5);app.maybe_rival();app.azure_receive(app.azure,payload);app.maybe_rival()
+    assert app.board.fen()==official.fen() and app.local_turn()
+    assert app.robot_pending is None and app.expected is None and not app.fault
+    assert moonraker.scripts.count("G90")==1 and len(moonraker.calls)==2
 
 
 @pytest.mark.parametrize("entry",["assisted","fallback"])

@@ -62,7 +62,8 @@ def perform(core,action,origin=None):
         try:
             if mode in ('local','engine'):
                 with core.lock:
-                    core.local_result='1/2-1/2' if action=='agree_draw' else '0-1' if mode=='engine' or core.board.turn else '1-0'
+                    resigning_white=match.get('color','white')=='white' if mode=='engine' else core.board.turn
+                    core.local_result='1/2-1/2' if action=='agree_draw' else '0-1' if resigning_white else '1-0'
                     core.expected=None;core.promotion=None;core.gate.clear();core.save()
                 message='Partida finalizada'
             elif mode=='azure' and action=='cancel':

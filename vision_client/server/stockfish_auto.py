@@ -1,4 +1,4 @@
-"""Optional Uvicorn factory: preserve the existing server and request black's moves automatically."""
+"""Optional Uvicorn factory: preserve the existing server and request the engine's moves automatically."""
 import logging
 import threading
 from contextlib import asynccontextmanager
@@ -11,7 +11,7 @@ def request_if_due(core):
     # This serializes manual requests, automatic requests and board changes.
     with core.lock:
         s = core.status()
-        if (core.switching or s.get("mode") != "engine" or s.get("turn") != "black"
+        if (core.switching or s.get("mode") != "engine" or s.get("local_turn", s.get("turn") == "white")
                 or s.get("expected") or s.get("outcome") or s.get("fault") or s.get("sending") or s.get("action_busy")):
             return False
         result = core.engine_api()
@@ -42,7 +42,7 @@ def create_app():
             stop = threading.Event()
             th = threading.Thread(target=worker, args=(core, stop), daemon=True)
             th.start()
-            LOG.info("Stockfish automatico activo SOLO en modo motor (negras).")
+            LOG.info("Stockfish automatico activo SOLO en modo motor (ambos colores).")
             try:
                 yield
             finally:
