@@ -116,7 +116,7 @@ Sube `firmware/encoder_sound_ble/encoder_sound_ble.ino` (con su .h) al XIAO ESP3
 2. Si salen cinco eventos con 20 flancos, prueba `ENC|2` (dos flancos por clic). Si salen veinte eventos con 40 flancos, usa `ENC|4`. Si el sentido está invertido, prueba `ENC|reverse`. Ajustes temporales: tras probar los giros exactos, escribe `ENC|save` para guardar en NVS (firmware actualizado). No guardes una configuración sin probar ambos sentidos. Si no cambia A/B hay un problema de contactos, conexión o soldadura, no de BLE.
 3. Cierra monitor serie y ejecuta desde server `./.venv/Scripts/python.exe ble_probe.py encoder`. Debe mostrar un evento por clic y por pulsación. Al cabo de 30 s muestra el resumen de izquierda/derecha, pulsaciones, duplicados y saltos. El puente BLE descarta duplicados y avisa si faltan eventos, sin reproducir pulsaciones antiguas. Cierra la prueba antes de arrancar puente habitual. 
 4. El LED de usuario integrado parpadea brevemente sin comunicación, se queda encendido con jugada lista, parpadea lento en espera y rápido si hay error. Se apaga con partida terminada o sin acción pendiente. Si esta revisión de placa tiene polaridad distinta, cambia LED_ACTIVE_LOW. No necesita cable extra.
-5. Sin coronación pendiente, desde la pantalla principal gira hacia atrás un clic (página 0→3) para entrar al menú. Gira a las acciones al final, pulsa para abrir confirmación, gira de CANCELAR a EJECUTAR y pulsa. El menú se invalida si cambia la partida. En local se rinde el lado al turno; contra Stockfish se rinden las blancas. Las partidas online se resuelven desde su servidor.
+5. Sin coronación pendiente, desde la pantalla principal gira hacia atrás un clic (página 0→3) para entrar al menú. Gira a las acciones al final, pulsa para abrir confirmación, gira de CANCELAR a EJECUTAR y pulsa. El menú se invalida si cambia la partida. En local se rinde el lado al turno; contra Stockfish se rinde el color elegido por el jugador. Las partidas online se resuelven desde su servidor.
 
 ## Voz y TinyML
 Lee [la guía completa](edge_voice/README.md). El grabador permite elegir dos voces con más ejemplos (548 reales; 184 piloto), una sola voz o el plan compacto anterior (384 reales; 132 piloto); los originales de PC pueden importarse sin borrarlos ni duplicarlos. El Sense tiene diagnóstico PDM por USB y una prueba BLE MCVoice que funciona sin encabezado de modelo. Tras entrenar, realiza inferencia en la placa y envía solo etiqueta/confianza/métricas por BLE; el grabador WAV sigue utilizando USB. El modelo todavía no está entrenado con voces reales. No se han inventado resultados. Dataset y modelo entrenado permanecen locales, no se suben al repo público.
@@ -324,7 +324,11 @@ Vision conserva una única partida oficial. No ejecutes simultáneamente
    verificar XYZ**. El servidor solo consulta Moonraker al armar y no mueve
    el cabezal. Asegúrate de que la posición inicial, el cementerio y las
    reservas coinciden con la realidad. Selecciona después Stockfish, Azure,
-   Lichess o MQTT remoto.
+   Lichess o MQTT remoto. Tanto Stockfish local como Azure permiten elegir
+   si juegas con blancas o negras (Azure también puede asignar color al azar).
+   La impresora mueve el color rival, incluido el primer movimiento si
+   empiezas con negras. El color elegido no cambia la orientación física
+   del tablero: `MAGIC_BOARD_COLOR` corresponde al montaje calibrado.
 4. Tu jugada física se valida como antes. El movimiento rival se ejecuta
    sin pulsación ni dictado, con precomprobación visual en los modos con
    cámara; en respaldo se confía en la colocación ya confirmada. Se espera
@@ -350,6 +354,19 @@ desarma/recupera y resincroniza. M400 no prueba que una pieza permanezca en la
 pinza. Las dimensiones y holguras reales siguen siendo responsabilidad de la
 calibración física ya probada. No cambies los límites para evitar un rechazo
 sin que el operador pruebe antes la maniobra correspondiente.
+
+La calibración distingue **centro de A1** de **origen exterior**.
+Con la orientación blanca fija y los pasos originales de Joel
+(`MAGIC_CELL_SIZE_X_MM=27.428571`, `MAGIC_CELL_SIZE_Y_MM=26.857143`),
+un centro A1 medido en X=7.70, Y=15.00 corresponde a los orígenes
+X=-6.014286, Y=1.571429; H8 quedaría en X=199.70, Y=203.00.
+Verifica físicamente ambos centros y pasos antes de usar estos valores.
+No escribas el centro directamente en `MAGIC_BOARD_ORIGIN_X_MM` /
+`MAGIC_BOARD_ORIGIN_Y_MM`: desplazaría todas las casillas medio paso.
+Las alturas de A1 y H8 se expresan como `MAGIC_Z_GRAB_HEIGHT`
+y `MAGIC_BOARD_Z_DELTA_RANK8_MM` (por ejemplo 15 y -4 para 15 y 11
+mm respectivamente). El cementerio usa `MAGIC_GRAVEYARD_Z_MM`.
+Estos ejemplos no sustituyen la calibración real.
 
 Con la geometría predeterminada del commit del compañero, la aproximación
 de 27.5 mm desde la primera fila física (centro Y=15 mm) puede salir del

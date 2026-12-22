@@ -77,7 +77,7 @@ def save_board(path, gid, date, mode, match, board, result):
         return
     white, black = "Blancas", "Negras"
     if mode == "engine":
-        black = "Stockfish"
+        white, black = ("Stockfish", "Negras") if match.get("color") == "black" else ("Blancas", "Stockfish")
     elif mode != "local":
         white = match.get("player_name") or os.getenv("VISION_PLAYER_NAME") or "Local"
         black = match.get("opponent") or match.get("peer") or "Rival"

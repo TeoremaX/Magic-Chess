@@ -39,7 +39,7 @@ def frame(s, rejected=False):
     elif s.get('ready'): status = 'CONFIRMA'
     elif s.get('expected'): status = 'MUEVE RIVAL'
     elif s.get('candidate'): status = 'ESTABILIZANDO'
-    elif s.get('mode') == 'engine' and s.get('turn') == 'black': status = 'ESPERA MOTOR'
+    elif s.get('mode') == 'engine' and not s.get('local_turn', s.get('turn') == 'white'): status = 'ESPERA MOTOR'
     elif check: status = 'EN JAQUE'
     elif 'contradic' in s.get('message','').lower() or 'distinta' in s.get('message','').lower() or 'sin confirmar' in s.get('message','').lower(): status = 'REVISA TABLERO'
     elif s.get('mode') in ('remote','lichess','azure') and not s.get('local_turn'): status = 'ESPERA RIVAL'
