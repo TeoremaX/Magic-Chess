@@ -124,6 +124,7 @@ def submit_voice_move(uci):
 
 def push(m):
     global action_feedback,revision,expected,promotion,printer_bridge_expected,printer_bridge_status
+    before_fen=board.fen()
     uci=m.uci()
     after=board.copy(stack=False); after.push(m); after_fen=after.fen()
     bridge_ack=printer_bridge_expected if printer_bridge_expected and printer_bridge_expected.get('uci')==uci else None
@@ -132,6 +133,9 @@ def push(m):
         printer_bridge_queue.append({'action':'confirm','uci':uci,'after_fen':after_fen})
         printer_bridge_expected=None
         printer_bridge_status={'state':'camera_confirmed','uci':uci,'detail':'Esperando confirmacion de server_python'}
+    elif os.getenv('VISION_PRINTER_BRIDGE_URL','').strip():
+        printer_bridge_queue.append({'action':'local_move','uci':uci,'before_fen':before_fen})
+        printer_bridge_status={'state':'syncing_local','uci':uci,'detail':'Sincronizando jugada local con server_python'}
 
 def confirm():
     global outbox,lichess_pending
@@ -279,7 +283,12 @@ def post_printer_bridge(item):
         raise RuntimeError('VISION_PRINTER_BRIDGE_URL is empty')
     if not token:
         raise RuntimeError('VISION_PRINTER_BRIDGE_TOKEN is required when the bridge URL is set')
-    path='/api/vision/move' if item['action']=='move' else '/api/vision/confirm'
+    if item['action']=='move':
+        path='/api/vision/move'
+    elif item['action']=='local_move':
+        path='/api/vision/local_move'
+    else:
+        path='/api/vision/confirm'
     payload={key:item[key] for key in ('uci','before_fen','after_fen') if key in item}
     request=urllib.request.Request(
         base_url+path,
@@ -305,6 +314,8 @@ def post_printer_bridge(item):
 
 def printer_bridge_worker():
     global printer_bridge_status
+    pending_confirm_retries=0
+    max_confirm_retries=120
     while not stop_event.wait(.1):
         with lock:
             item=printer_bridge_queue.popleft() if printer_bridge_queue else None
@@ -315,10 +326,32 @@ def printer_bridge_worker():
         try:
             result=post_printer_bridge(item)
         except Exception as exc:
+            msg=str(exc)
+            retry_confirm=(
+                item['action']=='confirm'
+                and 'Printer transfer has not completed' in msg
+                and pending_confirm_retries<max_confirm_retries
+            )
+            if retry_confirm:
+                pending_confirm_retries+=1
+                with lock:
+                    if printer_bridge_status.get('state')=='sending':
+                        printer_bridge_queue.appendleft(item)
+                        printer_bridge_status={
+                            'state':'waiting_printer',
+                            'uci':item['uci'],
+                            'detail':f'Esperando a que termine el movimiento fisico ({pending_confirm_retries}/{max_confirm_retries})',
+                        }
+                    else:
+                        pending_confirm_retries=0
+                stop_event.wait(.5)
+                continue
+            pending_confirm_retries=0
             with lock:
-                printer_bridge_status={'state':'error','uci':item['uci'],'detail':str(exc)}
+                printer_bridge_status={'state':'error','uci':item['uci'],'detail':msg}
             LOG.exception('Vision printer bridge request failed')
         else:
+            pending_confirm_retries=0
             with lock:
                 state='scheduled' if item['action']=='move' else 'confirmed'
                 printer_bridge_status={'state':state,'uci':item['uci'],'detail':result.get('status')}
@@ -474,7 +507,7 @@ def voice_move_api(req:VoiceMove):
 def reset_api(req:Reset):
     with reset_lock: return do_reset(req)
 def do_reset(req:Reset):
-    global board,mode,expected,revision,match,outbox,fault,lichess_pending,lichess_status,switching,confirmation,promotion,azure_result,lichess_result,local_result,action_feedback
+    global board,mode,expected,revision,match,outbox,fault,lichess_pending,lichess_status,switching,confirmation,promotion,azure_result,lichess_result,local_result,action_feedback,printer_bridge_expected,printer_bridge_status
     if not req.confirmed or req.mode not in ('local','engine','remote','lichess','azure'): raise HTTPException(400,'Confirma una partida nueva y selecciona modo')
     try:
         m={}
@@ -502,6 +535,8 @@ def do_reset(req:Reset):
             close_links()
             with lock:
                 board=chess.Board(); mode=req.mode; match=m; expected=None; outbox=None; fault=''; lichess_pending=None; lichess_status=''; azure_result=None;lichess_result=None;local_result=None;action_feedback=None;promotion=None; gate.clear(); confirmation=None; revision+=1
+                printer_bridge_expected=None; printer_bridge_queue.clear()
+                printer_bridge_status={'state':'idle' if os.getenv('VISION_PRINTER_BRIDGE_URL','').strip() else 'disabled','uci':None,'detail':None}
                 if mode in ('remote','lichess'): used_games.add(mode+':'+m['game'])
                 save(); switching=False
             try: open_link()

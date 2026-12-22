@@ -56,18 +56,26 @@ def test_bridge_queues_external_move_and_only_then_camera_confirmation(monkeypat
 def test_local_camera_confirmed_move_does_not_start_printer_motion(monkeypatch):
     isolate_bridge_state(monkeypatch)
 
+    before_fen = vision_app.board.fen()
     vision_app.push(chess.Move.from_uci("e2e4"))
 
-    assert not vision_app.printer_bridge_queue
+    assert list(vision_app.printer_bridge_queue) == [
+        {"action": "local_move", "uci": "e2e4", "before_fen": before_fen},
+    ]
+    assert all(item["action"] != "move" for item in vision_app.printer_bridge_queue)
 
 
 def test_all_scope_still_does_not_repeat_a_camera_moved_local_piece(monkeypatch):
     isolate_bridge_state(monkeypatch)
     monkeypatch.setattr(vision_app, "PRINTER_MOVE_SCOPE", "all")
 
+    before_fen = vision_app.board.fen()
     vision_app.push(chess.Move.from_uci("e2e4"))
 
-    assert not vision_app.printer_bridge_queue
+    assert list(vision_app.printer_bridge_queue) == [
+        {"action": "local_move", "uci": "e2e4", "before_fen": before_fen},
+    ]
+    assert all(item["action"] != "move" for item in vision_app.printer_bridge_queue)
 
 
 def test_voice_move_scope_all_schedules_local_move_once_before_camera_ack(monkeypatch):
