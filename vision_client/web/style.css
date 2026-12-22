@@ -11,3 +11,10 @@
 .sync-box{display:grid;gap:4px;padding:10px 12px;border:1px solid #675b3d;background:#312d24;border-radius:7px;margin:10px 0;color:#e3c88a;overflow-wrap:anywhere}.sync-box:has(.sync-good){border-color:#536f3c;background:#293626;color:#c6dfa7}.sync-box strong{font-size:.82rem}.sync-box small{font-size:.75rem;color:var(--muted)}
 
 .voice-fallback-notice{margin:10px 0;padding:10px 12px;border:1px solid #d5aa5b;border-radius:8px;color:#ffdc9b;background:rgba(183,125,33,.12);font-size:.88rem;line-height:1.45}
+
+/* Initial camera check: amber while locating, red on mismatch, green after synchronization. */
+#roi[data-state="preview"]{border:3px solid #f4c450;box-shadow:0 0 0 1px #17171788}
+#roi[data-state="mismatch"]{border:3px solid #ff6969;box-shadow:0 0 0 1px #17171788}
+#roi[data-state="synced"]{border:3px solid #a8d87e;box-shadow:0 0 0 1px #17171788}
+.camera-info #model[data-state="preview"]{color:#f4c450}
+.camera-info #model[data-state="mismatch"]{color:#ff9292}

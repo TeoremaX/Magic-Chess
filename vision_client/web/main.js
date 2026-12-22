@@ -1,11 +1,14 @@
 import {createRecorder,loadModel,makePgn,readPosition,START_FEN} from '@chesscam/recorder';
 import './style.css';
 import {Consensus,validFit} from './vision_consensus.js';
+import {previewRoi,previewModel,positionMatches,positionDifferences} from './vision_preview.js';
 const $=id=>document.getElementById(id), video=$('video');
 let state=null,model=null,recorder=null,stream=null,game=null,lastFrame=0,roi=null,busy=false,running=false,sequence=0,connected=false;
 let userAction=false;
 let anchor='', generation=0, frameNumber=0, snapshot='', modelFailure=false;
 const consensus=new Consensus();let fitOK=false;
+// The preview box is display-only; only the recorder's roi can activate observations.
+let previewBox=null,roiStatus='idle';
 const historyAnchor=s=>JSON.stringify([s.revision,s.fen,s.moves]);
 const client_id=crypto.randomUUID();
 function error(e){console.error('[Magic Chess]',e);$('error-detail').textContent=String(e.message||e);if($('settings-dialog').open)$('settings-result').textContent=String(e.message||e)}
@@ -107,45 +110,75 @@ async function voiceAction(action,value=''){
  if(!state?.voice)throw Error('Modo de voz no disponible');
  render(await api('voice/action',{action,value,session:state.voice.session,revision:state.revision}));
 }
-function drawRoi(){const el=$('roi');if(!roi||!video.videoWidth){el.style.display='none';return}const scale=video.clientWidth/video.videoWidth;Object.assign(el.style,{display:'block',left:roi.x*scale+'px',top:roi.y*scale+'px',width:roi.width*scale+'px',height:roi.height*scale+'px'})}
+function drawRoi(){
+ const el=$('roi'),box=roi||previewBox;
+ el.dataset.state=roiStatus;$('model').dataset.state=roiStatus;
+ if(!box||!video.videoWidth){el.style.display='none';return}
+ const scale=video.clientWidth/video.videoWidth;
+ Object.assign(el.style,{display:'block',left:box.x*scale+'px',top:box.y*scale+'px',width:box.width*scale+'px',height:box.height*scale+'px'});
+}
 async function openCamera(){await stop();if(!navigator.mediaDevices)throw Error('La camara necesita localhost o HTTPS');if(stream)stream.getTracks().forEach(t=>t.stop());stream=await navigator.mediaDevices.getUserMedia({video:$('camera').value?{deviceId:{exact:$('camera').value}}:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();const current=stream.getVideoTracks()[0].getSettings().deviceId;const devices=await navigator.mediaDevices.enumerateDevices();$('camera').replaceChildren(...devices.filter(d=>d.kind==='videoinput').map(d=>new Option(d.label||'Camara',d.deviceId)));if(current)$('camera').value=current; $('model').textContent='Camara preparada'}
-function startRecorder(s){
+function startRecorder(s,initialPreview=null,initialFit=false){
  // A new tracker is necessary even when recorder.game.moves already equals the official SAN.
  // setGame alone is a no-op for identical moves, so would keep old speculative beam histories.
  const ticket=++generation;
  if(recorder)recorder.destroy();
- anchor=historyAnchor(s); lastFrame=0; snapshot=''; roi=null; fitOK=false;consensus.clear(); drawRoi();
+ anchor=historyAnchor(s); lastFrame=0; snapshot=''; roi=null; previewBox=initialPreview;roiStatus=initialPreview&&initialFit?'synced':'preview';fitOK=false;consensus.clear();drawRoi();
  game=null; $('visual').textContent='Historial oficial fijado · esperando nueva lectura';
  recorder=createRecorder({model,video,start:START_FEN,timed:false,maxFps:4,
    onUpdate:g=>{if(ticket!==generation)return;game=g;$('visual').textContent='Lectura provisional: '+(g.moves||'sin movimientos')},
-   onRoi:r=>{if(ticket!==generation)return;roi=r;drawRoi()},
-   onDetect:d=>{if(ticket!==generation)return;fitOK=!model.locates||validFit(d.board);if(!fitOK){consensus.clear();snapshot='';lastFrame=0;return;}lastFrame=performance.now();frameNumber++;snapshot=consensus.observe(d.update,lastFrame)},
+   onRoi:r=>{if(ticket!==generation)return;roi=r;previewBox=null;drawRoi()},
+   onDetect:d=>{if(ticket!==generation)return;fitOK=!model.locates||validFit(d.board);previewBox=roi?null:previewRoi(d.board,video.videoWidth,video.videoHeight);roiStatus=roi&&fitOK?'synced':'preview';drawRoi();if(!fitOK){consensus.clear();snapshot='';lastFrame=0;return;}lastFrame=performance.now();frameNumber++;snapshot=consensus.observe(d.update,lastFrame)},
    onFps:f=>{if(ticket!==generation)return;$('model').textContent=f===null?'Pausado':`Modelo activo · ${Number(f).toFixed(1)} fps`},
    onError:e=>{if(ticket!==generation)return;lastFrame=0;error(e)}});
  recorder.setGame({moves:s.san,start:START_FEN});game=recorder.game;
- running=true;recorder.start();$('model').textContent='Buscando tablero...';
+ running=true;recorder.start();$('model').textContent=initialPreview?'Posición oficial comprobada · iniciando seguimiento':'Buscando tablero...';
 }
 async function start(){
  if(!connected)throw Error('Conecta con el servidor primero');
  if(modelFailure)throw Error('Recarga la pagina (Ctrl+F5) antes de volver a inicializar el modelo');
  if(!stream)await openCamera();await stop();clearError();state=await api('state');
+ const ticket=++generation;
+ let mismatched=false,initialFit=false;
  try{
    if(!model){$('model').textContent='Cargando modelo local...';
      model=await withTimeout(loadModel({modelUrl:'/models/chesscam.tflite',wasmUrl:'/litert/'}),60000,'El modelo no ha terminado de cargar en 60 s. Revisa los archivos locales y la consola.');}
-   $('model').textContent='Comprobando posicion fisica...';
+   roiStatus='preview';drawRoi();
+   $('visual').textContent='Buscando las cuatro esquinas del tablero…';
+   $('vision-diagnostic').textContent='Comprobación inicial · todavía no se envían lecturas al árbitro';
+   const reader=previewModel(model,d=>{
+     if(ticket!==generation)return;
+     previewBox=previewRoi(d.board,video.videoWidth,video.videoHeight);
+     initialFit=validFit(d.board);
+     drawRoi();
+     $('visual').textContent=previewBox?'Tablero detectado · comprobando las piezas':'Buscando las cuatro esquinas del tablero…';
+   });
    let position;
    // Re-try a transient bad camera frame, never accept a position different from the server.
    for(let i=0;i<3;i++){
      $('model').textContent='Comprobando posición física · intento '+(i+1)+'/3';
-     position=await withTimeout(readPosition(model,video,null,state.turn==='white'?'white':'black'),12000,'Tiempo agotado al leer la posición inicial');
-     if(position.ok&&position.fen.split(' ')[0]===state.fen.split(' ')[0])break;
-     await new Promise(r=>setTimeout(r,350));
+     position=await withTimeout(readPosition(reader,video,null,state.turn==='white'?'white':'black'),12000,'Tiempo agotado al leer la posición inicial');
+     if(positionMatches(position,state.fen))break;
+     if(i<2)await new Promise(r=>setTimeout(r,350));
    }
-   if(!position.ok||position.fen.split(' ')[0]!==state.fen.split(' ')[0])throw Error('Posicion visual distinta del tablero oficial: '+(position.ok?position.fen.split(' ')[0]:position.problem)+'. Oficial: '+state.fen.split(' ')[0]+'. Recoloca las piezas; revisa encuadre y luz.');
-   startRecorder(state);
- }catch(e){if(!model)modelFailure=true;$('model').textContent='ERROR de inicializacion';throw e}
+   // A remote game may have advanced while the initial inference was running.
+   render(await api('state'));
+   if(!positionMatches(position,state.fen)){
+     mismatched=true;roiStatus='mismatch';drawRoi();
+     const differences=position.ok?positionDifferences(position.fen,state.fen):[];
+     $('model').textContent=previewBox?'Tablero detectado · sin sincronizar':'Posición no sincronizada';
+     $('visual').textContent=differences.length?'Revisa las casillas: '+differences.map(c=>c.toUpperCase()).join(', ')+'.':position.ok?'La posición no coincide con la oficial.':'La lectura no forma una posición válida.';
+     $('vision-diagnostic').textContent='Comprobación inicial rechazada · ajusta encuadre, luz o piezas y pulsa Iniciar / resincronizar';
+     throw Error('Posicion visual distinta del tablero oficial: '+(position.ok?position.fen.split(' ')[0]:position.problem)+'. Oficial: '+state.fen.split(' ')[0]+'. Recoloca las piezas; revisa encuadre y luz.');
+   }
+   startRecorder(state,previewBox,initialFit);
+ }catch(e){
+   if(ticket===generation)generation++; // Ignore a late result after timeout or failure.
+   if(!mismatched){if(!model)modelFailure=true;previewBox=null;roiStatus='idle';drawRoi();$('model').textContent='ERROR de inicializacion';$('visual').textContent='No se ha podido completar la comprobación inicial';$('vision-diagnostic').textContent='Reconocimiento no iniciado';}
+   throw e;
+ }
 }
-async function stop(){running=false;generation++;lastFrame=0;roi=null;fitOK=false;consensus.clear();drawRoi();if(recorder){recorder.destroy();recorder=null}if(connected&&game){try{render(await api('vision/observe',{client_id,sequence:++sequence,pgn:'',fen:START_FEN,active:false,revision:state?.revision}))}catch(e){error(e)}}game=null;anchor='';$('model').textContent='Reconocimiento pausado';$('visual').textContent='Sin lectura';$('vision-diagnostic').textContent='Reconocimiento detenido'}
+async function stop(){running=false;generation++;lastFrame=0;roi=null;previewBox=null;roiStatus='idle';fitOK=false;consensus.clear();drawRoi();if(recorder){recorder.destroy();recorder=null}if(connected&&game){try{render(await api('vision/observe',{client_id,sequence:++sequence,pgn:'',fen:START_FEN,active:false,revision:state?.revision}))}catch(e){error(e)}}game=null;anchor='';$('model').textContent='Reconocimiento pausado';$('visual').textContent='Sin lectura';$('vision-diagnostic').textContent='Reconocimiento detenido'}
 async function tick(){
  if(!connected||busy||userAction)return;busy=true;
  try{

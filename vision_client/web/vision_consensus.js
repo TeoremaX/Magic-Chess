@@ -3,8 +3,8 @@
 // recent agreement INCLUDING the current top label. Never carry a stale label
 // across a detected change, loss of fit, pause, or a revision change.
 const labels='bknpqrBKNPQR.';
-export function validFit(f){
-  if(!f||f.inliers<40||!Number.isFinite(f.sigma)||f.sigma>0.6||f.corners?.length!==4||!f.corners.every(c=>c.length===2&&c.every(Number.isFinite)))return false;
+export function validFit(f,maxSigma=0.6){
+  if(!f||f.inliers<40||!Number.isFinite(f.sigma)||f.sigma>maxSigma||f.corners?.length!==4||!f.corners.every(c=>c.length===2&&c.every(Number.isFinite)))return false;
   const t=f.corners.map((a,i)=>{const b=f.corners[(i+1)%4],c=f.corners[(i+2)%4];return(b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]);});
   return t.every(x=>x>0)||t.every(x=>x<0);
 }
