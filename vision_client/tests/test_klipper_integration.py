@@ -65,6 +65,70 @@ def test_calibration_required_and_exact_override(tmp_path):
     with pytest.raises(ValueError):klipper_settings(str(tmp_path/"missing.env"))
 
 
+
+def test_profile_windows_bom_and_invalid_wrappers(tmp_path):
+    p=tmp_path/"calibracion_pinza.env"
+    values="MAGIC_MOTION_CALIBRATED=1\nMAGIC_MOONRAKER_URL=http://printer.local\n"
+    p.write_text(values,encoding="utf-8-sig")
+    assert klipper_settings(str(p)).motion_calibrated
+    p.write_text(values + "not a valid statement!\n")
+    with pytest.raises(ValueError,match="lineas 3"):
+        klipper_settings(str(p))
+    p.write_text(values + "MAGIC_MOTION_CALIBRATED=1\n")
+    with pytest.raises(ValueError,match="duplicada"):
+        klipper_settings(str(p))
+
+
+def test_launcher_explicit_profile_does_not_mutate_environment(monkeypatch,tmp_path):
+    import start_magic_chess as launcher
+    target=tmp_path/"calibracion_pinza.env"
+    target.write_text("# local profile")
+    monkeypatch.setattr(launcher,"LOCAL_KLIPPER_PROFILE",target)
+    old={"VISION_PRINTER_MODE":"off","VISION_KLIPPER_ENV":"other.env","VISION_REMOTE_PASSWORD":"test"}
+    env=launcher.child_environment(True,old,klipper=True,voice_local=True)
+    assert env["VISION_PRINTER_MODE"]=="klipper"
+    assert env["VISION_KLIPPER_ENV"]==str(target)
+    assert env["VISION_PRINTER_VOICE_LOCAL"]=="1"
+    assert env["VISION_REMOTE_PASSWORD"]=="test"
+    assert old["VISION_PRINTER_MODE"]=="off"
+    assert target.read_text()=="# local profile"
+    assert launcher.child_environment(False,old)["VISION_PRINTER_MODE"]=="off"
+
+
+def test_joel_updated_example_rear_park_and_both_opening_colors(tmp_path):
+    from pathlib import Path
+    from dotenv import dotenv_values
+    sample=Path(__file__).resolve().parents[2]/"calibracion_pinza.env.example"
+    profile=dotenv_values(sample)
+    assert profile["MAGIC_MOTION_CALIBRATED"]=="0"
+    with pytest.raises(ValueError):klipper_settings(str(sample))
+    # TEST ONLY: never set the calibration flag on the distributed example.
+    p=tmp_path/"synthetic.env"
+    profile["MAGIC_MOTION_CALIBRATED"]="1"
+    p.write_text("\n".join(f"{key}={value}" for key,value in profile.items()))
+    cfg=klipper_settings(str(p))
+    assert (cfg.park_x_mm,cfg.vision_park_y_mm,cfg.vision_park_z_mm)==(7.7,300.,55.)
+    assert (cfg.fork_approach_mm,cfg.fork_release_retreat_y_mm)==(12.,12.)
+    assert cfg.fork_xy_travel_feedrate==3000
+    assert cfg.graveyard_z_mm==9.0
+    robot=RobotBridge("klipper",cfg)
+    try:
+        # Planning includes a no-op preflight of every G-code and park command.
+        for own_first in [False,True]:
+            board=chess.Board()
+            if own_first:board.push_uci("e2e4")
+            for move in board.legal_moves:
+                commands,_=robot.plan(board,move,0)
+                assert commands
+        driver=KlipperPrinter(cfg)
+        sent=[]
+        driver.send_gcode=lambda command,*a,**kw:sent.append(command)
+        driver.park_for_vision()
+        assert sent[-2]=="G1 X7.70 Y300.00 F3000"
+        assert not any(line.startswith("G28") for line in sent)
+    finally:robot.close()
+
+
 def test_http_arm_read_only_and_move_parks(moonraker):
     r=RobotBridge("klipper",settings(MAGIC_MOONRAKER_URL=moonraker.url))
     try:

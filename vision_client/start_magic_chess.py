@@ -7,15 +7,22 @@ ROOT=Path(__file__).resolve().parent
 SERVER=ROOT/'server'
 WEB=ROOT/'web'
 ADDRESS_KEYS=('VISION_ENCODER_BLE_ADDRESS','VISION_DISPLAY_BLE_ADDRESS','VISION_VOICE_BLE_ADDRESS')
+LOCAL_KLIPPER_PROFILE=ROOT.parent/'calibracion_pinza.env'
 
 
-def child_environment(auto_ble,base=None):
+def child_environment(auto_ble,base=None,*,klipper=False,voice_local=False):
     env=dict(os.environ if base is None else base)
     env.update(PYTHONUNBUFFERED='1',PYTHONIOENCODING='utf-8')
     if auto_ble:
         # dotenv's default override=False preserves these empty values.
         # This is scoped to the children, not a rewrite of the user's .env.
         for key in ADDRESS_KEYS:env[key]=''
+    if klipper:
+        # Explicit opt-in; a profile on disk never enables motor control by itself.
+        env['VISION_PRINTER_MODE']='klipper'
+        env['VISION_KLIPPER_ENV']=str(LOCAL_KLIPPER_PROFILE)
+    if voice_local:
+        env['VISION_PRINTER_VOICE_LOCAL']='1'
     return env
 
 
@@ -64,14 +71,30 @@ def terminate_children(children):
             if p.poll() is None:p.kill()
 
 
-def main(auto_ble):
-    config=dotenv_values(SERVER/'.env')
-    env=child_environment(auto_ble)
+def main(auto_ble,klipper=False,voice_local=False):
+    config=dotenv_values(SERVER/'.env',encoding='utf-8-sig')
+    env=child_environment(auto_ble,klipper=klipper,voice_local=voice_local)
     def cfg(k,default=''):return env.get(k,config.get(k,default)) or default
     if len(cfg('VISION_TOKEN'))<16 or cfg('VISION_TOKEN')=='replace-with-long-random-token':
         raise RuntimeError('Configura el VISION_TOKEN existente en server/.env antes de iniciar.')
     if cfg('VISION_MQTT_ENABLED','0')!='1':
         raise RuntimeError('Activa VISION_MQTT_ENABLED=1 en server/.env para usar encoder y buzzer.')
+    if cfg('VISION_PRINTER_MODE','off')=='klipper':
+        raw=cfg('VISION_KLIPPER_ENV') or str(LOCAL_KLIPPER_PROFILE)
+        path=Path(raw).expanduser()
+        if not path.is_absolute():path=SERVER/path
+        path=path.resolve()
+        if not path.is_file():
+            raise RuntimeError(f'No existe el perfil de impresora: {path}. No se ha modificado ningun .env.')
+        env['VISION_KLIPPER_ENV']=str(path)
+        # Validate before the BLE scan; loading calibration must not connect to motors.
+        sys.path.insert(0,str(SERVER))
+        try:
+            from robot_bridge import klipper_settings
+            klipper_settings(str(path))
+        finally:
+            sys.path.pop(0)
+        print(f'[IMPRESORA] Klipper: {path}. Se requiere armar desde la interfaz.',flush=True)
     if not (WEB/'node_modules').is_dir():raise RuntimeError('Faltan dependencias web; ejecuta setup.ps1 primero.')
     npm=shutil.which('npm.cmd' if os.name=='nt' else 'npm')
     if not npm:raise RuntimeError('No se encuentra npm; instala Node.js o revisa PATH.')
@@ -123,7 +146,9 @@ def main(auto_ble):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--auto-ble',action='store_true',help='Detecta un dispositivo por rol sin usar direcciones BLE guardadas; no modifica .env')
+    p.add_argument('--klipper',action='store_true',help='Usa calibracion_pinza.env de la raiz; no modifica .env ni arma la impresora')
+    p.add_argument('--voice-local',action='store_true',help='Permite ejecutar una jugada propia dictada tras autorizacion')
     a=p.parse_args()
-    try:main(a.auto_ble)
+    try:main(a.auto_ble,a.klipper,a.voice_local)
     except KeyboardInterrupt:print('\nSesion cerrada.',flush=True)
     except (OSError,RuntimeError,ValueError) as e:print('ERROR:',str(e),file=sys.stderr);sys.exit(1)

@@ -304,6 +304,27 @@ La rama de visión incorpora el planificador y controlador Moonraker de
 Vision conserva una única partida oficial. No ejecutes simultáneamente
 `server_python.main`, `test_horquilla.py` ni otra aplicación que ordene movimientos.
 
+El perfil de movimiento es local e independiente del `.env` del servidor.
+No copies el perfil encima de `.env` (ni el de la raíz ni el de Vision).
+Conserva una copia de tu `calibracion_pinza.env` anterior fuera de Git
+antes de actualizar una rama que aún lo seguía. Git deja de seguir ese
+archivo y solo distribuye `calibracion_pinza.env.example`, basado en el
+perfil de Joel (acf50f8): el ejemplo no está certificado para mover la máquina.
+No sobrescribas una calibración real con el ejemplo.
+
+Desde `vision_client` en Windows, puedes iniciar directamente:
+```powershell
+.\server\.venv\Scripts\python.exe .\start_magic_chess.py --auto-ble --klipper
+```
+Añade `--voice-local` si además quieres autorizar jugadas propias dictadas
+con la pinza. El lanzador lee el perfil de la raíz, verifica el formato y
+la configuración antes de escanear BLE, y jamás modifica un `.env` ni arma
+la impresora automáticamente. El aparcado, las alturas y las velocidades
+son los del perfil local; para el nuevo ejemplo de Joel, parque (7.7,300,55).
+Comprueba físicamente que ese aparcado deja la cámara libre y que toda
+maniobra cabe en vuestro montaje.
+
+Alternativamente, para una ruta personalizada:
 1. En el PC de visión, edita `vision_client/server/.env` **sin perder sus
    credenciales existentes**. Indica el archivo local con la misma calibración
    `MAGIC_*` que vuestro compañero ha probado realmente (no subas ese archivo):

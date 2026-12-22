@@ -19,7 +19,7 @@ from server_python.printer_driver import MarlinPrinter, PrinterError
 from interop import make_event
 import chess
 from urllib.parse import urlparse
-from dotenv import dotenv_values
+from dotenv.parser import parse_stream
 from klipper_backend.config import settings_from_mapping
 from klipper_backend.printer_driver import KlipperPrinter
 from klipper_backend.path_planner import (
@@ -87,8 +87,21 @@ def klipper_settings(path):
     # because a sample/default profile happens to parse.
     if not path or not Path(path).is_file():
         raise ValueError("Falta VISION_KLIPPER_ENV: archivo .env calibrado de la impresora")
-    values = {k: v for k, v in dotenv_values(path, interpolate=False).items()
-              if k.startswith("MAGIC_") and v is not None}
+    # Reject pasted shell/Python wrappers rather than silently ignoring them.
+    # Accept a UTF-8 BOM from Windows editors, but never rewrite the profile.
+    with Path(path).open(encoding="utf-8-sig") as source:
+        entries=list(parse_stream(source))
+    malformed=[str(entry.original.line) for entry in entries if entry.error]
+    if malformed:
+        raise ValueError(f"Formato incorrecto en {Path(path).name}, lineas {', '.join(malformed)}. "
+                         "El archivo debe contener solo claves MAGIC_*, sin comandos o bloques de codigo.")
+    values={}
+    for entry in entries:
+        key=entry.key
+        if key and key.startswith("MAGIC_") and entry.value is not None:
+            if key in values:
+                raise ValueError(f"Clave de calibracion duplicada: {key}")
+            values[key]=entry.value
     if values.get("MAGIC_MOTION_CALIBRATED", "").lower() not in ("1", "true", "yes"):
         raise ValueError("La calibracion fisica debe estar verificada (MAGIC_MOTION_CALIBRATED=1)")
     if not values.get("MAGIC_MOONRAKER_URL"):
@@ -186,7 +199,7 @@ class RobotBridge:
     def from_env(cls):
         mode=os.getenv('VISION_PRINTER_MODE','off')
         if mode=='off':return cls()
-        if mode=='klipper':return cls(mode,klipper_settings(os.getenv('VISION_KLIPPER_ENV','')))
+        if mode=='klipper':return cls(mode,klipper_settings(os.getenv('VISION_KLIPPER_ENV') or str(Path(ROOT)/'calibracion_pinza.env')))
         return cls(mode,profile(json.loads(Path(os.environ['VISION_PRINTER_PROFILE']).read_text(encoding='utf-8'))))
 
     def arm(self):

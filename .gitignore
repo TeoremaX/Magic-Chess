@@ -13,3 +13,6 @@ coverage/
 magic_chess_state.json
 magic_chess_remote_state.json
 *.json.tmp
+calibracion_pinza.env
+.env.backup-*
+.env.bak*
