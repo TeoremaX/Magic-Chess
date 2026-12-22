@@ -461,7 +461,7 @@ class GameSession:
                 "board_reset": {
                     "state": self.reset_state,
                     "command_id": self.reset_pending_id,
-                    "auto_enabled": bool(getattr(self.settings, "auto_reset_board", True)),
+                    "physical_reset_explicit": True,
                 },
                 "capture_slots_used": sum(
                     1 for item in physical_inventory.values()
