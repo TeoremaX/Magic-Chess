@@ -227,11 +227,59 @@ class KlipperPrinter:
 
     def execute_transfer(self, waypoints: list[dict], park_after: bool = True) -> None:
         """Transfer with the configured actuator; static fork enters/exits one cell."""
+        self.validate_transfer(waypoints)
+        origin = waypoints[0]
+        dest = waypoints[-1]
+
+        if self.settings.actuator_type == "static_fork":
+            ox = float(origin["x_mm"])
+            oy = float(origin["y_mm"])
+            dx = float(dest["x_mm"])
+            dy = float(dest["y_mm"])
+            approach = float(origin.get("approach_mm", getattr(
+                self.settings, "fork_approach_mm", self.settings.cell_size_mm)))
+            retreat = float(dest.get("retreat_mm", self.settings.fork_release_retreat_y_mm))
+            approach_direction_y = origin.get("approach_direction_y", -1)
+            retreat_direction_y = dest.get("retreat_direction_y", -1)
+            origin_z = float(origin.get("z_mm", self.settings.effective_z_grab_height))
+            dest_z = float(dest.get("z_mm", self.settings.effective_z_grab_height))
+            lift_z = max(self.settings.z_travel_safe, origin_z + self.settings.z_lift_after_pick_mm)
+            self.send_gcode("G21")
+            self.send_gcode("G90")
+            self.move_z(self.settings.z_travel_safe, self.settings.fork_z_up_empty_feedrate)
+            self.move_xy_board(ox, oy + approach_direction_y * approach, self.settings.fork_xy_travel_feedrate)
+            self.move_z(origin_z, self.settings.fork_z_down_feedrate)
+            self.move_xy_board(ox, oy, self.settings.fork_xy_approach_feedrate)
+            self.move_z(lift_z, self.settings.fork_z_up_piece_feedrate)
+            self.move_xy_board(dx, dy, self.settings.fork_xy_travel_feedrate)
+            self.move_z(dest_z, self.settings.fork_z_down_feedrate)
+            self.move_xy_board(dx, dy + retreat_direction_y * retreat, self.settings.fork_xy_release_feedrate)
+            self.move_z(self.settings.z_travel_safe, self.settings.fork_z_up_empty_feedrate)
+        else:
+            ox, oy = float(origin["x_mm"]), float(origin["y_mm"])
+            dx, dy = float(dest["x_mm"]), float(dest["y_mm"])
+            self.send_gcode("G21")
+            self.send_gcode("G90")
+            self.actuator.release()
+            self.move_z(self.settings.z_travel_safe)
+            self.move_xy_board(ox, oy)
+            self.move_z(self.settings.effective_z_grab_height)
+            self.actuator.grab()
+            self.move_z(self.settings.z_travel_safe)
+            self.move_xy_board(dx, dy)
+            self.move_z(self.settings.effective_z_grab_height)
+            self.actuator.release()
+            self.move_z(self.settings.z_travel_safe)
+
+        if park_after:
+            self.park_for_vision()
+
+    def validate_transfer(self, waypoints: list[dict]) -> None:
+        """Validate every coordinate a transfer can reach without emitting G-code."""
         if len(waypoints) < 2:
             raise PrinterError("Transfer requires at least origin and destination waypoints")
         origin = waypoints[0]
         dest = waypoints[-1]
-
         if self.settings.actuator_type == "static_fork":
             ox = float(origin["x_mm"])
             oy = float(origin["y_mm"])
@@ -270,24 +318,6 @@ class KlipperPrinter:
             ):
                 self._machine_xy_target(x_mm, y_mm)
 
-            self.send_gcode("G21")
-            self.send_gcode("G90")
-            self.move_z(self.settings.z_travel_safe, self.settings.fork_z_up_empty_feedrate)
-            self.move_xy_board(
-                ox, oy + approach_direction_y * approach,
-                self.settings.fork_xy_travel_feedrate,
-            )
-            self.move_z(origin_z, self.settings.fork_z_down_feedrate)
-            self.move_xy_board(ox, oy, self.settings.fork_xy_approach_feedrate)
-            self.move_z(lift_z, self.settings.fork_z_up_piece_feedrate)
-
-            self.move_xy_board(dx, dy, self.settings.fork_xy_travel_feedrate)
-            self.move_z(dest_z, self.settings.fork_z_down_feedrate)
-            self.move_xy_board(
-                dx, dy + retreat_direction_y * retreat,
-                self.settings.fork_xy_release_feedrate,
-            )
-            self.move_z(self.settings.z_travel_safe, self.settings.fork_z_up_empty_feedrate)
         else:
             ox = float(origin["x_mm"])
             oy = float(origin["y_mm"])
@@ -297,22 +327,35 @@ class KlipperPrinter:
             self._machine_z_target(self.settings.effective_z_grab_height)
             self._machine_xy_target(ox, oy)
             self._machine_xy_target(dx, dy)
-            self.send_gcode("G21")
-            self.send_gcode("G90")
-            self.actuator.release()
-            self.move_z(self.settings.z_travel_safe)
-            self.move_xy_board(ox, oy)
-            self.move_z(self.settings.effective_z_grab_height)
-            self.actuator.grab()
-            self.move_z(self.settings.z_travel_safe)
+    def preflight_reset_transfers(self, transfers: list[dict]) -> None:
+        """Fail the whole reset before its first command, including final park."""
+        for transfer in transfers:
+            if transfer.get("type") != "transfer":
+                raise PrinterError("Invalid physical board reset transfer")
+            self.validate_transfer(transfer.get("waypoints", []))
+        self._machine_z_target(55.0)
+        self._machine_xy_target(self.settings.park_x_mm, 0.0)
 
-            self.move_xy_board(dx, dy)
-            self.move_z(self.settings.effective_z_grab_height)
-            self.actuator.release()
-            self.move_z(self.settings.z_travel_safe)
+    def reset_board_physically(self, transfers: list[dict]) -> None:
+        """Execute a collision-free board reset plan and finish at the reset park."""
+        self.preflight_reset_transfers(transfers)
+        self.send_gcode("G21")
+        self.send_gcode("G90")
+        for transfer in transfers:
+            self.execute_transfer(transfer.get("waypoints", []), park_after=False)
 
-        if park_after:
-            self.park_for_vision()
+        self.move_z(
+            55.0,
+            self.settings.fork_z_up_empty_feedrate
+            if self.settings.actuator_type == "static_fork" else None,
+        )
+        self.move_xy_board(
+            self.settings.park_x_mm,
+            0.0,
+            self.settings.fork_xy_travel_feedrate
+            if self.settings.actuator_type == "static_fork"
+            else self.settings.xy_feedrate,
+        )
 
 
 MarlinPrinter = KlipperPrinter
@@ -345,6 +388,14 @@ class PrinterMotorWorker:
                 self.printer.verify_homed_axes()
                 is_capture = cmd.get("action") == "capture"
                 self.printer.execute_transfer(cmd.get("waypoints", []), park_after=not is_capture)
+            elif cmd_type == "reset_board":
+                if not self.settings.motion_calibrated:
+                    raise PrinterError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
+                self.printer.verify_homed_axes()
+                transfers = cmd.get("transfers")
+                if not isinstance(transfers, list):
+                    raise PrinterError("Physical board reset requires a transfer list")
+                self.printer.reset_board_physically(transfers)
             else:
                 raise PrinterError(f"Unsupported motor command type: {cmd_type}")
             self.status_publish({"command_id": command_id, "state": "completed"})

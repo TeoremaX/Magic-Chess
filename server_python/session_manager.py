@@ -22,6 +22,8 @@ from server_python.path_planner import (
     INITIAL_RESERVE_COLORS,
     INITIAL_RESERVE_PIECE_TYPES,
     graveyard_slot_xy,
+    logical_to_bed_mm,
+    logical_to_bed_z_mm,
 )
 
 PROMOTION_PIECE_TYPES = ("queen", "rook", "bishop", "knight")
@@ -53,6 +55,8 @@ class GameSession:
         self.sensor_sequence = -1
         self.boot_id = None
         self.pending: dict | None = None
+        self.reset_pending_id: str | None = None
+        self.reset_state = "idle"
         self.error = ""
         self.capture_slot = 0
         self.graveyard_inventory = _initial_graveyard_inventory()
@@ -73,6 +77,9 @@ class GameSession:
         if not path.exists():
             return
         data = json.loads(path.read_text(encoding="utf-8"))
+        saved_reset_state = data.get("board_reset_state", "idle")
+        if saved_reset_state in {"idle", "executing", "completed", "failed", "needs_inspection"}:
+            self.reset_state = saved_reset_state
         self.graveyard_inventory = {}
         if data.get("board_id", self.settings.board_id) != self.settings.board_id:
             raise SessionError("Saved board ID does not match the configured board")
@@ -160,6 +167,15 @@ class GameSession:
                         or replacement.get("source") != "promotion_pawn"
                         or replacement.get("status") != "in_transit"):
                     raise SessionError("Saved pending graveyard replacement is invalid")
+            replaced_piece = entry.get("replaced_piece")
+            if replaced_piece is not None:
+                if (entry.get("source") != "promotion_pawn"
+                        or not isinstance(replaced_piece, dict)
+                        or replaced_piece.get("source") not in {"initial_reserve", "capture"}
+                        or replaced_piece.get("piece_type") not in valid_piece_types
+                        or replaced_piece.get("color") not in {"white", "black"}
+                        or replaced_piece.get("status") not in {"available", "placed"}):
+                    raise SessionError("Saved promotion reserve identity is invalid")
             self.graveyard_inventory[slot] = entry
         raw_untracked_slots = data.get("graveyard_untracked_slots", [])
         if (not isinstance(raw_untracked_slots, list)
@@ -226,6 +242,12 @@ class GameSession:
         stored_mode = data.get("mode", self.mode)
         if stored_mode != self.mode and self.history:
             raise SessionError("Mode differs from a saved active game; restore the previous mode or archive/reset its state")
+        if data.get("reset_in_flight"):
+            self.error = (
+                f"{self.error}; Previous process stopped during a physical board reset; "
+                "manual inspection required"
+            ).strip("; ")
+            self.reset_state = "needs_inspection"
         if data.get("motion_in_flight"):
             for item in self.graveyard_inventory.values():
                 if item["status"] == "in_transit":
@@ -252,7 +274,12 @@ class GameSession:
                                    "promotion_reserve_in_transit_slots": sorted(self.promotion_reserve_in_transit_slots),
                                    "board_color": self.board_color,
                                    "mode": self.mode,
-                                   "motion_in_flight": self.pending is not None}, indent=2), encoding="utf-8")
+                                   "motion_in_flight": self.pending is not None,
+                                   "reset_in_flight": (
+                                       self.reset_pending_id is not None
+                                       or self.reset_state in {"failed", "needs_inspection"}
+                                   ),
+                                   "board_reset_state": self.reset_state}, indent=2), encoding="utf-8")
         os.replace(tmp, path)
 
     def _next_free_graveyard_slot(self) -> int:
@@ -431,6 +458,11 @@ class GameSession:
                     "state": self.pending["state"],
                     "uci": self.pending["move"].uci(),
                     "remaining": len(self.pending["commands"]) - self.pending["index"]},
+                "board_reset": {
+                    "state": self.reset_state,
+                    "command_id": self.reset_pending_id,
+                    "auto_enabled": bool(getattr(self.settings, "auto_reset_board", True)),
+                },
                 "capture_slots_used": sum(
                     1 for item in physical_inventory.values()
                     if item.get("source") != "initial_reserve"
@@ -476,6 +508,306 @@ class GameSession:
                 },
                 "error": self.error,
             }
+
+    def _reset_location_waypoint(self, location: tuple[str, str | int]) -> dict:
+        kind, value = location
+        if kind == "square":
+            square = str(value)
+            gx = chess.square_file(chess.parse_square(square))
+            gy = chess.square_rank(chess.parse_square(square))
+            cell_x = getattr(
+                self.settings, "effective_cell_size_x_mm",
+                getattr(self.settings, "cell_size_mm", 27.428571),
+            )
+            cell_y = getattr(
+                self.settings, "effective_cell_size_y_mm",
+                getattr(self.settings, "cell_size_mm", 26.857143),
+            )
+            x_mm, y_mm = logical_to_bed_mm(
+                gx, gy,
+                cell_size_mm=getattr(self.settings, "cell_size_mm", 27.43),
+                origin_x_mm=getattr(self.settings, "board_origin_x_mm", -6.014286),
+                origin_y_mm=getattr(self.settings, "board_origin_y_mm", 1.571429),
+                board_color=self.board_color,
+                x_min_mm=getattr(self.settings, "motion_x_min_mm", 0.0),
+                x_max_mm=getattr(self.settings, "motion_x_max_mm", 218.0),
+                y_min_mm=getattr(self.settings, "motion_y_min_mm", 0.0),
+                y_max_mm=getattr(self.settings, "motion_y_max_mm", 300.0),
+                cell_size_x_mm=cell_x,
+                cell_size_y_mm=cell_y,
+            )
+            physical_rank = 7 - gy if self.board_color == "black" else gy
+            waypoint = {"square": square, "x_mm": x_mm, "y_mm": y_mm}
+            row1_z = getattr(self.settings, "effective_z_grab_height", None)
+            if (getattr(self.settings, "board_z_delta_rank8_mm", 0.0) != 0.0
+                    or getattr(self.settings, "graveyard_z_mm", None) is not None):
+                waypoint["z_mm"] = logical_to_bed_z_mm(
+                    gy,
+                    self.board_color,
+                    row1_z,
+                    getattr(self.settings, "board_z_delta_rank8_mm", 0.0),
+                )
+            approach_direction = 1 if physical_rank == 0 else -1
+            waypoint["approach_mm"] = getattr(self.settings, "fork_approach_mm", 27.5)
+            waypoint["approach_direction_y"] = approach_direction
+            waypoint["retreat_mm"] = getattr(
+                self.settings, "fork_release_retreat_y_mm", 12.0
+            )
+            waypoint["retreat_direction_y"] = approach_direction
+            return waypoint
+
+        slot = int(value)
+        x_mm, y_mm = self._graveyard_xy(slot)
+        boardward_direction = -1 if getattr(
+            self.settings, "graveyard_side", "back"
+        ) == "back" else 1
+        waypoint = {"slot": slot, "x_mm": x_mm, "y_mm": y_mm}
+        graveyard_z = getattr(self.settings, "graveyard_z_mm", None)
+        if graveyard_z is not None:
+            waypoint["z_mm"] = graveyard_z
+        waypoint["approach_mm"] = getattr(self.settings, "fork_approach_mm", 27.5)
+        waypoint["approach_direction_y"] = boardward_direction
+        waypoint["retreat_mm"] = getattr(
+            self.settings, "fork_release_retreat_y_mm", 12.0
+        )
+        waypoint["retreat_direction_y"] = boardward_direction
+        return waypoint
+
+    def _build_board_reset_plan(self) -> list[dict]:
+        """Track piece identities through history, then plan collision-free transfers."""
+        initial = chess.Board()
+        tokens_at = {
+            square: f"piece:{square}"
+            for square in chess.SQUARE_NAMES
+            if initial.piece_at(chess.parse_square(square)) is not None
+        }
+        locations: dict[str, tuple[str, str | int]] = {
+            token: ("square", square) for square, token in tokens_at.items()
+        }
+        targets = dict(locations)
+        for slot in INITIAL_RESERVE_PIECE_TYPES:
+            token = f"reserve:{slot}"
+            locations[token] = ("slot", slot)
+            targets[token] = ("slot", slot)
+
+        captured_entries = {
+            slot: item for slot, item in self.graveyard_inventory.items()
+            if slot < GRAVEYARD_TOTAL_SLOTS and item.get("source") == "capture"
+        }
+        promotion_entries: dict[int, dict] = {
+            slot: item for slot, item in self.graveyard_inventory.items()
+            if slot < GRAVEYARD_TOTAL_SLOTS and item.get("source") == "promotion_pawn"
+        }
+        for slot, item in promotion_entries.items():
+            replaced_piece = item.get("replaced_piece")
+            if isinstance(replaced_piece, dict) and replaced_piece.get("source") == "capture":
+                captured_entries[slot] = replaced_piece
+        claimed_capture_slots: set[int] = set()
+        claimed_promotion_slots: set[int] = set()
+
+        for move_uci in self.history:
+            move = chess.Move.from_uci(move_uci)
+            moving_token = tokens_at.pop(chess.square_name(move.from_square), None)
+            if moving_token is None:
+                raise SessionError(f"Reset history has no physical piece at {move.from_square}")
+            moving_square = chess.square_name(move.from_square)
+            if initial.is_capture(move):
+                captured_square = move.to_square
+                if initial.is_en_passant(move):
+                    captured_square += -8 if initial.turn == chess.WHITE else 8
+                captured_name = chess.square_name(captured_square)
+                captured_piece = initial.piece_at(captured_square)
+                captured_token = tokens_at.pop(captured_name, None)
+                if captured_token is None or captured_piece is None:
+                    raise SessionError("Reset history has an untracked captured piece")
+                candidates = [
+                    (slot, item) for slot, item in captured_entries.items()
+                    if slot not in claimed_capture_slots
+                    and item.get("move_uci") == move_uci
+                    and item.get("source_square") == captured_name
+                    and item.get("piece_type") == chess.piece_name(captured_piece.piece_type)
+                    and item.get("color") == chess.COLOR_NAMES[captured_piece.color]
+                    and item.get("status") == "placed"
+                ]
+                if not candidates:
+                    raise SessionError(
+                        f"Captured piece from {captured_name} has no tracked cemetery slot"
+                    )
+                slot, _ = min(candidates, key=lambda candidate: candidate[0])
+                claimed_capture_slots.add(slot)
+                locations[captured_token] = ("slot", slot)
+
+            if move.promotion:
+                candidates = [
+                    (slot, item) for slot, item in promotion_entries.items()
+                    if slot not in claimed_promotion_slots
+                    and item.get("move_uci") == move_uci
+                    and item.get("source_square") == moving_square
+                    and item.get("status") == "placed"
+                ]
+                if not candidates:
+                    raise SessionError(
+                        "A promoted piece has no tracked reserve/pawn slot; inspect it manually"
+                    )
+                slot, _ = min(candidates, key=lambda candidate: candidate[0])
+                claimed_promotion_slots.add(slot)
+                slot_tokens = [
+                    token for token, location in locations.items()
+                    if location == ("slot", slot)
+                ]
+                if len(slot_tokens) != 1:
+                    raise SessionError("Promotion used a slot without a known reserve piece")
+                reserve_token = slot_tokens[0]
+                locations[moving_token] = ("slot", slot)
+                promoted_token = reserve_token
+                locations[promoted_token] = ("square", chess.square_name(move.to_square))
+            else:
+                promoted_token = moving_token
+                locations[moving_token] = ("square", chess.square_name(move.to_square))
+            tokens_at[chess.square_name(move.to_square)] = promoted_token
+
+            if initial.is_castling(move):
+                rank = chess.square_rank(move.from_square)
+                if chess.square_file(move.to_square) > chess.square_file(move.from_square):
+                    rook_from, rook_to = chess.square(7, rank), chess.square(5, rank)
+                else:
+                    rook_from, rook_to = chess.square(0, rank), chess.square(3, rank)
+                rook_token = tokens_at.pop(chess.square_name(rook_from), None)
+                if rook_token is None:
+                    raise SessionError("Reset history has no rook for castling")
+                tokens_at[chess.square_name(rook_to)] = rook_token
+                locations[rook_token] = ("square", chess.square_name(rook_to))
+            initial.push(move)
+
+        if set(tokens_at) != {
+            square for square in chess.SQUARE_NAMES
+            if self.board.piece_at(chess.parse_square(square)) is not None
+        }:
+            raise SessionError("Tracked reset position does not match the chess history")
+        if set(captured_entries) != claimed_capture_slots:
+            raise SessionError("Cemetery contains captured pieces not explained by game history")
+        if set(promotion_entries) != claimed_promotion_slots:
+            raise SessionError("Cemetery contains promotion pieces not explained by game history")
+        if any(slot < GRAVEYARD_TOTAL_SLOTS for slot in self.graveyard_untracked_slots):
+            raise SessionError("Cemetery has unknown occupied slots; inspect them before reset")
+        for slot, item in self.graveyard_inventory.items():
+            if slot >= GRAVEYARD_TOTAL_SLOTS:
+                continue
+            if item.get("status") not in {"available", "placed"}:
+                raise SessionError("Cemetery has a piece in an uncertain state; inspect before reset")
+            if item.get("source") not in {"initial_reserve", "capture", "promotion_pawn"}:
+                raise SessionError(f"Cemetery slot {slot} has an unknown piece origin")
+            if item.get("source") == "initial_reserve":
+                token = f"reserve:{slot}"
+                if token not in locations:
+                    raise SessionError(f"Initial reserve in slot {slot} is not tracked")
+                locations[token] = ("slot", slot)
+
+        # A reset is deliberately two-phase.  Never weave through occupied board
+        # cells: the static fork must always enter and leave through -Y, so every
+        # board piece first goes to a known empty cemetery slot.
+        plan: list[dict] = []
+
+        def append_transfer(token: str, destination: tuple[str, str | int], phase: str) -> None:
+            origin = locations[token]
+            plan.append({
+                "type": "transfer",
+                "action": "reset",
+                "reset_phase": phase,
+                "piece": token,
+                "waypoints": [
+                    self._reset_location_waypoint(origin),
+                    self._reset_location_waypoint(destination),
+                ],
+            })
+            locations[token] = destination
+
+        def slot_distance_from_board(slot: int) -> tuple[float, int]:
+            # Smaller is nearer the board, for either front or back cemetery.
+            return (self._graveyard_xy(slot)[1], slot) if getattr(
+                self.settings, "graveyard_side", "back"
+            ) == "back" else (-self._graveyard_xy(slot)[1], slot)
+
+        board_tokens = sorted(
+            (token for token, location in locations.items() if location[0] == "square"),
+            key=lambda token: (chess.square_rank(chess.parse_square(str(locations[token][1]))),
+                               chess.square_file(chess.parse_square(str(locations[token][1])))),
+        )
+        occupied_slots = {int(value) for kind, value in locations.values() if kind == "slot"}
+        free_slots = [slot for slot in range(GRAVEYARD_TOTAL_SLOTS) if slot not in occupied_slots]
+        if len(free_slots) < len(board_tokens):
+            raise SessionError("Cemetery has insufficient free physical slots for a safe reset")
+        # Allocate far-to-near while clearing ranks 1->8.  This makes rank 8
+        # available first when emptying the cemetery in its board-nearest order.
+        free_slots.sort(key=slot_distance_from_board, reverse=True)
+        for token, slot in zip(board_tokens, free_slots):
+            append_transfer(token, ("slot", slot), "clear_board")
+
+        rank_order = {8: 0, 7: 1, 2: 2, 1: 3}
+        slot_tokens = [
+            token for token, location in locations.items()
+            if location[0] == "slot" and targets.get(token, location) != location
+        ]
+        # Initial positions only use ranks 8, 7, 2 and 1.  Within each rank,
+        # take the board-nearest cemetery row first.
+        slot_tokens.sort(key=lambda token: (
+            rank_order.get(
+                chess.square_rank(chess.parse_square(str(targets[token][1]))) + 1,
+                99,
+            ) if targets[token][0] == "square" else 100,
+            slot_distance_from_board(int(locations[token][1])),
+            chess.square_file(chess.parse_square(str(targets[token][1])))
+            if targets[token][0] == "square" else int(targets[token][1]),
+        ))
+        for token in slot_tokens:
+            append_transfer(token, targets[token], "restore_initial")
+
+        return plan
+
+    def reset_board_physically(self, *, dry_run: bool = False) -> dict:
+        """Return tracked pieces to their starting squares and run the physical plan."""
+        with self.lock:
+            if self.reset_pending_id is not None:
+                return {"status": "scheduled", "command_id": self.reset_pending_id}
+            if self.pending or self.homing_id or self.error:
+                raise SessionError("Resolve the current board operation or error before reset")
+            if not self.history and self.board == chess.Board():
+                return {"status": "already_initial", "transfers": [], "count": 0}
+            if not getattr(self.settings, "printer_enabled", False) and not dry_run:
+                raise SessionError("Printer bridge is disabled")
+            if not getattr(self.settings, "motion_calibrated", False) and not dry_run:
+                raise SessionError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
+            commands = self._build_board_reset_plan()
+            if dry_run:
+                return {"status": "dry_run", "transfers": commands, "count": len(commands)}
+            command_id = uuid4().hex
+            self.reset_pending_id = command_id
+            self.reset_state = "executing"
+            self._save()
+            command = {
+                "event_type": "motor_command",
+                "type": "reset_board",
+                "board_id": self.settings.board_id,
+                "command_id": command_id,
+                "transfers": commands,
+            }
+            try:
+                self.motor_publish(command)
+            except Exception as exc:
+                self.reset_pending_id = None
+                self.reset_state = "failed"
+                self.error = f"Could not publish physical board reset: {exc}"
+                self._save()
+                raise SessionError(self.error) from exc
+            return {"status": "scheduled", "command_id": command_id, "transfers": len(commands)}
+
+    def reset_board(self, *, dry_run: bool = False) -> dict:
+        """Explicit physical reset requested by an operator."""
+        return self.reset_board_physically(dry_run=dry_run)
+
+    def _maybe_auto_reset_board(self) -> None:
+        # Physical motion is never an implicit consequence of checkmate/game over.
+        return
 
     def receive_sensors(self, message: dict) -> None:
         if message.get("event_type") != "occupancy" or message.get("board_id") != self.settings.board_id:
@@ -525,6 +857,57 @@ class GameSession:
             raise SessionError(f"Illegal {source} move: {uci}")
         return move
 
+    def _record_local_capture(self, move: chess.Move) -> None:
+        if not self.board.is_capture(move):
+            return
+        captured_square = move.to_square
+        if self.board.is_en_passant(move):
+            captured_square += -8 if self.board.turn == chess.WHITE else 8
+        piece = self.board.piece_at(captured_square)
+        slot = self._next_free_graveyard_slot()
+        if piece is None or slot >= GRAVEYARD_TOTAL_SLOTS:
+            raise SessionError("No tracked cemetery slot is available for this capture")
+        self.graveyard_inventory[slot] = {
+            "piece_type": chess.piece_name(piece.piece_type),
+            "color": chess.COLOR_NAMES[piece.color],
+            "source_square": chess.square_name(captured_square),
+            "move_uci": move.uci(),
+            "source": "capture",
+            "status": "placed",
+        }
+        self.capture_slot = self._next_free_graveyard_slot()
+
+    def _record_local_promotion(self, move: chess.Move) -> None:
+        if move.promotion is None:
+            return
+        pawn = self.board.piece_at(move.from_square)
+        if pawn is None:
+            raise SessionError("Promotion source square has no tracked pawn")
+        promoted_type = chess.piece_name(move.promotion)
+        color = chess.COLOR_NAMES[pawn.color]
+        for slot, item in sorted(self.graveyard_inventory.items()):
+            if (slot < GRAVEYARD_TOTAL_SLOTS
+                    and item.get("piece_type") == promoted_type
+                    and item.get("color") == color
+                    and item.get("status") in {"available", "placed"}
+                    and slot not in self.promotion_reserve_uncertain_slots
+                    and slot not in self.promotion_reserve_in_transit_slots):
+                pawn_entry = {
+                    "piece_type": "pawn",
+                    "color": color,
+                    "source_square": chess.square_name(move.from_square),
+                    "move_uci": move.uci(),
+                    "source": "promotion_pawn",
+                    "status": "placed",
+                    "replaced_piece": dict(item),
+                }
+                self.graveyard_inventory[slot] = pawn_entry
+                self.promotion_reserve_used_slots.add(slot)
+                return
+        raise SessionError(
+            f"No tracked {color} {promoted_type} reserve is available for this promotion"
+        )
+
     def confirm_human(self, uci: str | None = None) -> dict:
         """The physical end-of-move signal can come from an optional button or HTTP."""
         with self.lock:
@@ -538,10 +921,13 @@ class GameSession:
                 return {"status": "ambiguous" if candidates else "unrecognized",
                         "candidates": candidates}
             event = encode_move(self.board, move, self.settings.board_id)
+            self._record_local_capture(move)
+            self._record_local_promotion(move)
             self.board.push(move); self.history.append(move.uci())
             self._save()
         # External network actions outside lock to preserve MQTT callback responsiveness.
         self.on_human_move(move.uci(), event)
+        self._maybe_auto_reset_board()
         return {"status": "accepted", "uci": move.uci(), "event": event}
 
     def accept_vision_move(self, uci: str, before_fen: str | None) -> dict:
@@ -556,10 +942,13 @@ class GameSession:
                 raise SessionError("Vision and printer board positions do not match")
             move = self._parse_legal_move(uci, "vision")
             event = encode_move(self.board, move, self.settings.board_id)
+            self._record_local_capture(move)
+            self._record_local_promotion(move)
             self.board.push(move)
             self.history.append(move.uci())
             self._save()
         self.on_human_move(move.uci(), event)
+        self._maybe_auto_reset_board()
         return {"status": "accepted", "uci": move.uci(), "event": event}
 
     def accept_voice_move(self, uci: str) -> dict:
@@ -729,6 +1118,7 @@ class GameSession:
                     graveyard_entries[slot] = entry
             if removal_index != len(event["atomic_actions"]["removals"]):
                 raise SessionError("Move capture list does not match the physical plan")
+            promotion_reserve_entry = None
             if promotion_reserve_slot is not None:
                 reserve = self.graveyard_inventory.get(promotion_reserve_slot)
                 if (reserve is None or promotion_pawn_entry is None
@@ -736,6 +1126,7 @@ class GameSession:
                         or reserve["color"] != moving_color
                         or reserve["status"] not in {"available", "placed"}):
                     raise SessionError("Selected promotion stock changed during planning")
+                promotion_reserve_entry = dict(reserve)
             expected = self.board.copy(stack=False)
             expected.push(move)
             self.pending = {"move": move, "source": source, "event": event,
@@ -743,6 +1134,7 @@ class GameSession:
                             "promotion_ack": promotion_reserve_slot is not None,
                             "promotion_reserve_slot": promotion_reserve_slot,
                             "promotion_pawn_entry": promotion_pawn_entry,
+                            "promotion_reserve_entry": promotion_reserve_entry,
                             "graveyard_slots": sorted(graveyard_entries),
                             "commands": commands, "index": 0,
                             "expected": occupied_squares(expected),
@@ -800,6 +1192,31 @@ class GameSession:
                 elif value.get("state") in {"error", "rejected"}:
                     self.homing_state = "failed"; self.homing_id = None
                     self.error = "Homing failed: " + str(value.get("detail", "unknown"))[:180]
+                return
+            if (self.reset_pending_id is not None
+                    and value.get("command_id") == self.reset_pending_id):
+                if value.get("state") == "accepted":
+                    return
+                if value.get("state") in {"error", "rejected"}:
+                    self.reset_state = "failed"
+                    self.reset_pending_id = None
+                    self.error = "Physical board reset failed: " + str(
+                        value.get("detail", "unknown")
+                    )[:180]
+                    self._save()
+                elif value.get("state") == "completed":
+                    self.board = chess.Board()
+                    self.history = []
+                    self.graveyard_inventory = _initial_graveyard_inventory()
+                    self.graveyard_untracked_slots.clear()
+                    self.promotion_reserve_used_slots.clear()
+                    self.promotion_reserve_uncertain_slots.clear()
+                    self.promotion_reserve_in_transit_slots.clear()
+                    self.capture_slot = self._next_free_graveyard_slot()
+                    self.sensors = None
+                    self.reset_pending_id = None
+                    self.reset_state = "completed"
+                    self._save()
                 return
             if not self.pending or value.get("command_id") != self.pending.get("command_id"):
                 return
@@ -861,12 +1278,16 @@ class GameSession:
             self.graveyard_inventory[slot]["status"] = "placed"
         if reserve_slot is not None:
             pawn_entry["status"] = "placed"
+            reserve_entry = pending.get("promotion_reserve_entry")
+            if reserve_entry is not None:
+                pawn_entry["replaced_piece"] = reserve_entry
             self.graveyard_inventory[reserve_slot] = pawn_entry
             self.promotion_reserve_in_transit_slots.discard(reserve_slot)
             self.promotion_reserve_uncertain_slots.discard(reserve_slot)
         self.capture_slot = self._next_free_graveyard_slot()
         self.pending = None
         self._save()
+        self._maybe_auto_reset_board()
         if pending["source"] == "voice":
             return move.uci(), pending["event"]
         return None
@@ -911,6 +1332,9 @@ class GameSession:
             if self.sensors is None or self.sensors != occupied_squares(self.board):
                 raise SessionError("Resynchronize pieces manually before clearing the fault")
             self.pending = None; self.error = ""; self._save()
+            if self.reset_state in {"failed", "needs_inspection"}:
+                self.reset_state = "idle"
+                self._save()
 
     def clear_graveyard_after_inspection(self):
         """Restore physical reserve stock and retain legacy manual inventory."""
@@ -949,7 +1373,7 @@ class GameSession:
 
     def reset_new_game(self):
         with self.lock:
-            if self.pending or self.homing_id:
+            if self.pending or self.homing_id or self.reset_pending_id:
                 raise SessionError("Cannot reset while motors are active")
             if self.sensors != occupied_squares(chess.Board()):
                 raise SessionError("Set up all 32 pieces and re-scan before resetting")

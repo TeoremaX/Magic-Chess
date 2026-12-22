@@ -239,7 +239,8 @@ def main():
                         publish_ui({"event": "abort_rejected", "reason": str(exc)})
                     else:
                         if abort_status == "complete":
-                            publish_ui({"event": "game_ended"})
+                            publish_ui({"event": "game_ended", "reset": None,
+                                        "reset_notice": "Physical reset requires explicit operator action"})
                 elif event in ("confirm", "clock_tap"):
                     confirm_human()
                 elif event == "promotion_selected":
@@ -347,6 +348,8 @@ def main():
             "event": "game_ended",
             "result": event.get("result"),
             "reason": event.get("reason"),
+            "reset": None,
+            "reset_notice": "Physical reset requires explicit operator action",
         })
 
     def on_azure_opponent_move(uci_move: str):

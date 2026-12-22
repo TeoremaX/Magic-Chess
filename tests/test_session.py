@@ -367,6 +367,87 @@ def test_captured_piece_identity_is_persisted_by_graveyard_slot(tmp_path):
     assert restored.graveyard_inventory[0]["status"] == "placed"
 
 
+def test_physical_reset_plan_returns_captured_pieces_without_printer(tmp_path):
+    cfg = config(tmp_path)
+    sent = []
+    session = GameSession(cfg, motor_publish=sent.append)
+    session.board = chess.Board()
+    for move in ("e2e4", "d7d5", "e4d5"):
+        session.board.push_uci(move)
+    session.history = ["e2e4", "d7d5", "e4d5"]
+    session.graveyard_inventory[0] = {
+        "piece_type": "pawn",
+        "color": "black",
+        "source_square": "d5",
+        "move_uci": "e4d5",
+        "source": "capture",
+        "status": "placed",
+    }
+
+    with pytest.raises(SessionError, match="insufficient free physical slots"):
+        session.reset_board()
+    assert sent == []
+
+
+def test_physical_reset_completion_restores_session_inventory(tmp_path):
+    cfg = config(tmp_path)
+    sent = []
+    session = GameSession(cfg, motor_publish=sent.append)
+    assert session.reset_board()["status"] == "already_initial"
+
+    assert session.history == []
+    assert session.board == chess.Board()
+    assert session.reset_state == "idle"
+    assert session.sensors is None
+
+
+def test_physical_reset_tracks_promoted_reserve_and_captured_pieces(tmp_path):
+    cfg = config(tmp_path)
+    sent = []
+    session = GameSession(cfg, motor_publish=sent.append)
+    session.board = chess.Board()
+    session.history = [
+        "a2a4", "h7h5", "a4a5", "h5h4", "a5a6",
+        "g7g6", "a6b7", "e7e6", "b7a8q",
+    ]
+    for move in session.history:
+        session.board.push_uci(move)
+    session.graveyard_inventory[0] = {
+        "piece_type": "pawn", "color": "black", "source_square": "b7",
+        "move_uci": "a6b7", "source": "capture", "status": "placed",
+    }
+    session.graveyard_inventory[1] = {
+        "piece_type": "rook", "color": "black", "source_square": "a8",
+        "move_uci": "b7a8q", "source": "capture", "status": "placed",
+    }
+    session.graveyard_inventory[28] = {
+        "piece_type": "pawn", "color": "white", "source_square": "b7",
+        "move_uci": "b7a8q", "source": "promotion_pawn", "status": "placed",
+        "replaced_piece": {
+            "piece_type": "queen", "color": "white",
+            "source": "initial_reserve", "status": "available",
+        },
+    }
+
+    with pytest.raises(SessionError, match="insufficient free physical slots"):
+        session.reset_board()
+    assert sent == []
+
+
+def test_checkmate_never_automatically_schedules_physical_reset(tmp_path):
+    cfg = config(tmp_path)
+    sent = []
+    session = GameSession(cfg, motor_publish=sent.append)
+
+    for move in ("f2f3", "e7e5", "g2g4", "d8h4"):
+        before_fen = session.board.fen()
+        session.accept_vision_move(move, before_fen)
+
+    assert session.board.is_checkmate()
+    assert not any(command.get("type") == "reset_board" for command in sent)
+    assert session.reset_state == "idle"
+
+
 def test_black_promotion_without_physical_reserve_requires_manual_swap(tmp_path):
     cfg = config(tmp_path)
     cfg.allow_offboard = True

@@ -16,11 +16,12 @@ HTML = '''<!doctype html><html lang="es"><head><meta charset="utf-8">
 <title>Magic Chess</title><style>body{font:16px system-ui;max-width:760px;margin:36px auto;padding:16px;background:#111827;color:#e5e7eb}
 button,input{font:inherit;padding:9px;margin:5px;background:#26334b;color:white;border:1px solid #57657a;border-radius:6px}
 pre{white-space:pre-wrap;background:#1f2937;padding:18px;border-radius:10px}button:hover{background:#374151}</style></head>
-<body><h1>Magic Chess</h1><p>El ESP32 realiza el movimiento; Python confirma la partida. Ninguna orden de motor se inicia aquí sin sensores sincronizados.</p>
+<body><h1>Magic Chess</h1><p>El ESP32 realiza el movimiento; Python confirma la partida. Ninguna orden de motor se inicia aquí sin sensores sincronizados. En capturas manuales o por visión, coloca la pieza en el siguiente slot libre del cementerio que muestra el estado.</p>
 <label>Token de administrador (obligatorio): <input type="password" id="token" autocomplete="off" placeholder="MAGIC_ADMIN_TOKEN"></label>
 <p id="help">Busca el valor de <code>MAGIC_ADMIN_TOKEN</code> en tu archivo .env. No lo compartas. Introduce el token y pulsa «Actualizar estado».</p><div>
 <button onclick="reload()">Actualizar estado</button><button disabled title="Fijar coordenadas manualmente en Klipper; G28 está deshabilitado">Homing automático deshabilitado</button><button onclick="confirmMove()">Confirmar jugada física</button>
 <input id="uci" placeholder="UCI para ambigüedad: a7a8q"><button onclick="promotion()">Confirmar cambio de pieza coronada</button><button onclick="recover()">Confirmar recuperación manual</button><button onclick="clearGraveyard()">Reiniciar inventario del cementerio</button></div>
+<button onclick="resetBoard()">Devolver piezas al inicio</button>
 <pre id="out">Cargando...</pre><script>
 async function api(url, method='GET', payload=null){let token=document.getElementById('token').value.trim();if(!token)throw Error('Introduce primero el token de administrador definido en .env.');let headers={'Content-Type':'application/json','X-Magic-Token':token};
 let response=await fetch(url,{method,headers,body:payload?JSON.stringify(payload):null});let data=await response.json();if(!response.ok){if(response.status===401)throw Error('Token incorrecto. Comprueba MAGIC_ADMIN_TOKEN en .env y reinicia el servidor si lo has cambiado.');throw Error(JSON.stringify(data))}return data;}
@@ -28,6 +29,7 @@ async function show(f){try{document.getElementById('out').textContent=JSON.strin
 function reload(){show(()=>api('/api/state'))}function confirmMove(){show(()=>api('/api/confirm','POST',{uci:document.getElementById('uci').value||null}))}
 function promotion(){show(()=>api('/api/promotion/confirm','POST',{}))}
 function recover(){show(()=>api('/api/recover','POST',{}))}
+function resetBoard(){if(!window.confirm('Confirma que quieres devolver físicamente todas las piezas a la posición inicial.'))return;show(()=>api('/api/reset','POST',{physical:true}))}
 function clearGraveyard(){if(!window.confirm('Confirma que retiraste las piezas capturadas y devolviste las ocho reservas a sus posiciones iniciales.'))return;show(()=>api('/api/cemetery/clear','POST',{confirm:true}))}</script></body></html>'''
 
 
@@ -55,6 +57,11 @@ class VisionMoveConfirmationRequest(BaseModel):
 
 class ClearGraveyardRequest(BaseModel):
     confirm: bool = False
+
+
+class ResetRequest(BaseModel):
+    physical: bool = False
+    dry_run: bool = False
 
 
 def create_app(session, engine_action=None, azure_adapter=None):
@@ -147,11 +154,23 @@ def create_app(session, engine_action=None, azure_adapter=None):
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/reset")
-    def reset(x_magic_token: str | None = Header(default=None)):
+    def reset(req: ResetRequest = ResetRequest(), x_magic_token: str | None = Header(default=None)):
         check(x_magic_token)
         try:
+            if req.physical:
+                return session.reset_board(dry_run=req.dry_run)
+            if req.dry_run:
+                raise SessionError("dry_run requires physical=true")
             session.reset_new_game()
             return session.status()
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/reset/physical")
+    def reset_physical(req: ResetRequest = ResetRequest(), x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        try:
+            return session.reset_board(dry_run=req.dry_run)
         except (SessionError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
