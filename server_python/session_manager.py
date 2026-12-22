@@ -57,6 +57,8 @@ class GameSession:
         self.boot_id = None
         self.pending: dict | None = None
         self.reset_pending_id: str | None = None
+        self.reset_scope: str | None = None
+        self.graveyard_restore_pending: dict | None = None
         self.reset_state = "idle"
         self.error = ""
         self.capture_slot = 0
@@ -585,8 +587,8 @@ class GameSession:
         waypoint["retreat_direction_y"] = boardward_direction
         return waypoint
 
-    def _build_board_reset_plan(self) -> list[dict]:
-        """Track piece identities through history, then plan collision-free transfers."""
+    def _track_reset_identities(self) -> tuple[dict[str, tuple[str, str | int]], dict[str, tuple[str, str | int]]]:
+        """Replay history to map every piece token to its current and initial locations."""
         initial = chess.Board()
         tokens_at = {
             square: f"piece:{square}"
@@ -714,6 +716,17 @@ class GameSession:
                 if token not in locations:
                     raise SessionError(f"Initial reserve in slot {slot} is not tracked")
                 locations[token] = ("slot", slot)
+        return locations, targets
+
+    def _slot_distance_from_board(self, slot: int) -> tuple[float, int]:
+        # Smaller is nearer the board, for either front or back cemetery.
+        return (self._graveyard_xy(slot)[1], slot) if getattr(
+            self.settings, "graveyard_side", "back"
+        ) == "back" else (-self._graveyard_xy(slot)[1], slot)
+
+    def _build_board_reset_plan(self) -> list[dict]:
+        """Track piece identities through history, then plan collision-free transfers."""
+        locations, targets = self._track_reset_identities()
 
         # A reset is deliberately two-phase.  Never weave through occupied board
         # cells: the static fork must always enter and leave through -Y, so every
@@ -734,12 +747,6 @@ class GameSession:
             })
             locations[token] = destination
 
-        def slot_distance_from_board(slot: int) -> tuple[float, int]:
-            # Smaller is nearer the board, for either front or back cemetery.
-            return (self._graveyard_xy(slot)[1], slot) if getattr(
-                self.settings, "graveyard_side", "back"
-            ) == "back" else (-self._graveyard_xy(slot)[1], slot)
-
         board_tokens = sorted(
             (token for token, location in locations.items() if location[0] == "square"),
             key=lambda token: (chess.square_rank(chess.parse_square(str(locations[token][1]))),
@@ -751,7 +758,7 @@ class GameSession:
             raise SessionError("Cemetery has insufficient free physical slots for a safe reset")
         # Allocate far-to-near while clearing ranks 1->8.  This makes rank 8
         # available first when emptying the cemetery in its board-nearest order.
-        free_slots.sort(key=slot_distance_from_board, reverse=True)
+        free_slots.sort(key=self._slot_distance_from_board, reverse=True)
         for token, slot in zip(board_tokens, free_slots):
             append_transfer(token, ("slot", slot), "clear_board")
 
@@ -767,7 +774,7 @@ class GameSession:
                 chess.square_rank(chess.parse_square(str(targets[token][1]))) + 1,
                 99,
             ) if targets[token][0] == "square" else 100,
-            slot_distance_from_board(int(locations[token][1])),
+            self._slot_distance_from_board(int(locations[token][1])),
             chess.square_file(chess.parse_square(str(targets[token][1])))
             if targets[token][0] == "square" else int(targets[token][1]),
         ))
@@ -775,6 +782,161 @@ class GameSession:
             append_transfer(token, targets[token], "restore_initial")
 
         return plan
+
+    def _build_graveyard_restore_plan(self) -> tuple[list[dict], list[dict], list[int], list[int]]:
+        """Plan collision-free returns of graveyard pieces whose initial squares are empty."""
+        locations, targets = self._track_reset_identities()
+        plan: list[dict] = []
+        restored_slots: list[int] = []
+        returned_reserves: list[int] = []
+        rank_order = {8: 0, 7: 1, 2: 2, 1: 3}
+
+        def occupied_squares_now() -> set[str]:
+            return {str(val) for kind, val in locations.values() if kind == "square"}
+
+        def occupied_slots_now() -> set[int]:
+            return {int(val) for kind, val in locations.values() if kind == "slot"}
+
+        def append_transfer(token: str, destination: tuple[str, str | int], phase: str) -> None:
+            origin = locations[token]
+            plan.append({
+                "type": "transfer",
+                "action": "restore_graveyard",
+                "reset_phase": phase,
+                "piece": token,
+                "waypoints": [
+                    self._reset_location_waypoint(origin),
+                    self._reset_location_waypoint(destination),
+                ],
+            })
+            locations[token] = destination
+
+        progressed = True
+        while progressed:
+            progressed = False
+            candidates = [
+                token for token, loc in locations.items()
+                if loc[0] == "slot"
+                and int(loc[1]) < GRAVEYARD_TOTAL_SLOTS
+                and targets.get(token, loc)[0] == "square"
+                and targets.get(token, loc) != loc
+            ]
+            candidates.sort(key=lambda token: (
+                rank_order.get(
+                    chess.square_rank(chess.parse_square(str(targets[token][1]))) + 1,
+                    99,
+                ),
+                self._slot_distance_from_board(int(locations[token][1])),
+                chess.square_file(chess.parse_square(str(targets[token][1]))),
+            ))
+            for token in candidates:
+                src_slot = int(locations[token][1])
+                dst_sq = str(targets[token][1])
+                if dst_sq in occupied_squares_now():
+                    continue
+                append_transfer(token, ("square", dst_sq), "restore_from_graveyard")
+                restored_slots.append(src_slot)
+                progressed = True
+
+            # If a promotion pawn left a reserve slot, return that reserve piece from the board.
+            for slot in sorted(INITIAL_RESERVE_PIECE_TYPES):
+                reserve_token = f"reserve:{slot}"
+                if (reserve_token in locations
+                        and locations[reserve_token][0] == "square"
+                        and slot not in occupied_slots_now()):
+                    append_transfer(reserve_token, ("slot", slot), "restore_reserve")
+                    returned_reserves.append(slot)
+                    progressed = True
+
+        skipped = [
+            {
+                "piece": token,
+                "slot": int(loc[1]),
+                "target_square": str(targets[token][1]),
+                "reason": "target_occupied",
+            }
+            for token, loc in sorted(
+                locations.items(), key=lambda item: (str(item[1][0]), str(item[1][1]))
+            )
+            if loc[0] == "slot"
+            and int(loc[1]) < GRAVEYARD_TOTAL_SLOTS
+            and targets.get(token, loc)[0] == "square"
+        ]
+        return plan, skipped, sorted(set(restored_slots)), sorted(set(returned_reserves))
+
+    def restore_graveyard_pieces(self, *, dry_run: bool = False) -> dict:
+        """Return tracked graveyard pieces whose starting squares are currently empty."""
+        with self.lock:
+            if self.reset_pending_id is not None:
+                return {"status": "scheduled", "command_id": self.reset_pending_id}
+            if self.pending or self.homing_id or self.anchor_pending_id or self.error:
+                raise SessionError("Resolve the current board operation or error before restoring graveyard")
+            if not getattr(self.settings, "printer_enabled", False) and not dry_run:
+                raise SessionError("Printer bridge is disabled")
+            if not getattr(self.settings, "motion_calibrated", False) and not dry_run:
+                raise SessionError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
+            commands, skipped, restored_slots, returned_reserves = self._build_graveyard_restore_plan()
+            if dry_run:
+                return {
+                    "status": "dry_run",
+                    "transfers": commands,
+                    "count": len(commands),
+                    "restored_slots": restored_slots,
+                    "returned_reserves": returned_reserves,
+                    "skipped": skipped,
+                }
+            if not commands:
+                return {
+                    "status": "nothing_to_restore",
+                    "transfers": [],
+                    "count": 0,
+                    "skipped": skipped,
+                }
+            command_id = uuid4().hex
+            self.reset_pending_id = command_id
+            self.reset_scope = "graveyard"
+            self.graveyard_restore_pending = {
+                "restored_slots": restored_slots,
+                "returned_reserves": returned_reserves,
+                "skipped": skipped,
+            }
+            self.reset_state = "executing"
+            self._save()
+            command = {
+                "event_type": "motor_command",
+                "type": "reset_board",
+                "reset_scope": "graveyard",
+                "board_id": self.settings.board_id,
+                "command_id": command_id,
+                "transfers": commands,
+            }
+            try:
+                self.motor_publish(command)
+            except Exception as exc:
+                self.reset_pending_id = None
+                self.reset_scope = None
+                self.graveyard_restore_pending = None
+                self.reset_state = "failed"
+                self.error = f"Could not publish graveyard restore: {exc}"
+                self._save()
+                raise SessionError(self.error) from exc
+            return {
+                "status": "scheduled",
+                "command_id": command_id,
+                "transfers": len(commands),
+                "restored_slots": restored_slots,
+                "returned_reserves": returned_reserves,
+                "skipped": skipped,
+            }
+
+    def on_game_ended(self, reason: str = "game_over") -> dict | None:
+        """Optionally return graveyard pieces to empty home squares when a game ends."""
+        if not getattr(self.settings, "auto_restore_graveyard", False):
+            return None
+        try:
+            return self.restore_graveyard_pieces()
+        except (SessionError, ValueError) as exc:
+            return {"status": "skipped", "reason": str(exc)}
 
     def reset_board_physically(self, *, dry_run: bool = False) -> dict:
         """Return tracked pieces to their starting squares and run the physical plan."""
@@ -794,6 +956,8 @@ class GameSession:
                 return {"status": "dry_run", "transfers": commands, "count": len(commands)}
             command_id = uuid4().hex
             self.reset_pending_id = command_id
+            self.reset_scope = "full"
+            self.graveyard_restore_pending = None
             self.reset_state = "executing"
             self._save()
             command = {
@@ -818,8 +982,9 @@ class GameSession:
         return self.reset_board_physically(dry_run=dry_run)
 
     def _maybe_auto_reset_board(self) -> None:
-        # Physical motion is never an implicit consequence of checkmate/game over.
-        return
+        if (getattr(self.settings, "auto_restore_graveyard", False)
+                and self.board.is_game_over(claim_draw=True)):
+            self.on_game_ended("game_over")
 
     def receive_sensors(self, message: dict) -> None:
         if message.get("event_type") != "occupancy" or message.get("board_id") != self.settings.board_id:
@@ -978,6 +1143,7 @@ class GameSession:
         cmd["command_id"] = uuid4().hex
         cmd["board_id"] = self.settings.board_id
         cmd["event_type"] = "motor_command"
+        cmd["park_after"] = pending["index"] == len(pending["commands"]) - 1
         pending["command_id"] = cmd["command_id"]
         pending["state"] = "executing"
         self._save()  # Crash marker before the external physical side effect.
@@ -1277,11 +1443,35 @@ class GameSession:
                 if value.get("state") in {"error", "rejected"}:
                     self.reset_state = "failed"
                     self.reset_pending_id = None
+                    self.reset_scope = None
+                    self.graveyard_restore_pending = None
                     self.error = "Physical board reset failed: " + str(
                         value.get("detail", "unknown")
                     )[:180]
                     self._save()
                 elif value.get("state") == "completed":
+                    if self.reset_scope == "graveyard" and self.graveyard_restore_pending is not None:
+                        meta = self.graveyard_restore_pending
+                        for slot in meta.get("restored_slots", []):
+                            self.graveyard_inventory.pop(slot, None)
+                            self.promotion_reserve_used_slots.discard(slot)
+                        for slot in meta.get("returned_reserves", []):
+                            if slot in INITIAL_RESERVE_PIECE_TYPES:
+                                self.graveyard_inventory[slot] = {
+                                    "piece_type": INITIAL_RESERVE_PIECE_TYPES[slot],
+                                    "color": INITIAL_RESERVE_COLORS[slot],
+                                    "source": "initial_reserve",
+                                    "status": "available",
+                                }
+                                self.promotion_reserve_used_slots.discard(slot)
+                        self.capture_slot = self._next_free_graveyard_slot()
+                        self.sensors = None
+                        self.reset_state = "idle" if meta.get("skipped") else "completed"
+                        self.reset_pending_id = None
+                        self.reset_scope = None
+                        self.graveyard_restore_pending = None
+                        self._save()
+                        return
                     self.board = chess.Board()
                     self.history = []
                     self.graveyard_inventory = _initial_graveyard_inventory()
@@ -1292,6 +1482,8 @@ class GameSession:
                     self.capture_slot = self._next_free_graveyard_slot()
                     self.sensors = None
                     self.reset_pending_id = None
+                    self.reset_scope = None
+                    self.graveyard_restore_pending = None
                     self.reset_state = "completed"
                     self._save()
                 return

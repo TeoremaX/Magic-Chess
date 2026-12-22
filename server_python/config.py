@@ -101,6 +101,7 @@ class Settings:
     )
     z_lift_after_pick_mm: float = float(os.getenv("MAGIC_Z_LIFT_AFTER_PICK_MM", "40.0"))
     promotion_auto_enabled: bool = env_bool("MAGIC_PROMOTION_AUTO", False)
+    auto_restore_graveyard: bool = env_bool("MAGIC_AUTO_RESTORE_GRAVEYARD", False)
     fork_approach_mm: float = float(os.getenv("MAGIC_FORK_APPROACH_MM", "27.5"))
     fork_release_retreat_y_mm: float = float(os.getenv("MAGIC_FORK_RELEASE_RETREAT_Y_MM", "12.0"))
     fork_xy_travel_feedrate: int = int(os.getenv("MAGIC_FORK_XY_TRAVEL_FEEDRATE", "2400"))

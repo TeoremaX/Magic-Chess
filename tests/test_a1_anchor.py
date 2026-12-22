@@ -132,8 +132,12 @@ def test_worker_skips_park_for_capture_and_promotion_reserve():
             worker._run_command("p1", "transfer", {"action": "promotion_reserve", "waypoints": [{}, {}]})
             worker._run_command("c1", "transfer", {"action": "capture", "waypoints": [{}, {}]})
             worker._run_command("m1", "transfer", {"action": "move", "waypoints": [{}, {}]})
+            worker._run_command("k1", "transfer", {"action": "move", "park_after": False, "waypoints": [{}, {}]})
+            worker._run_command("r1", "transfer", {"action": "move", "park_after": True, "waypoints": [{}, {}]})
         assert execute_transfer.call_args_list[0].kwargs == {"park_after": False}
         assert execute_transfer.call_args_list[1].kwargs == {"park_after": False}
         assert execute_transfer.call_args_list[2].kwargs == {"park_after": True}
+        assert execute_transfer.call_args_list[3].kwargs == {"park_after": False}
+        assert execute_transfer.call_args_list[4].kwargs == {"park_after": True}
     finally:
         worker.stop()

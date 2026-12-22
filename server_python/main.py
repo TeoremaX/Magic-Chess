@@ -249,8 +249,9 @@ def main():
                         publish_ui({"event": "abort_rejected", "reason": str(exc)})
                     else:
                         if abort_status == "complete":
-                            publish_ui({"event": "game_ended", "reset": None,
-                                        "reset_notice": "Physical reset requires explicit operator action"})
+                            restore_result = session.on_game_ended("abort")
+                            publish_ui({"event": "game_ended", "reset": restore_result,
+                                        "reset_notice": "Graveyard restore scheduled if enabled; full reset requires explicit operator action"})
                 elif event in ("confirm", "clock_tap"):
                     confirm_human()
                 elif event == "promotion_selected":
@@ -354,12 +355,13 @@ def main():
              "your_color": your_color, "time_sec": time_sec})
 
     def on_azure_game_over(event: dict):
+        restore_result = session.on_game_ended(str(event.get("reason") or "game_over"))
         publish_ui({
             "event": "game_ended",
             "result": event.get("result"),
             "reason": event.get("reason"),
-            "reset": None,
-            "reset_notice": "Physical reset requires explicit operator action",
+            "reset": restore_result,
+            "reset_notice": "Graveyard restore scheduled if enabled; full reset requires explicit operator action",
         })
 
     def on_azure_opponent_move(uci_move: str):

@@ -22,6 +22,7 @@ pre{white-space:pre-wrap;background:#1f2937;padding:18px;border-radius:10px}butt
 <button onclick="reload()">Actualizar estado</button><button disabled title="Fijar coordenadas manualmente en Klipper; G28 está deshabilitado">Homing automático deshabilitado</button><button onclick="confirmMove()">Confirmar jugada física</button>
 <input id="uci" placeholder="UCI para ambigüedad: a7a8q"><button onclick="promotion()">Confirmar cambio de pieza coronada</button><button onclick="recover()">Confirmar recuperación manual</button><button onclick="clearGraveyard()">Reiniciar inventario del cementerio</button></div>
 <button onclick="anchorA1()">Iniciar desde A1 (torre cogida)</button>
+<button onclick="restoreGraveyard()">Devolver piezas del cementerio</button>
 <button onclick="resetBoard()">Devolver piezas al inicio</button>
 <pre id="out">Cargando...</pre><script>
 async function api(url, method='GET', payload=null){let token=document.getElementById('token').value.trim();if(!token)throw Error('Introduce primero el token de administrador definido en .env.');let headers={'Content-Type':'application/json','X-Magic-Token':token};
@@ -31,6 +32,7 @@ function reload(){show(()=>api('/api/state'))}function confirmMove(){show(()=>ap
 function promotion(){show(()=>api('/api/promotion/confirm','POST',{}))}
 function recover(){show(()=>api('/api/recover','POST',{}))}
 function anchorA1(){if(!window.confirm('Confirma que la horquilla está cogiendo la torre de A1 por el cuello. Se calcularán todas las casillas desde ahí, se soltará medio cuadrado y aparcará arriba en el centro/fondo.'))return;show(()=>api('/api/anchor/a1','POST',{release_and_park:true}))}
+function restoreGraveyard(){if(!window.confirm('Confirma que quieres devolver del cementerio las piezas cuya casilla inicial esté libre.'))return;show(()=>api('/api/reset/graveyard','POST',{dry_run:false}))}
 function resetBoard(){if(!window.confirm('Confirma que quieres devolver físicamente todas las piezas a la posición inicial.'))return;show(()=>api('/api/reset','POST',{physical:true}))}
 function clearGraveyard(){if(!window.confirm('Confirma que retiraste las piezas capturadas y devolviste las ocho reservas a sus posiciones iniciales.'))return;show(()=>api('/api/cemetery/clear','POST',{confirm:true}))}</script></body></html>'''
 
@@ -195,6 +197,14 @@ def create_app(session, engine_action=None, azure_adapter=None):
         check(x_magic_token)
         try:
             return session.reset_board(dry_run=req.dry_run)
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/reset/graveyard")
+    def reset_graveyard(req: ResetRequest = ResetRequest(), x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        try:
+            return session.restore_graveyard_pieces(dry_run=req.dry_run)
         except (SessionError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 

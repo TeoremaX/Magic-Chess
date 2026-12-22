@@ -486,8 +486,11 @@ class PrinterMotorWorker:
                 if not self.settings.motion_calibrated:
                     raise PrinterError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
                 self.printer.verify_homed_axes()
-                skip_park = cmd.get("action") in {"capture", "promotion_reserve"}
-                self.printer.execute_transfer(cmd.get("waypoints", []), park_after=not skip_park)
+                if isinstance(cmd.get("park_after"), bool):
+                    park_after = cmd["park_after"]
+                else:
+                    park_after = cmd.get("action") not in {"capture", "promotion_reserve"}
+                self.printer.execute_transfer(cmd.get("waypoints", []), park_after=park_after)
             elif cmd_type == "reset_board":
                 if not self.settings.motion_calibrated:
                     raise PrinterError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
