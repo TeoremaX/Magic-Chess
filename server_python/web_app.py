@@ -21,6 +21,7 @@ pre{white-space:pre-wrap;background:#1f2937;padding:18px;border-radius:10px}butt
 <p id="help">Busca el valor de <code>MAGIC_ADMIN_TOKEN</code> en tu archivo .env. No lo compartas. Introduce el token y pulsa «Actualizar estado».</p><div>
 <button onclick="reload()">Actualizar estado</button><button disabled title="Fijar coordenadas manualmente en Klipper; G28 está deshabilitado">Homing automático deshabilitado</button><button onclick="confirmMove()">Confirmar jugada física</button>
 <input id="uci" placeholder="UCI para ambigüedad: a7a8q"><button onclick="promotion()">Confirmar cambio de pieza coronada</button><button onclick="recover()">Confirmar recuperación manual</button><button onclick="clearGraveyard()">Reiniciar inventario del cementerio</button></div>
+<button onclick="anchorA1()">Iniciar desde A1 (torre cogida)</button>
 <button onclick="resetBoard()">Devolver piezas al inicio</button>
 <pre id="out">Cargando...</pre><script>
 async function api(url, method='GET', payload=null){let token=document.getElementById('token').value.trim();if(!token)throw Error('Introduce primero el token de administrador definido en .env.');let headers={'Content-Type':'application/json','X-Magic-Token':token};
@@ -29,6 +30,7 @@ async function show(f){try{document.getElementById('out').textContent=JSON.strin
 function reload(){show(()=>api('/api/state'))}function confirmMove(){show(()=>api('/api/confirm','POST',{uci:document.getElementById('uci').value||null}))}
 function promotion(){show(()=>api('/api/promotion/confirm','POST',{}))}
 function recover(){show(()=>api('/api/recover','POST',{}))}
+function anchorA1(){if(!window.confirm('Confirma que la horquilla está cogiendo la torre de A1 por el cuello. Se calcularán todas las casillas desde ahí, se soltará medio cuadrado y aparcará arriba en el centro/fondo.'))return;show(()=>api('/api/anchor/a1','POST',{release_and_park:true}))}
 function resetBoard(){if(!window.confirm('Confirma que quieres devolver físicamente todas las piezas a la posición inicial.'))return;show(()=>api('/api/reset','POST',{physical:true}))}
 function clearGraveyard(){if(!window.confirm('Confirma que retiraste las piezas capturadas y devolviste las ocho reservas a sus posiciones iniciales.'))return;show(()=>api('/api/cemetery/clear','POST',{confirm:true}))}</script></body></html>'''
 
@@ -62,6 +64,14 @@ class ClearGraveyardRequest(BaseModel):
 class ResetRequest(BaseModel):
     physical: bool = False
     dry_run: bool = False
+
+
+class AnchorA1Request(BaseModel):
+    x_mm: float | None = None
+    y_mm: float | None = None
+    z_mm: float | None = None
+    set_kinematic_position: bool = False
+    release_and_park: bool = True
 
 
 def create_app(session, engine_action=None, azure_adapter=None):
@@ -133,6 +143,20 @@ def create_app(session, engine_action=None, azure_adapter=None):
         check(x_magic_token)
         try:
             return session.start_homing()
+        except (SessionError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/anchor/a1")
+    def anchor_a1(req: AnchorA1Request = AnchorA1Request(), x_magic_token: str | None = Header(default=None)):
+        check(x_magic_token)
+        try:
+            return session.anchor_from_a1(
+                req.x_mm,
+                req.y_mm,
+                req.z_mm,
+                set_kinematic_position=req.set_kinematic_position,
+                release_and_park=req.release_and_park,
+            )
         except (SessionError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 

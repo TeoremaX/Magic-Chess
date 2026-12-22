@@ -152,7 +152,17 @@ def main():
             with session.lock:
                 session.error = "Lichess move submission failed; check official game before continuing"
 
-    session = GameSession(settings, motor_publish=send_motor, on_human_move=on_human_move)
+    def read_printer_position():
+        if printer_worker is None:
+            raise SessionError("Printer bridge is disabled")
+        return printer_worker.printer.get_toolhead_position()
+
+    session = GameSession(
+        settings,
+        motor_publish=send_motor,
+        on_human_move=on_human_move,
+        position_reader=read_printer_position,
+    )
 
     #Inicializamos el driver de Marlin
     def publish_motor_status(status_msg: dict):

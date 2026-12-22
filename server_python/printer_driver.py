@@ -9,7 +9,7 @@ from typing import Callable
 import urllib.error
 import urllib.request
 
-from server_python.config import Settings
+from server_python.config import Settings, derive_settings_from_a1
 
 LOG = logging.getLogger(__name__)
 
@@ -149,6 +149,82 @@ class KlipperPrinter:
                 "printer.cfg, then home the axes manually before motion."
             )
 
+    def get_toolhead_position(self) -> tuple[float, float, float]:
+        """Return the current tool position in board coordinates from Klipper."""
+        result = self._request_json("/printer/objects/query?toolhead", "GET", timeout_sec=5.0)
+        data = result.get("result")
+        status = data.get("status") if isinstance(data, dict) else None
+        toolhead = status.get("toolhead") if isinstance(status, dict) else None
+        pos = toolhead.get("position") if isinstance(toolhead, dict) else None
+        if not isinstance(pos, list) or len(pos) < 3:
+            raise PrinterError("Moonraker response did not include Klipper toolhead position")
+        board_x = float(pos[0]) + self.settings.tool_offset_x
+        board_y = float(pos[1]) + self.settings.tool_offset_y
+        board_z = float(pos[2]) - self.settings.tool_offset_z_mm
+        return round(board_x, 2), round(board_y, 2), round(board_z, 2)
+
+    def apply_a1_anchor(self, a1_x_mm: float, a1_y_mm: float, a1_z_mm: float) -> Settings:
+        """Compute and validate all runtime geometry from the A1 rook neck pose."""
+        try:
+            anchored = derive_settings_from_a1(self.settings, a1_x_mm, a1_y_mm, a1_z_mm)
+        except ValueError as exc:
+            raise PrinterError(str(exc)) from exc
+        prev = self.settings
+        self.settings = anchored
+        try:
+            self._machine_z_target(anchored.effective_z_grab_height)
+            self._machine_z_target(anchored.z_travel_safe)
+            self._machine_z_target(anchored.vision_park_z_mm)
+            self._machine_xy_target(a1_x_mm, a1_y_mm)
+            self._machine_xy_target(a1_x_mm, a1_y_mm - anchored.fork_release_retreat_y_mm)
+            self._machine_xy_target(anchored.park_x_mm, anchored.vision_park_y_mm)
+        except Exception:
+            self.settings = prev
+            raise
+        return anchored
+
+    def release_a1_and_park(
+        self,
+        a1_x_mm: float,
+        a1_y_mm: float,
+        a1_z_mm: float,
+        *,
+        set_kinematic_position: bool = False,
+    ) -> Settings:
+        """Anchor geometry at A1, slide off half a square, lift, and park high/center/max-Y."""
+        anchored = self.apply_a1_anchor(a1_x_mm, a1_y_mm, a1_z_mm)
+        machine_x, machine_y = self._machine_xy_target(a1_x_mm, a1_y_mm)
+        machine_z = self._machine_z_target(a1_z_mm)
+        retreat_y = a1_y_mm - anchored.fork_release_retreat_y_mm
+        if set_kinematic_position:
+            self.send_gcode("BED_MESH_CLEAR")
+            self.send_gcode("SET_GCODE_OFFSET Z=0")
+            self.send_gcode("G90")
+            self.send_gcode(
+                f"SET_KINEMATIC_POSITION X={machine_x:.2f} Y={machine_y:.2f} Z={machine_z:.2f}"
+            )
+        self.send_gcode("G21")
+        self.send_gcode("G90")
+        release_feed = (
+            anchored.fork_xy_release_feedrate
+            if anchored.actuator_type == "static_fork"
+            else anchored.xy_feedrate
+        )
+        lift_feed = (
+            anchored.fork_z_up_empty_feedrate
+            if anchored.actuator_type == "static_fork"
+            else anchored.z_feedrate
+        )
+        travel_feed = (
+            anchored.fork_xy_travel_feedrate
+            if anchored.actuator_type == "static_fork"
+            else anchored.xy_feedrate
+        )
+        self.move_xy_board(a1_x_mm, retreat_y, release_feed)
+        self.move_z(anchored.vision_park_z_mm, lift_feed)
+        self.move_xy_board(anchored.park_x_mm, anchored.vision_park_y_mm, travel_feed)
+        return anchored
+
     def home(self) -> None:
         raise PrinterError(
             "Automatic homing is disabled: establish safe Klipper X/Y/Z coordinates manually before motion"
@@ -203,17 +279,18 @@ class KlipperPrinter:
         )
         self.move_xy_board(self.settings.park_x_mm, self.settings.park_y_mm, park_feedrate)
 
-    def park_for_vision(self) -> None:
+    def park_for_vision(self, *, move_z_first: bool = True) -> None:
         """Raise the tool before moving the board to the camera-clear position."""
         self._machine_z_target(self.settings.vision_park_z_mm)
         self._machine_xy_target(
             self.settings.park_x_mm,
             self.settings.vision_park_y_mm,
         )
-        self.move_z(
-            self.settings.vision_park_z_mm,
-            self.settings.fork_z_up_empty_feedrate,
-        )
+        if move_z_first:
+            self.move_z(
+                self.settings.vision_park_z_mm,
+                self.settings.fork_z_up_empty_feedrate,
+            )
         park_feedrate = (
             self.settings.fork_xy_travel_feedrate
             if self.settings.actuator_type == "static_fork"
@@ -272,7 +349,11 @@ class KlipperPrinter:
             self.move_z(self.settings.z_travel_safe)
 
         if park_after:
-            self.park_for_vision()
+            already_at_park_z = (
+                self.settings.actuator_type == "static_fork"
+                and self.settings.vision_park_z_mm == self.settings.z_travel_safe
+            )
+            self.park_for_vision(move_z_first=not already_at_park_z)
 
     def validate_transfer(self, waypoints: list[dict]) -> None:
         """Validate every coordinate a transfer can reach without emitting G-code."""
@@ -333,8 +414,8 @@ class KlipperPrinter:
             if transfer.get("type") != "transfer":
                 raise PrinterError("Invalid physical board reset transfer")
             self.validate_transfer(transfer.get("waypoints", []))
-        self._machine_z_target(55.0)
-        self._machine_xy_target(self.settings.park_x_mm, 0.0)
+        self._machine_z_target(self.settings.vision_park_z_mm)
+        self._machine_xy_target(self.settings.park_x_mm, self.settings.vision_park_y_mm)
 
     def reset_board_physically(self, transfers: list[dict]) -> None:
         """Execute a collision-free board reset plan and finish at the reset park."""
@@ -382,12 +463,31 @@ class PrinterMotorWorker:
         try:
             if cmd_type == "home":
                 self.printer.home()
+            elif cmd_type == "anchor_a1":
+                if not self.settings.motion_calibrated:
+                    raise PrinterError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
+                set_kinematic = bool(cmd.get("set_kinematic_position", False))
+                release_and_park = bool(cmd.get("release_and_park", True))
+                if not set_kinematic:
+                    self.printer.verify_homed_axes()
+                if all(k in cmd and cmd[k] is not None for k in ("x_mm", "y_mm", "z_mm")):
+                    a1_x = float(cmd["x_mm"])
+                    a1_y = float(cmd["y_mm"])
+                    a1_z = float(cmd["z_mm"])
+                else:
+                    a1_x, a1_y, a1_z = self.printer.get_toolhead_position()
+                if release_and_park:
+                    self.printer.release_a1_and_park(
+                        a1_x, a1_y, a1_z, set_kinematic_position=set_kinematic
+                    )
+                else:
+                    self.printer.apply_a1_anchor(a1_x, a1_y, a1_z)
             elif cmd_type == "transfer":
                 if not self.settings.motion_calibrated:
                     raise PrinterError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")
                 self.printer.verify_homed_axes()
-                is_capture = cmd.get("action") == "capture"
-                self.printer.execute_transfer(cmd.get("waypoints", []), park_after=not is_capture)
+                skip_park = cmd.get("action") in {"capture", "promotion_reserve"}
+                self.printer.execute_transfer(cmd.get("waypoints", []), park_after=not skip_park)
             elif cmd_type == "reset_board":
                 if not self.settings.motion_calibrated:
                     raise PrinterError("Physical motion is disabled until MAGIC_MOTION_CALIBRATED=1")

@@ -11,6 +11,7 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 import chess
+from server_python.config import derive_settings_from_a1
 from server_python.occupancy import occupied_squares, classify
 from server_python.chess_logic import resolve_occupancy, encode_move, decode_move
 from server_python.path_planner import (
@@ -46,7 +47,7 @@ class SessionError(RuntimeError):
 
 
 class GameSession:
-    def __init__(self, settings, *, motor_publish=None, on_human_move=None):
+    def __init__(self, settings, *, motor_publish=None, on_human_move=None, position_reader=None):
         self.settings = settings
         self.lock = RLock()
         self.board = chess.Board()
@@ -66,6 +67,9 @@ class GameSession:
         self.promotion_reserve_in_transit_slots: set[int] = set()
         self.homing_id: str | None = None
         self.homing_state = "not_started"
+        self.a1_anchor: dict | None = None
+        self.anchor_pending_id: str | None = None
+        self.position_reader = position_reader
         self.motor_publish = motor_publish or (lambda msg: None)
         self.on_human_move = on_human_move or (lambda uci, event: None)
         self.mode = settings.mode
@@ -439,7 +443,15 @@ class GameSession:
                     "graveyard_first_center_mm": self._graveyard_xy(0),
                     "graveyard_last_center_mm": self._graveyard_xy(GRAVEYARD_TOTAL_SLOTS - 1),
                     "graveyard_side": getattr(self.settings, "graveyard_side", "back"),
+                    "fork_approach_mm": getattr(self.settings, "fork_approach_mm", 27.5),
+                    "fork_release_retreat_y_mm": getattr(
+                        self.settings, "fork_release_retreat_y_mm", 12.0
+                    ),
+                    "park_x_mm": getattr(self.settings, "park_x_mm", 109.0),
+                    "vision_park_y_mm": getattr(self.settings, "vision_park_y_mm", 0.0),
+                    "vision_park_z_mm": getattr(self.settings, "vision_park_z_mm", 55.0),
                 },
+                "a1_anchor": self.a1_anchor,
                 "mode": self.mode, "fen": self.board.fen(), "moves": list(self.history),
                 "homing": self.homing_state,
                 "motion_calibrated": bool(getattr(self.settings, "motion_calibrated", False)),
@@ -1166,6 +1178,64 @@ class GameSession:
                 raise SessionError("A remote message cannot play the local player's turn")
         return self.accept_external(move.uci(), "remote")
 
+    def anchor_from_a1(
+        self,
+        x_mm: float | None = None,
+        y_mm: float | None = None,
+        z_mm: float | None = None,
+        *,
+        set_kinematic_position: bool = False,
+        release_and_park: bool = True,
+    ) -> dict:
+        """Anchor all runtime coordinates from the rook neck position on a1 (in memory only)."""
+        with self.lock:
+            if self.pending or self.homing_id or self.anchor_pending_id or self.error:
+                raise SessionError("Board is busy or in error state")
+            if release_and_park:
+                self._ensure_physical_motion_enabled()
+            if x_mm is None or y_mm is None or z_mm is None:
+                if self.position_reader is None:
+                    raise SessionError(
+                        "No live toolhead position reader configured; provide x_mm, y_mm, z_mm"
+                    )
+                x_mm, y_mm, z_mm = self.position_reader()
+            a1_x, a1_y, a1_z = float(x_mm), float(y_mm), float(z_mm)
+            anchored = derive_settings_from_a1(self.settings, a1_x, a1_y, a1_z)
+            self.settings = anchored
+            self.a1_anchor = {
+                "x_mm": round(a1_x, 2),
+                "y_mm": round(a1_y, 2),
+                "z_mm": round(a1_z, 2),
+                "park_x_mm": anchored.park_x_mm,
+                "park_y_mm": anchored.vision_park_y_mm,
+                "park_z_mm": anchored.vision_park_z_mm,
+                "retreat_y_mm": anchored.fork_release_retreat_y_mm,
+                "persisted": False,
+            }
+            command_id = uuid4().hex
+            if release_and_park:
+                self.anchor_pending_id = command_id
+            try:
+                self.motor_publish({
+                    "event_type": "motor_command",
+                    "board_id": self.settings.board_id,
+                    "command_id": command_id,
+                    "type": "anchor_a1",
+                    "x_mm": a1_x,
+                    "y_mm": a1_y,
+                    "z_mm": a1_z,
+                    "set_kinematic_position": set_kinematic_position,
+                    "release_and_park": release_and_park,
+                })
+            except Exception as exc:
+                self.anchor_pending_id = None
+                raise SessionError(f"Could not publish A1 anchor command: {exc}") from exc
+            return {
+                "status": "anchoring" if release_and_park else "anchored",
+                "command_id": command_id,
+                "a1_anchor": dict(self.a1_anchor),
+            }
+
     def start_homing(self) -> dict:
         """Explicit operator request; firmware handles physical endstop timeouts."""
         with self.lock:
@@ -1186,6 +1256,13 @@ class GameSession:
     def receive_motor_status(self, value: dict):
         notification = None
         with self.lock:
+            if self.anchor_pending_id is not None and value.get("command_id") == self.anchor_pending_id:
+                if value.get("state") == "completed":
+                    self.anchor_pending_id = None
+                elif value.get("state") in {"error", "rejected"}:
+                    self.anchor_pending_id = None
+                    self.error = "A1 anchor failed: " + str(value.get("detail", "unknown"))[:180]
+                return
             if self.homing_id is not None and value.get("command_id") == self.homing_id:
                 if value.get("state") == "completed":
                     self.homing_state = "completed"; self.homing_id = None

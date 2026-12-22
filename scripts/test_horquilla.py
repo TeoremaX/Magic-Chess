@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server_python.config import Settings
+from server_python.config import Settings, derive_settings_from_a1
 from server_python.path_planner import (
     GRAVEYARD_CAPTURE_CAPACITY,
     GRAVEYARD_ROW3_COLUMNS,
@@ -468,6 +468,12 @@ def main() -> None:
     act.add_argument("--move", nargs=2, metavar=("ORIGEN", "DESTINO"), help="Coger, mover y soltar una pieza")
     act.add_argument("--calibrate", nargs=4, type=float, metavar=("A1_X", "A1_Y", "H8_X", "H8_Y"),
                      help="Calcular paso real y valores para .env a partir de los centros de A1 y H8")
+    act.add_argument("--anchor-a1", action="store_true",
+                     help="Estimar todo desde la torre cogida en A1, soltar medio cuadrado y aparcar arriba en centro/max-Y")
+    p.add_argument("--anchor-pos", nargs=3, type=float, metavar=("X", "Y", "Z"),
+                   help="Coordenadas explicitas de A1 para --anchor-a1 (si se omite, lee toolhead.position)")
+    p.add_argument("--set-kinematic-a1", action="store_true",
+                   help="Con --anchor-a1 --anchor-pos --send, ejecuta SET_KINEMATIC_POSITION antes de soltar")
     args = p.parse_args()
 
     try:
@@ -521,6 +527,54 @@ def main() -> None:
             run_steps(steps, args.url, args.send, args.step)
         elif args.calibrate:
             cmd_calibrate(args.calibrate, args.slide_y)
+        elif args.anchor_a1:
+            if args.anchor_pos is not None:
+                a1_x, a1_y, a1_z = args.anchor_pos
+            elif args.send:
+                th = moonraker_request(args.url, "GET", "/printer/objects/query?toolhead")
+                pos = th["result"]["status"]["toolhead"]["position"]
+                a1_x = float(pos[0]) + SETTINGS.tool_offset_x
+                a1_y = float(pos[1]) + SETTINGS.tool_offset_y
+                a1_z = float(pos[2]) - SETTINGS.tool_offset_z_mm
+            else:
+                a1_x, a1_y, a1_z = args.a1_x, args.a1_y, args.z_grab
+            anchored = derive_settings_from_a1(SETTINGS, a1_x, a1_y, a1_z)
+            half_y = anchored.fork_release_retreat_y_mm
+            retreat_y = a1_y - half_y
+            print(f"=== ANCLAJE DINAMICO DESDE A1 ({a1_x:.2f}, {a1_y:.2f}, Z={a1_z:.2f}) ===")
+            print(f"  Retirada medio cuadrado: {half_y:.2f} mm -> Y={retreat_y:.2f} mm")
+            print(f"  Z viaje/aparcado: {anchored.vision_park_z_mm:.2f} mm (a1_z + {anchored.z_lift_after_pick_mm:.1f})")
+            print(f"  Aparcado (centro X, max Y): ({anchored.park_x_mm:.2f}, {anchored.vision_park_y_mm:.2f}) mm")
+            print(f"  Cementerio X inicio={anchored.graveyard_first_x_mm:.2f}, filas Y="
+                  f"({anchored.graveyard_row1_y_mm:.1f}, {anchored.graveyard_row2_y_mm:.1f}, "
+                  f"{anchored.graveyard_row3_y_mm:.1f}), Z={anchored.graveyard_z_mm:.2f} mm")
+            steps = []
+            if args.set_kinematic_a1:
+                if args.anchor_pos is None:
+                    raise ValueError("--set-kinematic-a1 requiere --anchor-pos X Y Z")
+                steps.append(("Fijar referencia A1 (SET_KINEMATIC_POSITION)", [
+                    "BED_MESH_CLEAR",
+                    "SET_GCODE_OFFSET Z=0",
+                    "G90",
+                    f"SET_KINEMATIC_POSITION X={a1_x - anchored.tool_offset_x:.2f} "
+                    f"Y={a1_y - anchored.tool_offset_y:.2f} "
+                    f"Z={a1_z + anchored.tool_offset_z_mm:.2f}",
+                ]))
+            steps.extend([
+                ("Modo absoluto", ["G21", "G90"]),
+                (f"Soltar torre de A1 medio cuadrado (-{half_y:.2f} mm -> Y={retreat_y:.2f})",
+                 [f"G1 X{a1_x - anchored.tool_offset_x:.2f} "
+                  f"Y{retreat_y - anchored.tool_offset_y:.2f} "
+                  f"F{anchored.fork_xy_release_feedrate}", "M400"]),
+                (f"Subir a Z viaje ({anchored.vision_park_z_mm:.2f} mm)",
+                 [f"G1 Z{anchored.vision_park_z_mm + anchored.tool_offset_z_mm:.2f} "
+                  f"F{anchored.fork_z_up_empty_feedrate}", "M400"]),
+                (f"Aparcar arriba centro/max-Y ({anchored.park_x_mm:.2f}, {anchored.vision_park_y_mm:.2f})",
+                 [f"G1 X{anchored.park_x_mm - anchored.tool_offset_x:.2f} "
+                  f"Y{anchored.vision_park_y_mm - anchored.tool_offset_y:.2f} "
+                  f"F{anchored.fork_xy_travel_feedrate}", "M400"]),
+            ])
+            run_steps(steps, args.url, args.send, args.step)
     except (ValueError, RuntimeError, KeyboardInterrupt) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)

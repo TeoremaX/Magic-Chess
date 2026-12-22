@@ -68,6 +68,9 @@ class Settings:
     board_surface_z_mm: float = float(os.getenv("MAGIC_BOARD_SURFACE_Z_MM", "0.0"))
     neck_engage_height_mm: float = float(os.getenv("MAGIC_NECK_ENGAGE_HEIGHT_MM", "24.5"))
     graveyard_first_x_mm: float = float(os.getenv("MAGIC_GRAVEYARD_FIRST_X_MM", "7.7"))
+    graveyard_offset_x_from_a1_mm: float = float(
+        os.getenv("MAGIC_GRAVEYARD_OFFSET_X_FROM_A1_MM", "0.0")
+    )
     graveyard_step_x_mm: float = float(os.getenv("MAGIC_GRAVEYARD_STEP_X_MM", "18.0"))
     graveyard_step_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_STEP_Y_MM", "25.0"))
     graveyard_columns: int = int(os.getenv("MAGIC_GRAVEYARD_COLUMNS", "12"))
@@ -78,6 +81,18 @@ class Settings:
     graveyard_row1_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_ROW1_Y_MM", "241.0"))
     graveyard_row2_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_ROW2_Y_MM", "272.0"))
     graveyard_row3_y_mm: float = float(os.getenv("MAGIC_GRAVEYARD_ROW3_Y_MM", "297.0"))
+    graveyard_row1_offset_y_mm: float = float(
+        os.getenv("MAGIC_GRAVEYARD_ROW1_OFFSET_Y_MM", "226.0")
+    )
+    graveyard_row2_offset_y_mm: float = float(
+        os.getenv("MAGIC_GRAVEYARD_ROW2_OFFSET_Y_MM", "257.0")
+    )
+    graveyard_row3_offset_y_mm: float = float(
+        os.getenv("MAGIC_GRAVEYARD_ROW3_OFFSET_Y_MM", "282.0")
+    )
+    graveyard_z_offset_from_a1_mm: float = float(
+        os.getenv("MAGIC_GRAVEYARD_Z_OFFSET_FROM_A1_MM", "-7.0")
+    )
     z_engage_height: float = float(os.getenv("MAGIC_Z_ENGAGE_HEIGHT", "34.0"))
     z_travel_safe: float = float(os.getenv("MAGIC_Z_TRAVEL_SAFE", "55.0"))
     z_grab_height: float | None = (
@@ -202,3 +217,80 @@ class Settings:
     @property
     def effective_cell_size_y_mm(self) -> float:
         return self.cell_size_mm if self.cell_size_y_mm is None else self.cell_size_y_mm
+
+
+def derive_settings_from_a1(
+    settings: Settings,
+    a1_x_mm: float,
+    a1_y_mm: float,
+    a1_z_mm: float,
+) -> Settings:
+    """Derive all board, graveyard, Z-travel, retreat, and park coordinates from A1.
+
+    The caller holds the rook on a1 by the neck at (a1_x_mm, a1_y_mm, a1_z_mm)
+    in board/tool coordinates. No coordinates are persisted to disk.
+    """
+    from dataclasses import replace
+
+    cell_x = settings.effective_cell_size_x_mm
+    cell_y = settings.effective_cell_size_y_mm
+    half_cell_y = round(cell_y / 2.0, 2)
+
+    board_origin_x_mm = round(a1_x_mm - cell_x / 2.0, 6)
+    board_origin_y_mm = round(a1_y_mm - cell_y / 2.0, 6)
+    z_grab_height = round(a1_z_mm, 2)
+    z_travel_safe = round(a1_z_mm + settings.z_lift_after_pick_mm, 2)
+
+    # Center horizontally over the board (midpoint between files d and e).
+    park_x_mm = round(a1_x_mm + 3.5 * cell_x, 2)
+    # Bed at its maximum safe Y (300 mm when tool_offset_y is 0).
+    max_y_board = round(settings.motion_y_max_mm + settings.tool_offset_y, 2)
+
+    graveyard_first_x_mm = round(a1_x_mm + settings.graveyard_offset_x_from_a1_mm, 2)
+    graveyard_row1_y_mm = round(a1_y_mm + settings.graveyard_row1_offset_y_mm, 2)
+    graveyard_row2_y_mm = round(a1_y_mm + settings.graveyard_row2_offset_y_mm, 2)
+    graveyard_row3_y_mm = round(a1_y_mm + settings.graveyard_row3_offset_y_mm, 2)
+    graveyard_gap_y_mm = round(
+        graveyard_row1_y_mm
+        - (board_origin_y_mm + 8.0 * cell_y + settings.board_border_y_mm),
+        6,
+    )
+    graveyard_z_mm = round(a1_z_mm + settings.graveyard_z_offset_from_a1_mm, 2)
+
+    min_a1_y = settings.motion_y_min_mm + settings.tool_offset_y + half_cell_y
+    if a1_y_mm < min_a1_y:
+        raise ValueError(
+            f"A1 Y={a1_y_mm:.2f} mm is too close to motion_y_min_mm={settings.motion_y_min_mm:.1f} "
+            f"for a half-square retreat ({half_cell_y:.2f} mm); need Y >= {min_a1_y:.2f} mm"
+        )
+    if graveyard_z_mm < 0.0:
+        raise ValueError(
+            f"Derived graveyard Z={graveyard_z_mm:.2f} mm is negative "
+            f"(a1_z={a1_z_mm:.2f} + offset={settings.graveyard_z_offset_from_a1_mm:.2f})"
+        )
+    if graveyard_row3_y_mm > settings.motion_y_max_mm:
+        raise ValueError(
+            f"Derived graveyard row 3 Y={graveyard_row3_y_mm:.2f} mm exceeds "
+            f"motion_y_max_mm={settings.motion_y_max_mm:.1f} mm "
+            f"(a1_y={a1_y_mm:.2f} + offset={settings.graveyard_row3_offset_y_mm:.2f})"
+        )
+
+    return replace(
+        settings,
+        board_origin_x_mm=board_origin_x_mm,
+        board_origin_y_mm=board_origin_y_mm,
+        graveyard_first_x_mm=graveyard_first_x_mm,
+        graveyard_row1_y_mm=graveyard_row1_y_mm,
+        graveyard_row2_y_mm=graveyard_row2_y_mm,
+        graveyard_row3_y_mm=graveyard_row3_y_mm,
+        graveyard_gap_y_mm=graveyard_gap_y_mm,
+        graveyard_z_mm=graveyard_z_mm,
+        z_grab_height=z_grab_height,
+        z_travel_safe=z_travel_safe,
+        vision_park_z_mm=z_travel_safe,
+        park_x_mm=park_x_mm,
+        park_y_mm=max_y_board,
+        vision_park_y_mm=max_y_board,
+        fork_approach_mm=half_cell_y,
+        fork_release_retreat_y_mm=half_cell_y,
+    )
