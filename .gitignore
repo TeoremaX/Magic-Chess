@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 .env
+calibracion_pinza.env
 *.db
 *.sqlite3
 *.log

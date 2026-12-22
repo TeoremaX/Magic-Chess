@@ -400,7 +400,7 @@ def cmd_calibrate(vals: list[float], slide_y: float) -> None:
     check_xy(hx, hy, "Centro H8")
     print(f"  OK: centros X=[{ax:.2f}..{hx:.2f}], Y=[{ay:.2f}..{hy:.2f}], retirada A1 Y={ay - slide_y:.2f}")
 
-    print("\nEquivalente para server_python/config.py / .env (calibrando directamente con la horquilla):")
+    print("\nEquivalente para calibracion_pinza.env (calibrando directamente con la horquilla):")
     print("# MAGIC_CELL_SIZE_MM is the legacy X fallback; the axis-specific values override it.")
     print(f"MAGIC_CELL_SIZE_MM={cell_x:.6f}")
     print(f"MAGIC_CELL_SIZE_X_MM={cell_x:.6f}")
@@ -434,6 +434,11 @@ def main() -> None:
 
     try:
         load_local_env(str(ROOT / ".env"))
+    except FileNotFoundError:
+        pass
+    try:
+        # Hardware-only overrides stay independent from shared server credentials.
+        load_local_env(str(ROOT / "calibracion_pinza.env"), override=True)
     except FileNotFoundError:
         pass
     configure(importlib.reload(config_module).Settings())

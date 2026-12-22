@@ -345,13 +345,13 @@ class KlipperPrinter:
             self.execute_transfer(transfer.get("waypoints", []), park_after=False)
 
         self.move_z(
-            55.0,
+            self.settings.vision_park_z_mm,
             self.settings.fork_z_up_empty_feedrate
             if self.settings.actuator_type == "static_fork" else None,
         )
         self.move_xy_board(
             self.settings.park_x_mm,
-            0.0,
+            self.settings.vision_park_y_mm,
             self.settings.fork_xy_travel_feedrate
             if self.settings.actuator_type == "static_fork"
             else self.settings.xy_feedrate,

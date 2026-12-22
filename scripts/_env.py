@@ -6,7 +6,7 @@ from pathlib import Path
 import os
 
 
-def load_local_env(path: str = ".env") -> None:
+def load_local_env(path: str = ".env", *, override: bool = False) -> None:
     source = Path(path)
     if not source.is_file():
         raise FileNotFoundError("Copy .env.example to .env and configure it first")
@@ -20,4 +20,6 @@ def load_local_env(path: str = ".env") -> None:
         name = name.strip()
         if not name.isidentifier():
             raise ValueError("Malformed .env variable name")
-        os.environ.setdefault(name, value.strip().strip('"').strip("'"))
+        value = value.strip().strip('"').strip("'")
+        if override or name not in os.environ:
+            os.environ[name] = value

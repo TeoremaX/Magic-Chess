@@ -123,8 +123,11 @@ def test_static_fork_transfer_finishes_at_vision_park():
     ]
 
 
-def test_physical_board_reset_executes_transfers_and_parks_at_y_zero():
-    printer = MarlinPrinter(Settings(actuator_type="static_fork"))
+def test_physical_board_reset_executes_transfers_and_parks_at_safe_vision_park():
+    printer = MarlinPrinter(Settings(
+        actuator_type="static_fork",
+        vision_park_y_mm=290.0,
+    ))
     sent_gcode = []
     transfer = {
         "type": "transfer",
@@ -140,7 +143,7 @@ def test_physical_board_reset_executes_transfers_and_parks_at_y_zero():
     assert sent_gcode[-4:] == [
         "G1 Z55.00 F1200",
         "M400",
-        "G1 X109.00 Y0.00 F2400",
+        "G1 X109.00 Y290.00 F2400",
         "M400",
     ]
 
