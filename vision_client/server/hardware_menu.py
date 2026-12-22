@@ -12,6 +12,7 @@ def signature(s):
     return (s.get('revision'),s.get('mode'),m.get('game'))
 
 def block_reason(s):
+    if (s.get('robot') or {}).get('pending'):return 'Impresora pendiente'
     if s.get('sending') or s.get('switching'): return 'Envio pendiente'
     # Never leave a running online match from a small physical menu.
     if s.get('mode') in ('remote','lichess','azure') and not s.get('outcome'):
@@ -127,3 +128,4 @@ def menu_frame(m):
     if not m:return None
     limits={'title':19,'pos':20,'prev':20,'selected':14,'next':20,'detail':27,'hint':27,'accent':1}
     return 'MC3|'+ '|'.join(ascii_line(m.get(k,''),n) for k,n in limits.items())+'\n'
+

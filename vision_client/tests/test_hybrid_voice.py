@@ -218,3 +218,27 @@ class TestHybrid(unittest.TestCase):
         self.assertEqual(decode(PACKET.pack(b'V\x01',2,3,7,10,999,265,700,4000,24000))['label'],'tres')
 
 if __name__=='__main__':unittest.main()
+
+
+
+class CaptureDurationTests(unittest.TestCase):
+    def test_legacy_and_guided_packet_compatibility(self):
+        from edge_voice.voice_ble_protocol import capture_duration
+        for code,ms,expected in [(0,0,1.5),(1,0,3.0),(1,4000,4.0)]:
+            event=decode(PACKET.pack(b'V\x01',0,3,1,code,0,ms,0,0,0))
+            self.assertEqual(capture_duration(event),expected)
+        for ms,expected in [(0,3.0),(4000,4.0)]:
+            event=decode(PACKET.pack(b'V\x01',4,3,1,255,0,ms,0,0,0))
+            self.assertEqual(capture_duration(event),expected)
+        self.assertEqual(capture_duration({'kind':2,'ms':2600}),3.0)
+
+    def test_late_ack_never_extends_listening(self):
+        t=[100.0]
+        core=Core(lambda:t[0])
+        v=HybridVoice(core,lambda:t[0],'fallback')
+        v.set_link(True,'OK',True,4)
+        v.start();t[0]+=3
+        ticket=v.claim();self.assertIsNotNone(ticket)
+        v.capture_started(ticket,4,t[0]-5)
+        self.assertEqual(v.status()['phase'],'processing')
+        self.assertEqual(v.status()['capture_seconds'],0)

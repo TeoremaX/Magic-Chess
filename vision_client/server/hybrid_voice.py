@@ -19,7 +19,7 @@ class HybridVoice:
         self.core=core;self.clock=clock
         self.mode=mode or os.getenv('VISION_INPUT_MODE','auto')
         if self.mode not in MODES:self.mode='auto'
-        self.connected=False;self.link_message='Buscando MCVoice';self.guided=False;self.capture_until=0
+        self.connected=False;self.link_message='Buscando MCVoice';self.guided=False;self.capture_until=0;self.window_seconds=1.5
         self.session=0;self.request=0;self.phase='idle';self.note=''
         self.partial='';self.choices=[];self.index=0;self.last=None
         self.owner=None;self.origin=None;self.deadline=0;self.not_before=0;self.retries=0
@@ -35,18 +35,22 @@ class HybridVoice:
         return (c.revision,c.mode,(c.match or {}).get('game'),c.board.fen())
     def cancel(self,note='Dictado cancelado'):
         self.session+=1;self.phase='idle';self.partial='';self.choices=[];self.index=0;self.origin=None;self.note=note;self.manual_ack=False;self.origin_expected=None
-    def set_link(self,ready,message,guided=False):
+    def set_link(self,ready,message,guided=False,seconds=3.0):
         self.connected=bool(ready);self.link_message=message;self.guided=bool(ready and guided)
+        self.window_seconds=seconds if self.guided else 1.5
         if not ready and self.active and self.phase!='physical':self.cancel('Microfono desconectado; repite o juega a mano')
     def set_mode(self,mode):
         if mode not in MODES:raise ValueError('Modo de entrada no valido')
         if self.mode!=mode:
+            if getattr(self.core,'robot_pending',None):raise ValueError('Espera verificacion o recuperacion de la impresora')
             if self.manual and not self.synchronized():
                 raise ValueError('Antes de volver a vision, recoloca el tablero y espera sincronizacion completa')
             self.cancel('Modo de entrada cambiado');self.mode=mode
+    def automatic_rival(self):
+        return bool(getattr(self.core,'robot_handles_rival',lambda:False)())
     def eligible(self):
         c=self.core
-        if not c.can_confirm():return False
+        if not c.can_confirm() or self.automatic_rival():return False
         if self.manual and c.expected_required():
             # Only acknowledge the exact move already received from the rival/motor.
             return bool(c.expected and any(m.uci()==c.expected for m in c.board.legal_moves))
@@ -61,6 +65,7 @@ class HybridVoice:
         c=self.core
         if self.mode=='vision':return 'Modo solo vision'
         if self.active:return 'Ya hay una sesion de voz'
+        if self.automatic_rival():return 'La impresora ejecuta la jugada rival; no necesitas confirmar'
         if not self.eligible():return 'Espera tu turno o la conexion'
         if not self.connected:return self.link_message
         if self.manual:return ''
@@ -113,9 +118,11 @@ class HybridVoice:
     def ticket_live(self,ticket):
         self.refresh()
         return self.phase in ('arming','listening','processing') and ticket==(self.session,self.request)
-    def capture_started(self,ticket,seconds):
+    def capture_started(self,ticket,seconds,received_at=None):
         if self.ticket_live(ticket) and self.phase=='arming':
-            self.phase='listening';self.capture_until=self.clock()+seconds;self.note='Habla ahora (una palabra)'
+            self.phase='listening';self.window_seconds=seconds
+            self.capture_until=(self.clock() if received_at is None else min(received_at,self.clock()))+seconds
+            self.note='Habla ahora (una palabra)';self.capture_phase()
     def capture_phase(self):
         if self.phase=='listening' and self.clock()>=self.capture_until:
             self.phase='processing';self.note='Analizando palabra en el Sense'
@@ -174,6 +181,9 @@ class HybridVoice:
         if self.manual:
             self.prepare_manual('Comprueba '+self.proposed+'; di CONFIRMAR si es correcta');return
         if not self.synchronized():raise ValueError('Espera tablero sincronizado antes de autorizar')
+        if getattr(self.core,'robot_voice_local_enabled',lambda:False)():
+            self.core.schedule_local_voice_move(self.proposed)
+            return
         self.phase='physical';self.deadline=self.clock()+120;self.note='Mueve la pieza fisicamente; luego confirma'
     def choose(self,piece):
         self.refresh()
@@ -224,10 +234,11 @@ class HybridVoice:
             return self.physical_ready()
         # Press during prepare/listening never starts another request.
         return False
-    def view(self):
+    def view(self,update_phase=True):
         if not self.active:return None
         if self.phase in ('prepare','arming','listening','processing'):
-            self.capture_phase();waiting=self.phase=='prepare' and not self.capture_allowed()
+            if update_phase:self.capture_phase()
+            waiting=self.phase=='prepare' and not self.capture_allowed()
             return dict(title='VOZ SIN CAMARA' if self.manual else 'VOZ / DICTADO',pos=self.proposed if self.manual_ack else f'{len(self.partial)+1}/4  {self.partial}',prev='',next='Gira: cancelar',selected='ESPERA' if waiting else 'HABLA AHORA' if self.phase=='listening' else 'PROCESANDO' if self.phase=='processing' else 'PREPARATE',detail=self.prompt(),hint='Comprueba jugada' if self.manual_ack else 'Retira la mano' if waiting else 'Una palabra cada vez',accent='G' if self.phase=='listening' else 'Y' if self.phase=='processing' else 'B')
         if self.phase=='proposal':
             selected=PROMOTION[self.proposed[-1]].upper() if len(self.choices)>1 else self.proposed.upper()
@@ -248,7 +259,7 @@ class HybridVoice:
             else:note='Reproduce '+self.proposed+' y espera lectura completa'
         reason=self.start_reason()
         return dict(mode=self.mode,phase=self.phase,connected=self.connected,link=self.link_message,can_start=not reason,start_reason=reason,
-                    guided=self.guided,capture_seconds=round(max(0,self.capture_until-self.clock()),1) if self.phase=='listening' else 0,
+                    guided=self.guided,window_seconds=self.window_seconds,capture_seconds=round(max(0,self.capture_until-self.clock()),1) if self.phase=='listening' else 0,
                     manual=self.manual,manual_ack=self.manual_ack,expected_ack=bool(self.manual and self.active and self.origin_expected),
                     prompt=self.prompt() if self.phase in ('prepare','arming','listening','processing') else '',partial=self.partial,proposal=self.proposed,
                     promotions=[u[-1] for u in self.choices] if len(self.choices)>1 else [],message=note,ready=ready,last=self.last,session=self.session)

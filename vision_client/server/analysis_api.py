@@ -74,6 +74,25 @@ def evaluate(path, initial_fen, moves, quality="fast"):
         return {**lines[0], "winner":None,"terminal":False,"result":None,"lines":lines,"seconds":seconds}
 
 
+def analyse_board(board, ply, quality):
+    if quality not in QUALITIES:
+        raise HTTPException(400, "Calidad no válida")
+    if ply > len(board.move_stack):
+        raise HTTPException(400, "Solo se analizan posiciones confirmadas.")
+    root = board.root().fen()
+    moves = tuple(m.uci() for m in board.move_stack[:ply])
+    if not ANALYSIS_LOCK.acquire(blocking=False):
+        raise HTTPException(429, "Stockfish esta analizando otra posicion.")
+    try:
+        try:
+            result = evaluate(os.getenv("VISION_STOCKFISH", "stockfish"), root, moves, quality)
+        except Exception as exc:
+            raise HTTPException(503, f"Stockfish no disponible: {exc}") from exc
+    finally:
+        ANALYSIS_LOCK.release()
+    return result
+
+
 def register_analysis(core):
     @core.app.get("/api/analysis/history", dependencies=[Depends(core.auth)])
     def history(revision: int = Query(ge=0)):
@@ -87,21 +106,10 @@ def register_analysis(core):
         s, board = snapshot(core, revision)
         if not permitted(s["mode"], s.get("outcome")):
             raise HTTPException(403, "Analisis desactivado durante partidas remotas en curso.")
-        if ply > len(board.move_stack):
-            raise HTTPException(400, "Solo se analizan posiciones confirmadas.")
-        root = board.root().fen()
-        moves = tuple(m.uci() for m in board.move_stack[:ply])
-        if not ANALYSIS_LOCK.acquire(blocking=False):
-            raise HTTPException(429, "Stockfish esta analizando otra posicion.")
-        try:
-            try:
-                result = evaluate(os.getenv("VISION_STOCKFISH", "stockfish"), root, moves, quality)
-            except Exception as exc:
-                raise HTTPException(503, f"Stockfish no disponible: {exc}") from exc
-        finally:
-            ANALYSIS_LOCK.release()
+        result = analyse_board(board, ply, quality)
         # A reset/mode switch while UCI ran must never expose an old result as current.
         latest, _ = snapshot(core, revision)
         if not permitted(latest["mode"], latest.get("outcome")):
             raise HTTPException(403, "Analisis desactivado durante partidas remotas en curso.")
         return {**result, "revision": revision, "ply": ply,"quality":quality}
+

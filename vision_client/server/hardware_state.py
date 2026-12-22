@@ -30,8 +30,10 @@ def frame(s, rejected=False):
     if s.get('fault'): status = 'ERROR'
     elif s.get('outcome'): status = 'MATE' if mate else 'FIN PARTIDA'
     elif rejected: status = 'RECHAZADA'
+    elif ((s.get('robot') or {}).get('pending') or {}).get('phase') in ('home','moving','complete'): status = 'IMPRESORA'
     elif s.get('sending'): status = 'ENVIANDO'
     elif s.get('mode')=='azure' and not (s.get('match') or {}).get('game'): status = 'BUSCANDO RIVAL'
+    elif (s.get('robot') or {}).get('automatic_rival'): status = 'ESPERA ROBOT'
     elif (s.get('voice') or {}).get('manual'): status = 'VOZ RESPALDO'
     elif not s.get('camera_connected'): status = 'SIN CAMARA'
     elif s.get('ready'): status = 'CONFIRMA'
@@ -86,3 +88,4 @@ def led_state(s):
     if s.get('ready'):return 'ready'
     if s.get('sending') or s.get('expected') or not s.get('camera_connected'):return 'waiting'
     return 'idle'
+

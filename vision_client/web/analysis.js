@@ -1,3 +1,4 @@
+import {initArchive} from './archive.js';
 import './analysis.css';
 import {scoreText, whiteShare, grades, reviewSummary} from './analysis_math.js';
 
@@ -54,7 +55,8 @@ function drawBoard(target,p,flipped=false,arrows=[]) {
 }
 function positionLabel(p){
   if (!p || p.ply===0) return 'Posición inicial';
-  return Math.ceil(p.ply/2)+(p.ply%2?'. ':'... ')+p.san;
+  const fields=p.fen.split(' ');
+  return (fields[1]==='b'?fields[5]+'. ':(Number(fields[5])-1)+'... ')+p.san;
 }
 
 function init(){
@@ -108,6 +110,7 @@ function init(){
   const live=$('mc-live'), replay=$('mc-replay'), hist=$('mc-history'), chart=$('mc-chart');
   let state=null, positions=[], key='', selected=0, results=new Map(), failures=new Map();
   let refreshing=false, evaluating=false, scan=false, tokenSeen='', modeSeen='', detail='', lastRendered='',quality='fast',flipped=false,branch=null;
+  let archive=null, navigation=0;
   live.checked=false;
   async function request(path,token){
     const c=new AbortController();const timeout=setTimeout(()=>c.abort(),18000);
@@ -116,7 +119,7 @@ function init(){
       const data=await r.json();if(!r.ok){const e=new Error(data.detail||r.status);e.code=r.status;throw e;}return data;
     }finally{clearTimeout(timeout);}
   }
-  const allowed=()=>!!state&&(state.mode==='engine'||state.mode==='local'||!!state.outcome);
+  const allowed=()=>archive?archive.allowed:!!state&&(state.mode==='engine'||state.mode==='local'||!!state.outcome);
   const stateKey=s=>JSON.stringify([s.revision,s.mode,s.match,s.moves,s.outcome]);
   const validPly=i=>Number.isInteger(i)&&i>=0&&i<positions.length;
   const lastPly=()=>Math.max(0,positions.length-1);
@@ -144,9 +147,9 @@ function init(){
   }
   function render(){
     const can=allowed(), final=lastPly(), on=can&&live.checked&&positions.length>0;
-    live.disabled=!can; liveBar.hidden=!on; wrap.classList.toggle('mc-no-bar',!on);
+    live.disabled=!!archive||!can; liveBar.hidden=!on; wrap.classList.toggle('mc-no-bar',!on);
     setBar(liveBar,on?results.get(final):null);
-    note.textContent=!state?'Conecta con el servidor para activar el análisis.':!can?'Motor desactivado durante partidas remotas en curso.':on?(results.has(final)?'Evaluación Stockfish · '+scoreText(results.get(final))+' · posición confirmada':failures.get(final)||'Calculando posición confirmada…'):'Evaluación en vivo desactivada.';
+    note.textContent=archive?'Revisión independiente abierta. La partida actual sigue intacta.':!state?'Conecta con el servidor para activar el análisis.':!can?'Motor desactivado durante partidas remotas en curso.':on?(results.has(final)?'Evaluación Stockfish · '+scoreText(results.get(final))+' · posición confirmada':failures.get(final)||'Calculando posición confirmada…'):'Evaluación en vivo desactivada.';
     if(review.hidden)return;
     $('mc-first').disabled=$('mc-prev').disabled=!positions.length||selected===0;
     $('mc-next').disabled=$('mc-last').disabled=!positions.length||selected===final;
@@ -217,15 +220,24 @@ function init(){
   }
   async function refresh(){
     if(refreshing)return;
+    const epoch=navigation;
     const token=$('token').value;
-    if(!$('connection').classList.contains('online')||!token){if(state){reset();render();}return;}
-    if(tokenSeen!==token){tokenSeen=token;reset();}
+    if(!$('connection').classList.contains('online')||!token){if(state){leaveArchive();reset();render();}return;}
+    if(tokenSeen!==token){tokenSeen=token;leaveArchive();reset();}
     refreshing=true;
     try{
-      const s=await request('state',token);const next=stateKey(s);
+      const s=await request('state',token);if(epoch!==navigation||token!==$('token').value)return;
+      if(archive){
+        const blocked=!['local','engine'].includes(s.mode)&&!s.outcome;
+        if(blocked&&archive.allowed){
+          archive.allowed=false;results.clear();scan=false;branch=null;render();
+        }
+        return;
+      }
+      const next=stateKey(s);
       if(next!==key){
         const h=await request('analysis/history?revision='+s.revision,token);
-        if(h.revision!==s.revision||$('token').value!==token)return;
+        if(epoch!==navigation||h.revision!==s.revision||$('token').value!==token)return;
         const old=state, follow=!positions.length||selected===lastPly();
         const compatible=old&&old.mode===s.mode&&JSON.stringify(old.match)===JSON.stringify(s.match)&&old.moves.length<=s.moves.length&&old.moves.every((m,i)=>m===s.moves[i])&&!(old.moves.length===0&&s.moves.length===0&&old.revision!==s.revision);
         if(!compatible){results.clear();scan=false;selected=0;branch=null;}
@@ -250,18 +262,38 @@ function init(){
     const currentKey=key, revision=state.revision, token=tokenSeen, q=quality;
     evaluating=true;detail='Stockfish: evaluando '+positionLabel(positions[ply])+'…';render();
     try{
-      const e=await request('analysis/evaluate?revision='+revision+'&ply='+ply+'&quality='+q,token);
+      const base=archive?'archive/'+archive.id:'analysis';
+      const e=await request(base+'/evaluate?revision='+revision+'&ply='+ply+'&quality='+q,token);
       if(key===currentKey&&q===quality&&e.revision===revision&&e.ply===ply&&allowed()&&$('token').value===token){results.set(ply,e);detail='';}
     }catch(e){
       if(key===currentKey&&q===quality){
-        if(e.code===409||e.code===429){detail='Esperando actualización de la partida…';}
+        if(archive&&[403,409].includes(e.code)){archive.allowed=false;results.clear();scan=false;branch=null;detail=e.message;}
+        else if(e.code===409||e.code===429){detail='Esperando actualización de la partida…';}
         else {failures.set(ply,e.message);scan=false;detail='Análisis detenido: '+e.message;}
       }
     }finally{evaluating=false;render();}
   }
   function go(i){branch=null;selected=Math.max(0,Math.min(lastPly(),i));render();runNext();}
-  $('mc-review').onclick=()=>{review.hidden=false;go(lastPly());review.scrollIntoView({behavior:'smooth',block:'start'});};
-  $('mc-close').onclick=()=>{review.hidden=true;scan=false;branch=null;};
+  function leaveArchive(){
+    navigation++;
+    if(archive){
+      archive=null;reset();review.querySelector('h2').textContent='Laboratorio de partidas';
+      live.checked=false;render();
+    }
+  }
+  initArchive(controls,review,async id=>{
+    const token=$('token').value, epoch=++navigation;
+    const h=await request('archive/'+id,token);
+    if(epoch!==navigation||token!==$('token').value)throw new Error('La sesión ha cambiado.');
+    reset();tokenSeen=token;live.checked=false;archive={id,allowed:h.allowed};
+    state={revision:h.revision};key='archive/'+id+'/'+h.revision;positions=h.positions;
+    hist.replaceChildren(...positions.map(p=>new Option(positionLabel(p),String(p.ply))));
+    review.querySelector('h2').textContent=h.title;
+    review.hidden=false;go(lastPly());
+    requestAnimationFrame(()=>review.scrollIntoView({behavior:'smooth',block:'start'}));
+  });
+  $('mc-review').onclick=async()=>{leaveArchive();await refresh();review.hidden=false;go(lastPly());review.scrollIntoView({behavior:'smooth',block:'start'});};
+  $('mc-close').onclick=()=>{review.hidden=true;scan=false;branch=null;leaveArchive();refresh();};
   $('mc-first').onclick=()=>go(0);$('mc-prev').onclick=()=>go(selected-1);
   $('mc-next').onclick=()=>go(selected+1);$('mc-last').onclick=()=>go(lastPly());
   hist.onchange=()=>go(Number(hist.value));
@@ -287,3 +319,4 @@ function init(){
   review.addEventListener('keydown',e=>{if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();const d=e.key==='ArrowRight'?1:-1;if(branch){branch.index=Math.max(0,Math.min(branch.items.length-1,branch.index+d));render();}else go(selected+d);});
   live.disabled=true;render();refresh();setInterval(refresh,1100);
 }
+

@@ -24,7 +24,7 @@ def azure_post(path,payload):
     return r.json()
 
 def options(s):
-    if s.get('outcome') or s.get('external_finished') or s.get('sending') or s.get('switching') or s.get('action_busy'):return []
+    if (s.get('robot') or {}).get('pending') or s.get('outcome') or s.get('external_finished') or s.get('sending') or s.get('switching') or s.get('action_busy'):return []
     mode=s.get('mode');match=s.get('match') or {};moves=s.get('moves') or []
     if mode=='azure' and not match.get('game'):return ['cancel']
     if mode=='local':return ['resign','agree_draw']
@@ -125,3 +125,4 @@ def register(core):
     @app.get('/api/azure/session',dependencies=auth)
     def session():
         with session_lock:return {'user':session_user}
+
